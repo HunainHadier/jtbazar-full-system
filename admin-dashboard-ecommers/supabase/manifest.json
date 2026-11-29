@@ -1,0 +1,971 @@
+{
+  "source_project_ref": "xrrhbnnzjqkqnqdvayjw",
+  "source_project_name": "jtbazar",
+  "source_region": "ap-southeast-1",
+  "postgres_version": "17.11.0.003",
+  "snapshot_type": "schema-only",
+  "migration_history_count": 237,
+  "migration_history": [
+    {
+      "version": "20261023074659",
+      "name": "20261023073000_identity_and_authorization"
+    },
+    {
+      "version": "20261023074724",
+      "name": "20261023073100_catalog_inventory_storage"
+    },
+    {
+      "version": "20261023074741",
+      "name": "20261023073200_customer_data"
+    },
+    {
+      "version": "20261023074811",
+      "name": "20261023073300_order_operations"
+    },
+    {
+      "version": "20261023074842",
+      "name": "20261023073400_secure_functions"
+    },
+    {
+      "version": "20261023075054",
+      "name": "advisor_remediation"
+    },
+    {
+      "version": "20261023075515",
+      "name": "private_draft_image_storage"
+    },
+    {
+      "version": "20261023194519",
+      "name": "admin_inventory_adjustment"
+    },
+    {
+      "version": "20261023204702",
+      "name": "marketplace_vendor_role"
+    },
+    {
+      "version": "20261023204742",
+      "name": "marketplace_core"
+    },
+    {
+      "version": "20261023204756",
+      "name": "marketplace_seller_policies"
+    },
+    {
+      "version": "20261023204845",
+      "name": "marketplace_vendor_functions"
+    },
+    {
+      "version": "20261023204856",
+      "name": "marketplace_triggers"
+    },
+    {
+      "version": "20261023204954",
+      "name": "marketplace_policy_hardening"
+    },
+    {
+      "version": "20261024132810",
+      "name": "marketplace_heroes_promotions_complaints"
+    },
+    {
+      "version": "20261024170659",
+      "name": "admin_inventory_adjustment"
+    },
+    {
+      "version": "20261024170714",
+      "name": "marketplace_checkout_security"
+    },
+    {
+      "version": "20261024174301",
+      "name": "reviews_and_seller_uniqueness"
+    },
+    {
+      "version": "20261024180715",
+      "name": "marketplace_checkout_security_reapply"
+    },
+    {
+      "version": "20261024182842",
+      "name": "fix_admin_customer_summary_email_type"
+    },
+    {
+      "version": "20261024193757",
+      "name": "admin_order_status_update_grant"
+    },
+    {
+      "version": "20261024204510",
+      "name": "vendor_shop_images_and_admin_notifications"
+    },
+    {
+      "version": "20261024212250",
+      "name": "vendor_support_orders_and_notification_fixes"
+    },
+    {
+      "version": "20261024212337",
+      "name": "seller_banner_promotion_position"
+    },
+    {
+      "version": "20261024213541",
+      "name": "promotion_multiple_banner_images"
+    },
+    {
+      "version": "20261024220052",
+      "name": "customer_order_cancellation"
+    },
+    {
+      "version": "20261024220123",
+      "name": "customer_cancellation_item_locking"
+    },
+    {
+      "version": "20261024222250",
+      "name": "fix_notification_kind_enum_casts"
+    },
+    {
+      "version": "20261025102744",
+      "name": "20261025120000_discover_nearby_shops"
+    },
+    {
+      "version": "20261025102827",
+      "name": "20261026100000_seller_documents_and_notification_audiences"
+    },
+    {
+      "version": "20261027121004",
+      "name": "20261025210000_vendor_product_image_upload"
+    },
+    {
+      "version": "20261027122251",
+      "name": "20261027150000_vendor_order_slips"
+    },
+    {
+      "version": "20261027142441",
+      "name": "20261027170000_vendor_order_items_pagination"
+    },
+    {
+      "version": "20261027142445",
+      "name": "20261027180000_account_suspensions"
+    },
+    {
+      "version": "20261027154502",
+      "name": "customer_support_tickets"
+    },
+    {
+      "version": "20261027160051",
+      "name": "allow_owner_support_ticket_insert"
+    },
+    {
+      "version": "20261027160508",
+      "name": "create_email_notification_events"
+    },
+    {
+      "version": "20261028091727",
+      "name": "manual_orders"
+    },
+    {
+      "version": "20261028092735",
+      "name": "manual_order_audit"
+    },
+    {
+      "version": "20261028093053",
+      "name": "manual_order_number_width"
+    },
+    {
+      "version": "20261028105621",
+      "name": "fix_manual_order_audit_entity_id_uuid"
+    },
+    {
+      "version": "20261029123139",
+      "name": "customer_database_cart"
+    },
+    {
+      "version": "20261029163033",
+      "name": "category_coming_soon_and_manual_order_delete"
+    },
+    {
+      "version": "20261031084802",
+      "name": "vendor_order_privacy_and_read_only_status"
+    },
+    {
+      "version": "20261031084833",
+      "name": "harden_vendor_order_rpc_execute_grants"
+    },
+    {
+      "version": "20261031085653",
+      "name": "vendor_lifecycle_daily_availability_and_pickup_flow"
+    },
+    {
+      "version": "20261031085716",
+      "name": "validate_vendor_minimum_basket_after_order_lines"
+    },
+    {
+      "version": "20261031090312",
+      "name": "make_vendor_pickup_ready_action_idempotent"
+    },
+    {
+      "version": "20261031090442",
+      "name": "require_customer_confirmation_before_vendor_pickup"
+    },
+    {
+      "version": "20261031093947",
+      "name": "add_food_groceries_category_and_parchon_sample_catalog"
+    },
+    {
+      "version": "20261031094058",
+      "name": "allow_verified_customer_reviews_by_customer_id_or_email"
+    },
+    {
+      "version": "20261101092425",
+      "name": "food_selling_units_and_quantity_configuration"
+    },
+    {
+      "version": "20261101092528",
+      "name": "food_unit_price_and_vendor_configuration_rpc"
+    },
+    {
+      "version": "20261101092821",
+      "name": "validate_food_minimum_quantity_and_snapshot_display_unit"
+    },
+    {
+      "version": "20261101093109",
+      "name": "allow_food_increment_steps_for_gram_and_ml_products"
+    },
+    {
+      "version": "20261101093300",
+      "name": "configure_parchon_sample_food_selling_units"
+    },
+    {
+      "version": "20261101093441",
+      "name": "sync_daily_food_stock_with_inventory_and_public_availability"
+    },
+    {
+      "version": "20261101093551",
+      "name": "restrict_daily_stock_controls_to_food_category"
+    },
+    {
+      "version": "20261101093603",
+      "name": "enforce_food_unit_fields_only_in_food_category"
+    },
+    {
+      "version": "20261103081826",
+      "name": "fix_vendor_product_image_storage_rls"
+    },
+    {
+      "version": "20261103081840",
+      "name": "correct_vendor_product_image_storage_path_policy"
+    },
+    {
+      "version": "20261103142056",
+      "name": "customer_profile_privacy"
+    },
+    {
+      "version": "20261103145408",
+      "name": "enforce_pakistani_mobile_and_email_formats"
+    },
+    {
+      "version": "20261103161913",
+      "name": "require_case_evidence_images"
+    },
+    {
+      "version": "20261103163228",
+      "name": "require_marketplace_case_images"
+    },
+    {
+      "version": "20261103163454",
+      "name": "scope_case_evidence_requirements"
+    },
+    {
+      "version": "20261103170318",
+      "name": "complete_vendor_application_workflow"
+    },
+    {
+      "version": "20261103170956",
+      "name": "harden_vendor_application_approval"
+    },
+    {
+      "version": "20261103172758",
+      "name": "preserve_product_publication_when_hidden"
+    },
+    {
+      "version": "20261103172937",
+      "name": "preserve_product_publication_when_hidden"
+    },
+    {
+      "version": "20261103173237",
+      "name": "add_product_discount_percent"
+    },
+    {
+      "version": "20261103204830",
+      "name": "harden_seller_application_resubmission"
+    },
+    {
+      "version": "20261103204838",
+      "name": "require_seller_application_fields"
+    },
+    {
+      "version": "20261103204852",
+      "name": "restrict_seller_resubmission_rpc"
+    },
+    {
+      "version": "20261103204933",
+      "name": "allow_incomplete_legacy_seller_rejections"
+    },
+    {
+      "version": "20261103210106",
+      "name": "vendor_product_management_workflow"
+    },
+    {
+      "version": "20261103210329",
+      "name": "vendor_product_category_edit_support"
+    },
+    {
+      "version": "20261103210423",
+      "name": "keep_product_deletion_request_audit_on_admin_delete"
+    },
+    {
+      "version": "20261103210430",
+      "name": "admin_product_editor_lookup_by_id"
+    },
+    {
+      "version": "20261104073201",
+      "name": "food_category_dishes_delivery"
+    },
+    {
+      "version": "20261104073514",
+      "name": "admin_food_delivery_location_settings"
+    },
+    {
+      "version": "20261104080915",
+      "name": "admin_customer_review_moderation"
+    },
+    {
+      "version": "20261104091426",
+      "name": "add_vendor_lock_controls"
+    },
+    {
+      "version": "20261104091913",
+      "name": "extend_vendor_lock_to_vendor_workflows"
+    },
+    {
+      "version": "20261105092752",
+      "name": "fix_vendor_variant_save_preserve_new_variants"
+    },
+    {
+      "version": "20261105101134",
+      "name": "grant_seller_profiles_update_to_authenticated"
+    },
+    {
+      "version": "20261105101608",
+      "name": "notify_admins_of_customer_reviews_and_signups"
+    },
+    {
+      "version": "20261105143321",
+      "name": "separate_food_categories_and_delivery_timing"
+    },
+    {
+      "version": "20261105143748",
+      "name": "fix_vendor_food_category_detection"
+    },
+    {
+      "version": "20261106081912",
+      "name": "block_google_link_for_password_accounts"
+    },
+    {
+      "version": "20261106091446",
+      "name": "restore_public_inventory_rpc"
+    },
+    {
+      "version": "20261106095620",
+      "name": "role_aware_authenticator_mfa"
+    },
+    {
+      "version": "20261106102720",
+      "name": "fix_role_aware_mfa_factor_permissions"
+    },
+    {
+      "version": "20261106200327",
+      "name": "enforce_central_jtbazar_delivery"
+    },
+    {
+      "version": "20261106200431",
+      "name": "enforce_seven_day_marketplace_return_window"
+    },
+    {
+      "version": "20261108100316",
+      "name": "require_seller_cnic_front_back"
+    },
+    {
+      "version": "20261108101159",
+      "name": "vendor_identity_location_verification"
+    },
+    {
+      "version": "20261108165146",
+      "name": "protect_jtbazar_owner_account"
+    },
+    {
+      "version": "20261109140714",
+      "name": "admin_manual_delivery_batches_and_fee_controls"
+    },
+    {
+      "version": "20261109140742",
+      "name": "support_grouping_confirmed_orders_and_extended_fee_settings"
+    },
+    {
+      "version": "20261109141013",
+      "name": "fix_followup_delivery_fee_and_item_delivery_accounting"
+    },
+    {
+      "version": "20261109141124",
+      "name": "allow_admin_to_add_later_orders_to_existing_delivery_batch"
+    },
+    {
+      "version": "20261109141140",
+      "name": "correct_first_delivery_fee_allocation_for_grouped_orders"
+    },
+    {
+      "version": "20261109141242",
+      "name": "exclude_in_transit_batches_from_manual_grouping"
+    },
+    {
+      "version": "20261109141320",
+      "name": "update_customer_schedule_for_followup_delivery"
+    },
+    {
+      "version": "20261109141347",
+      "name": "normalize_pakistani_customer_phones_for_order_matching"
+    },
+    {
+      "version": "20261109141837",
+      "name": "enforce_admin_free_delivery_setting_at_checkout"
+    },
+    {
+      "version": "20261109142055",
+      "name": "prevent_empty_delivery_batch_completion"
+    },
+    {
+      "version": "20261109142300",
+      "name": "reuse_empty_first_delivery_batch_for_pending_items"
+    },
+    {
+      "version": "20261109142401",
+      "name": "sync_schedule_for_all_orders_in_reused_delivery_batch"
+    },
+    {
+      "version": "20261109153341",
+      "name": "food_only_delivery_timing_and_generated_order_total_fix"
+    },
+    {
+      "version": "20261109153537",
+      "name": "food_only_followup_delivery_and_generated_total_fix"
+    },
+    {
+      "version": "20261109170431",
+      "name": "cross_platform_banner_ads_campaigns"
+    },
+    {
+      "version": "20261109202143",
+      "name": "create_user_push_tokens"
+    },
+    {
+      "version": "20261110091421",
+      "name": "product_campaign_manager_foundation"
+    },
+    {
+      "version": "20261110091446",
+      "name": "secure_product_campaign_public_read"
+    },
+    {
+      "version": "20261110091850",
+      "name": "best_campaign_discount_at_checkout"
+    },
+    {
+      "version": "20261110092157",
+      "name": "bundle_campaign_variant_line_guard"
+    },
+    {
+      "version": "20261110092359",
+      "name": "revoke_public_campaign_trigger_function_exec"
+    },
+    {
+      "version": "20261110092508",
+      "name": "isolate_product_campaigns_to_website_checkout"
+    },
+    {
+      "version": "20261110093051",
+      "name": "wire_order_and_campaign_notifications_to_fcm"
+    },
+    {
+      "version": "20261110093329",
+      "name": "notify_customer_when_order_is_placed"
+    },
+    {
+      "version": "20261110125027",
+      "name": "marketplace_hours_and_category_commission"
+    },
+    {
+      "version": "20261110125240",
+      "name": "apply_commission_to_food_and_variant_prices"
+    },
+    {
+      "version": "20261110125611",
+      "name": "deny_direct_client_access_to_commission_settings"
+    },
+    {
+      "version": "20261110191445",
+      "name": "vendor_support_chat_messages"
+    },
+    {
+      "version": "20261110193601",
+      "name": "protect_vendor_approval_support_and_order_snapshots"
+    },
+    {
+      "version": "20261110193634",
+      "name": "enforce_marketplace_hours_and_lock_owner_guard"
+    },
+    {
+      "version": "20261110193646",
+      "name": "protect_jtbazar_owner_role_and_suspension"
+    },
+    {
+      "version": "20261110194058",
+      "name": "block_replies_on_resolved_support_tickets"
+    },
+    {
+      "version": "20261110194245",
+      "name": "capture_order_commission_snapshots_and_lock_trigger_rpc"
+    },
+    {
+      "version": "20261110194250",
+      "name": "restrict_order_snapshot_trigger_function_execution"
+    },
+    {
+      "version": "20261110194314",
+      "name": "remove_duplicate_commission_snapshot_trigger"
+    },
+    {
+      "version": "20261110194320",
+      "name": "protect_approved_vendor_documents_and_close_customer_chat"
+    },
+    {
+      "version": "20261110194411",
+      "name": "cover_foreign_keys_and_remove_duplicate_image_index"
+    },
+    {
+      "version": "20261110194433",
+      "name": "optimize_admin_aal2_rls_policy_initplans"
+    },
+    {
+      "version": "20261110194437",
+      "name": "add_fk_indexes_and_optimize_admin_rls_claims"
+    },
+    {
+      "version": "20261110194459",
+      "name": "remove_duplicate_fk_indexes_added_during_advisor_fix"
+    },
+    {
+      "version": "20261110194506",
+      "name": "optimize_remaining_auth_rls_policy_initplans"
+    },
+    {
+      "version": "20261110194508",
+      "name": "remove_redundant_foreign_key_indexes"
+    },
+    {
+      "version": "20261110195145",
+      "name": "allow_users_to_create_own_missing_profile"
+    },
+    {
+      "version": "20261110200034",
+      "name": "apply_campaign_prices_to_all_checkout_platforms"
+    },
+    {
+      "version": "20261110200232",
+      "name": "enforce_marketplace_opening_hours_for_checkout"
+    },
+    {
+      "version": "20261110200438",
+      "name": "revoke_unneeded_client_table_and_trigger_function_grants"
+    },
+    {
+      "version": "20261110200517",
+      "name": "bind_checkout_email_to_authenticated_account"
+    },
+    {
+      "version": "20261110201342",
+      "name": "persist_food_timing_on_new_delivery_batches"
+    },
+    {
+      "version": "20261110201513",
+      "name": "protect_owner_auth_ban_and_last_mfa_factor"
+    },
+    {
+      "version": "20261111075145",
+      "name": "create_internal_driver_delivery_system"
+    },
+    {
+      "version": "20261111080424",
+      "name": "secure_driver_system_setting_rpcs"
+    },
+    {
+      "version": "20261111080532",
+      "name": "fix_driver_setting_update_where_clause"
+    },
+    {
+      "version": "20261111080834",
+      "name": "per_customer_driver_access"
+    },
+    {
+      "version": "20261111080849",
+      "name": "enforce_customer_driver_access_on_delivery_rpcs"
+    },
+    {
+      "version": "20261111080906",
+      "name": "admin_driver_customer_picker"
+    },
+    {
+      "version": "20261111080939",
+      "name": "driver_access_admin_assignment_enforcement"
+    },
+    {
+      "version": "20261111080951",
+      "name": "limit_driver_picker_to_customer_profiles"
+    },
+    {
+      "version": "20261111081018",
+      "name": "restrict_driver_applications_to_invited_rpc"
+    },
+    {
+      "version": "20261111081828",
+      "name": "fix_driver_admin_picker_review_and_assignment"
+    },
+    {
+      "version": "20261111081839",
+      "name": "add_secure_driver_dashboard_list_rpcs"
+    },
+    {
+      "version": "20261111081929",
+      "name": "harden_customer_driver_access_and_delivery_updates"
+    },
+    {
+      "version": "20261111082543",
+      "name": "driver_assignment_history_and_reusable_order_queue"
+    },
+    {
+      "version": "20261111172213",
+      "name": "vendor_commission_preview"
+    },
+    {
+      "version": "20261111173628",
+      "name": "admin_order_driver_assignment_lookup"
+    },
+    {
+      "version": "20261111174143",
+      "name": "admin_product_server_pagination"
+    },
+    {
+      "version": "20261111174649",
+      "name": "admin_vendor_directory_pagination"
+    },
+    {
+      "version": "20261111174729",
+      "name": "admin_product_platform_filter_pagination"
+    },
+    {
+      "version": "20261111180615",
+      "name": "vendor_products_only_filter"
+    },
+    {
+      "version": "20261112063416",
+      "name": "complete_driver_application_documents_company"
+    },
+    {
+      "version": "20261112064129",
+      "name": "admin_products_server_category_filter"
+    },
+    {
+      "version": "20261112092145",
+      "name": "allow_driver_notification_audience"
+    },
+    {
+      "version": "20261112092844",
+      "name": "customer_saved_location_coordinates"
+    },
+    {
+      "version": "20261114080717",
+      "name": "add_product_videos_and_storage"
+    },
+    {
+      "version": "20261114080949",
+      "name": "tighten_product_video_duration_and_size"
+    },
+    {
+      "version": "20261114110647",
+      "name": "vendor_food_product_editor_parity"
+    },
+    {
+      "version": "20261115114344",
+      "name": "customer_driver_access_self_select"
+    },
+    {
+      "version": "20261115115733",
+      "name": "prevent_customer_self_driver_assignment"
+    },
+    {
+      "version": "20261115120106",
+      "name": "driver_assignment_confirmed_orders_only"
+    },
+    {
+      "version": "20261115173602",
+      "name": "catalog_pagination_indexes"
+    },
+    {
+      "version": "20261115173620",
+      "name": "move_pg_trgm_to_extensions"
+    },
+    {
+      "version": "20261115174453",
+      "name": "admin_refunds_vendor_settlements"
+    },
+    {
+      "version": "20261116130255",
+      "name": "mobile_public_product_cards_cursor_pagination"
+    },
+    {
+      "version": "20261116154359",
+      "name": "allow_admin_own_cart_without_aal2"
+    },
+    {
+      "version": "20261116160740",
+      "name": "vendor_order_confirmation_for_pickup"
+    },
+    {
+      "version": "20261117144109",
+      "name": "guard_vendor_delivery_until_collected_and_sync_status"
+    },
+    {
+      "version": "20261117152153",
+      "name": "phase2_driver_delivery_cod_otp_failed_delivery"
+    },
+    {
+      "version": "20261117152345",
+      "name": "phase2_secure_otp_attempts_cash_note"
+    },
+    {
+      "version": "20261117152422",
+      "name": "phase2_include_failed_driver_history"
+    },
+    {
+      "version": "20261117152953",
+      "name": "phase2_delivery_proof_cod_reconciliation_and_combined_batches"
+    },
+    {
+      "version": "20261117153421",
+      "name": "phase2_admin_delivery_proof_access_and_cod_queue"
+    },
+    {
+      "version": "20261117153702",
+      "name": "phase2_admin_create_combined_batch_and_driver_details"
+    },
+    {
+      "version": "20261117153813",
+      "name": "phase2_fix_combined_batch_order_selection"
+    },
+    {
+      "version": "20261117154405",
+      "name": "phase2_enforce_vendor_pickup_and_batch_item_readiness"
+    },
+    {
+      "version": "20261117154517",
+      "name": "phase2_driver_assignment_readiness_and_delivery_item_sync"
+    },
+    {
+      "version": "20261117154643",
+      "name": "phase2_preserve_completed_batch_assignments_and_reconcile_cod_payment"
+    },
+    {
+      "version": "20261117154821",
+      "name": "phase2_block_unsafe_reassignment_after_completed_delivery"
+    },
+    {
+      "version": "20261117161527",
+      "name": "enable_delivery_operations_realtime"
+    },
+    {
+      "version": "20261117181502",
+      "name": "secure_driver_delivery_proof_storage"
+    },
+    {
+      "version": "20261118091506",
+      "name": "order_auto_delivered_rollup"
+    },
+    {
+      "version": "20261118091527",
+      "name": "cancelled_items_ignored_by_delivery_functions"
+    },
+    {
+      "version": "20261118091616",
+      "name": "admin_cancel_order_item_and_overdue_pickups"
+    },
+    {
+      "version": "20261118112705",
+      "name": "partial_delivery_stockout_refunds"
+    },
+    {
+      "version": "20261118112710",
+      "name": "restrict_manual_delivery_completion"
+    },
+    {
+      "version": "20261118164712",
+      "name": "vendor_pickup_status_for_vendor_orders"
+    },
+    {
+      "version": "20261118170336",
+      "name": "vendor_pickup_marks_items_delivery_ready"
+    },
+    {
+      "version": "20261118180355",
+      "name": "batch_scoped_driver_cod_amounts"
+    },
+    {
+      "version": "20261119080536",
+      "name": "allow_admin_delete_product_deletion_requests"
+    },
+    {
+      "version": "20261119080543",
+      "name": "customer_delivery_otp_visibility"
+    },
+    {
+      "version": "20261119080559",
+      "name": "fix_admin_vendor_settlement_balance_seller_id"
+    },
+    {
+      "version": "20261119082703",
+      "name": "manual_order_driver_admin_phase1"
+    },
+    {
+      "version": "20261119082723",
+      "name": "secure_manual_order_admin_reads"
+    },
+    {
+      "version": "20261119082913",
+      "name": "manual_order_cod_due_allocation_fix"
+    },
+    {
+      "version": "20261119083227",
+      "name": "manual_order_cod_split_delivery_fee_fix"
+    },
+    {
+      "version": "20261119083519",
+      "name": "manual_order_driver_eligibility_guardrails"
+    },
+    {
+      "version": "20261119084123",
+      "name": "lock_down_manual_order_function_grants"
+    },
+    {
+      "version": "20261119084253",
+      "name": "manual_order_driver_app_phase2"
+    },
+    {
+      "version": "20261119084453",
+      "name": "secure_manual_order_driver_admin_reads_phase2"
+    },
+    {
+      "version": "20261119084505",
+      "name": "enable_manual_order_driver_assignment_realtime"
+    },
+    {
+      "version": "20261119084547",
+      "name": "manual_order_admin_cash_tracking"
+    },
+    {
+      "version": "20261119084738",
+      "name": "secure_manual_order_driver_realtime_updates"
+    },
+    {
+      "version": "20261119084927",
+      "name": "secure_manual_driver_assignment_realtime"
+    },
+    {
+      "version": "20261119092635",
+      "name": "manual_order_status_admin_update"
+    },
+    {
+      "version": "20261119105006",
+      "name": "vendor_shop_hours_manual_order_pickup_otp"
+    },
+    {
+      "version": "20261119113634",
+      "name": "mark_admin_reconciled_cod_paid_with_rounding_tolerance"
+    },
+    {
+      "version": "20261119114920",
+      "name": "sum_reconciled_cash_across_order_delivery_batches"
+    },
+    {
+      "version": "20261120115120",
+      "name": "enable_order_delivery_realtime_tables"
+    },
+    {
+      "version": "20261121200026",
+      "name": "vendor_cnic_retention_automation"
+    },
+    {
+      "version": "20261121200240",
+      "name": "vendor_documents_storage_policy_lockdown"
+    },
+    {
+      "version": "20261123084707",
+      "name": "product_variant_images"
+    },
+    {
+      "version": "20261123135322",
+      "name": "add_auth_method_preflight_lookup"
+    },
+    {
+      "version": "20261123141601",
+      "name": "allow_view_vendor_document_audit_action"
+    },
+    {
+      "version": "20261123144129",
+      "name": "vendor_commission_toggle"
+    },
+    {
+      "version": "20261123144226",
+      "name": "protect_vendor_commission_toggle"
+    },
+    {
+      "version": "20261123144234",
+      "name": "grant_vendor_commission_trigger_execute"
+    },
+    {
+      "version": "20261123150033",
+      "name": "fix_new_vendor_product_variants_cleanup"
+    },
+    {
+      "version": "20261124094618",
+      "name": "add_km_based_delivery_pricing"
+    },
+    {
+      "version": "20261124143213",
+      "name": "fix_promotion_form_campaign_normalization"
+    },
+    {
+      "version": "20261124161515",
+      "name": "allow_app_download_banner_display_position"
+    },
+    {
+      "version": "20261125122821",
+      "name": "add_product_image_and_link_to_push_notifications"
+    }
+  ],
+  "migration_source_audit": {
+    "source_repository": "toobafatima811-bot/jtbazar-frontend",
+    "source_migration_sql_files_available": 145,
+    "production_applied_history_records": 237,
+    "exact_version_and_filename_matches": 38,
+    "exact_match_gap": 199,
+    "status": "Not safe to claim original migration SQL archive is complete; migration history records do not contain SQL bodies."
+  },
+  "edge_functions_source": {
+    "active_production_functions": 9,
+    "exported_to": "supabase/functions/",
+    "secrets_exported": false
+  }
+}

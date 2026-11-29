@@ -1,0 +1,424 @@
+import { ArrowRight, Award, BadgeCheck, Check, Headphones, Heart, LayoutGrid, Package, ShoppingBag, Store, Truck, ShieldCheck, Zap } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { useCart } from '../contexts/CartContext'
+import { useCatalog } from '../contexts/CatalogContext'
+import { useInfiniteProducts } from '../hooks/useInfiniteProducts'
+import { useWishlist } from '../contexts/WishlistContext'
+import { useToast } from '../contexts/ToastContext'
+import type { Category } from '../types/category'
+import type { Product } from '../types/product'
+import { formatPKR } from '../utils/money'
+import { usePageMeta } from '../hooks/usePageMeta'
+import { useI18n } from '../i18n/LocaleContext'
+import { useScrollReveal } from '../hooks/useScrollReveal'
+import { MarketplaceHero } from '../components/home/MarketplaceHero'
+import { fetchActivePromotions, type PromotionItem } from '../services/marketplace/promotionsService'
+import { loadPublicProductsByIds } from '../services/products/catalogService'
+import { fetchActiveProductCampaigns, type ProductCampaign } from '../services/marketplace/productCampaignService'
+
+const faqs = [
+  { question: 'Is JTBazar a live marketplace?', answer: 'Yes. JTBazar features live products from verified sellers, accurate stock status, and structured order delivery.' },
+  { question: 'Can I place an order?', answer: 'Yes. Checkout accepts confirmed orders with cash on delivery and optional delivery location pin confirmation.' },
+  { question: 'How do I become a verified seller?', answer: 'Click "Become a Seller" in the top navigation, complete the seller registration form, and submit your business verification documents.' },
+]
+
+const valueCards = [
+  { icon: BadgeCheck, title: 'Verified Vendors', description: 'Independent sellers apply with identity and business details before their products are listed.' },
+  { icon: Award, title: 'Quality Assurance', description: 'Products are moderated before publication, with buyer complaints and returns handled in one place.' },
+  { icon: Headphones, title: 'Reliable Support', description: 'Responsive customer support and order tracking from checkout to delivery.' },
+]
+
+export function HomePage() {
+  const { t } = useI18n()
+  const { categories, shops } = useCatalog()
+  const homeProducts = useInfiniteProducts({ sort: 'featured', pageSize: 12 })
+  const newestProducts = useInfiniteProducts({ sort: 'newest', pageSize: 24 })
+  const products = homeProducts.products
+  const status = homeProducts.loading ? 'loading' : homeProducts.error ? 'error' : 'ready'
+  const error = homeProducts.error
+  const homeRef = useScrollReveal<HTMLDivElement>()
+  const shopRailRef = useRef<HTMLDivElement>(null)
+  const [productCampaigns, setProductCampaigns] = useState<ProductCampaign[]>([])
+  const [campaignProducts, setCampaignProducts] = useState<Product[]>([])
+  const [homepageBanners, setHomepageBanners] = useState<PromotionItem[]>([])
+  usePageMeta(t('JTBazar | Online Shopping in Karachi, Pakistan'), t('JTBazar (JT Bazar) is an online shopping marketplace in Karachi, Pakistan (jt-bazar.com). Shop electronics, perfumes, beauty, fashion, home essentials & grocery with cash on delivery.'), { structuredData: { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faqs.map((faq) => ({ '@type': 'Question', name: faq.question, acceptedAnswer: { '@type': 'Answer', text: faq.answer } })) } })
+  useEffect(() => {
+    let active = true
+    void fetchActiveProductCampaigns().then((rows) => { if (active) setProductCampaigns(rows.slice(0, 1)) }).catch((cause) => console.warn('Product campaign could not be loaded:', cause))
+    void fetchActivePromotions().then((rows) => {
+      const now = Date.now()
+      if (active) setHomepageBanners(rows.filter((item) => item.campaign_type === 'banner' && !item.show_on_launch && (item.target_platform === 'website' || item.target_platform === 'both') && (!item.starts_at || new Date(item.starts_at).getTime() <= now) && (!item.ends_at || new Date(item.ends_at).getTime() >= now)))
+    }).catch((cause) => console.warn('Homepage banners could not be loaded:', cause))
+    return () => { active = false }
+  }, [])
+  useEffect(() => {
+    let active = true
+    const ids = [...new Set(productCampaigns.flatMap((campaign) => campaign.product_ids))]
+    if (!ids.length) { setCampaignProducts([]); return () => { active = false } }
+    void loadPublicProductsByIds(ids).then((items) => { if (active) setCampaignProducts(items) }).catch((cause) => {
+      console.warn('Deal products could not be loaded:', cause)
+      if (active) setCampaignProducts([])
+    })
+    return () => { active = false }
+  }, [productCampaigns])
+  useEffect(() => {
+    const rail = shopRailRef.current
+    if (!rail || window.matchMedia('(max-width: 700px), (prefers-reduced-motion: reduce)').matches) return
+    let direction = 1
+    const timer = window.setInterval(() => {
+      if (rail.matches(':hover') || rail.contains(document.activeElement)) return
+      const card = rail.querySelector<HTMLElement>('.jtb-shop-card')
+      const group = rail.querySelector<HTMLElement>('.home-shop-showcase__group')
+      if (!card || !group) return
+      const step = card.getBoundingClientRect().width + Number.parseFloat(getComputedStyle(group).gap || '0')
+      const maxScroll = rail.scrollWidth - rail.clientWidth
+      if (maxScroll <= step / 2) return
+      if (direction > 0 && rail.scrollLeft >= maxScroll - step / 2) direction = -1
+      else if (direction < 0 && rail.scrollLeft <= step / 2) direction = 1
+      rail.scrollBy({ left: direction * step, behavior: 'smooth' })
+    }, 4200)
+    return () => window.clearInterval(timer)
+  }, [shops.length])
+
+  const orderedProducts = products.filter((product) => product.isPublished)
+  const featured = orderedProducts.filter((product) => product.isFeatured)
+  // Reserve the hero spotlight product so it is never repeated in the Featured grid.
+  const heroProduct = featured.find((product) => product.images[0])
+  const featuredProducts = featured.filter((product) => product.id !== heroProduct?.id).slice(0, 5)
+  const heroShop = shops.find((shop) => shop.shopImageUrl)
+  // New Arrivals must contain products that are not already promoted above.
+  const promotedProductIds = new Set([heroProduct?.id, ...featured.map((product) => product.id)].filter((id): id is string => Boolean(id)))
+  const newArrivals = newestProducts.products.filter((product) => product.isPublished && !promotedProductIds.has(product.id)).slice(0, 5)
+  const renderCampaignBanners = (position: string) => <PromotionPlacement campaigns={homepageBanners.filter((item) => item.display_position === position)} />
+  const knownBannerPositions = ['top_promo', 'hero_banner', 'category_feature', 'before_popular_products', 'product_strip', 'offer_section', 'seller_banner', 'app_download_banner']
+  const unplacedBanners = homepageBanners.filter((item) => !knownBannerPositions.includes(item.display_position || ''))
+  const renderProductCampaignSections = () => productCampaigns.map((campaign) => {
+    const selectedProducts = campaign.product_ids.map((id) => campaignProducts.find((product) => product.id === id)).filter((product): product is Product => Boolean(product))
+    const dealLabel = campaign.campaign_type === 'bogo' ? `${t('Buy')} ${campaign.buy_quantity}, ${t('Get')} ${campaign.get_quantity}`
+      : campaign.campaign_type === 'bundle' ? `${t('Bundle price')} ${formatPKR(Number(campaign.bundle_price || 0))}`
+      : `${Number(campaign.discount_percent)}% ${t('off')}`
+    return <section className="home-section home-campaign-section" aria-label={campaign.display_title} key={campaign.id}>
+      <div className="home-deal-hero">
+        <span className="home-deal-hero__bolt" aria-hidden="true"><Zap size={30} /></span>
+        <div className="home-deal-hero__copy"><h2>{campaign.display_title}</h2><p>{campaign.description || dealLabel}</p></div>
+        <div className="home-deal-hero__timer"><span className="home-deal-hero__timer-label">{t('OFFER ENDS IN')}</span><CampaignCountdown endsAt={campaign.ends_at}/></div>
+        <Link className="home-deal-hero__cta" to="/shop">{t('Shop This Deal')} <ArrowRight size={15} aria-hidden="true" /></Link>
+      </div>
+      {selectedProducts.length > 0 && <>
+        <div className="home-campaign-products-heading"><div><span className="home-eyebrow">{t('LIMITED-TIME DEALS')}</span><h3>{t('Shop this deal')}</h3></div><span>{t('Selected products · While stocks last')}</span></div>
+        <div className="home-product-grid home-product-grid--campaign" aria-label={`${campaign.display_title} deal products`}>
+          {selectedProducts.map((product) => <HomeProductCard key={product.id} product={product} campaign={campaign} />)}
+        </div>
+      </>}
+    </section>
+  })
+
+
+  return (
+    <div ref={homeRef} className="home-page jtb-home-page">
+      <MarketplaceHero product={heroProduct} shop={heroShop} />
+      {renderCampaignBanners('top_promo')}
+      {renderCampaignBanners('hero_banner')}
+
+      <section className="home-section home-categories jtb-home-categories" aria-labelledby="home-categories-title">
+        <div className="home-section__heading jtb-home-categories__heading">
+          <div>
+            <span className="home-eyebrow">{t('Browse')}</span>
+            <h2 id="home-categories-title">{t('Shop by Popular Categories')}</h2>
+            <p>{t('Find exactly what you need, fast.')}</p>
+          </div>
+          <Link className="home-text-link" to="/categories">{t('View all collections')} <ArrowRight size={16} aria-hidden="true" /></Link>
+        </div>
+        <div className="home-category-grid jtb-home-categories__grid">
+          {categories.filter((category) => !category.parentId).slice(0, 8).map((category) => <HomeCategoryCard key={category.id} category={category} />)}
+          {status === 'ready' && categories.length === 0 && <p className="home-empty-note">{t('No active categories available at the moment.')}</p>}
+        </div>
+      </section>
+      {renderCampaignBanners('category_feature')}
+      {renderCampaignBanners('before_popular_products')}
+
+      <section className="home-section home-products" aria-labelledby="featured-products-title">
+        <div className="home-section__heading">
+          <div>
+            <span className="home-eyebrow">{t('Featured Products')}</span>
+            <h2 id="featured-products-title">{t('Featured picks from JTBazar.')}</h2>
+            <p>{t('Handpicked products from approved marketplace listings.')}</p>
+          </div>
+          <Link className="home-text-link" to="/shop">{t('Browse marketplace')} <ArrowRight size={16} aria-hidden="true" /></Link>
+        </div>
+        <div className="home-product-grid">
+          {status === 'error' && <p className="home-empty-note" role="alert">{t(error || 'The catalog could not be loaded.')}</p>}
+          {status === 'loading' && <p className="home-empty-note">{t('Loading featured products…')}</p>}
+          {status === 'ready' && featuredProducts.map((product) => <HomeProductCard key={product.id} product={product} />)}
+          {status === 'ready' && featuredProducts.length === 0 && <p className="home-empty-note">{t('No products have been published yet.')}</p>}
+        </div>
+      </section>
+
+      {renderProductCampaignSections()}
+      {renderCampaignBanners('product_strip')}
+
+
+      {shops.length > 0 && <section className="home-shop-showcase" aria-labelledby="home-shops-title">
+        <div className="home-shop-showcase__heading">
+          <div><span className="home-eyebrow">{t('Independent sellers')}</span><h2 id="home-shops-title">{t('Shop from independent stores.')}</h2><p>{t('Explore trusted sellers, their story and the products they bring to JTBazar.')}</p></div>
+          <Link className="home-text-link" to="/sellers">{t('Meet all sellers')} <ArrowRight size={15} aria-hidden="true" /></Link>
+        </div>
+        <div ref={shopRailRef} className="home-shop-showcase__viewport" aria-label={t('Featured independent shops')}>
+          <div className="home-shop-showcase__track">
+            <div className="home-shop-showcase__group">
+              {shops.slice(0, 8).map((shop) => <Link className="jtb-shop-card" to={`/shops/${shop.slug}`} key={shop.id}>
+                <span className="jtb-shop-card__logo">{shop.shopImageUrl ? <img src={shop.shopImageUrl} alt="" loading="lazy" /> : <Store size={26} aria-hidden="true" />}</span>
+                <span className="jtb-shop-card__info"><span className="jtb-shop-card__verified"><Check size={13} aria-hidden="true" /> {t('Verified shop')}</span><strong>{t(shop.shopName)}</strong><small>{shop.shopLocationLabel || t('Online shop')}</small><small>{shop.productCount} {t('products')}</small></span>
+              </Link>)}
+            </div>
+          </div>
+        </div>
+      </section>}
+      {renderCampaignBanners('offer_section')}
+      {renderCampaignBanners('seller_banner')}
+      <PromotionPlacement campaigns={unplacedBanners} />
+
+      {homepageBanners.some((item) => item.display_position === 'app_download_banner')
+        ? renderCampaignBanners('app_download_banner')
+        : <>
+      <section className="home-app-banner" aria-labelledby="home-app-title">
+        <div className="home-app-banner__copy">
+          <span className="home-eyebrow">{t('JTBazar Mobile App')}</span>
+          <h2 id="home-app-title">{t('Your favourite marketplace, now in your pocket.')}</h2>
+          <p>{t('Shop everyday essentials, explore trusted sellers and keep your orders close with the JTBazar app.')}</p>
+          <div className="home-app-banner__features">
+            <span><ShoppingBag size={16} aria-hidden="true" /> {t('Easy shopping')}</span>
+            <span><Truck size={16} aria-hidden="true" /> {t('Order updates')}</span>
+            <span><ShieldCheck size={16} aria-hidden="true" /> {t('Trusted marketplace')}</span>
+          </div>
+          <div className="home-app-banner__actions">
+            <span className="home-app-play-badge" aria-label={t('JTBazar app coming soon to Google Play')}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M3.5 2.8 14.1 12 3.5 21.2c-.3-.3-.5-.8-.5-1.4V4.2c0-.6.2-1.1.5-1.4Z"/><path fill="#4285F4" d="m3.5 2.8 12.1 6.9-1.5 2.3L3.5 2.8Z"/><path fill="#FBBC04" d="m14.1 12 3.8 2.2-2.3 1.3-3.1-3.5 1.6-0Z"/><path fill="#EA4335" d="m3.5 21.2 12.1-6.9-1.5-2.3L3.5 21.2Z"/></svg>
+              <span><small>{t('GET IT ON')}</small><strong>Google Play</strong></span>
+              <em>{t('Coming soon')}</em>
+            </span>
+            <span className="home-app-banner__availability">{t('Android app listing will be available here soon.')}</span>
+          </div>
+        </div>
+        <div className="home-app-banner__visual" aria-hidden="true">
+          <div className="home-app-banner__orbit home-app-banner__orbit--one" />
+          <div className="home-app-banner__orbit home-app-banner__orbit--two" />
+          <div className="home-app-phone">
+            <div className="home-app-phone__notch" />
+            <div className="home-app-phone__screen">
+              <div className="home-app-phone__status"><span>9:41</span><span>● ● ▰</span></div>
+              <div className="home-app-phone__brand"><span className="home-app-phone__brand-mark">JT</span><strong>JTBazar</strong><small>{t('YOUR TRUSTED MARKETPLACE')}</small></div>
+              <div className="home-app-phone__search"><span>⌕</span> {t('Search products…')}</div>
+              <div className="home-app-phone__welcome"><small>{t('HELLO, WELCOME!')}</small><strong>{t('Find your everyday favourites.')}</strong></div>
+              <div className="home-app-phone__tiles"><span><i>✦</i><small>{t('Fashion')}</small></span><span><i>⌂</i><small>{t('Home')}</small></span><span><i>♡</i><small>{t('Beauty')}</small></span></div>
+              <div className="home-app-phone__section"><strong>{t('Popular picks')}</strong><small>{t('VIEW ALL')}</small></div>
+              <div className="home-app-phone__products"><span><i>◈</i><small>{t('Daily essentials')}</small><b>{t('Shop now')}</b></span><span><i>✿</i><small>{t('Personal care')}</small><b>{t('Shop now')}</b></span></div>
+              <div className="home-app-phone__nav"><span>⌂<small>{t('Home')}</small></span><span>▦<small>{t('Categories')}</small></span><span>♡<small>{t('Wishlist')}</small></span><span>◉<small>{t('Account')}</small></span></div>
+            </div>
+          </div>
+          <div className="home-app-float home-app-float--delivery"><Truck size={17}/><span><strong>{t('On the way!')}</strong><small>{t('Order updates')}</small></span></div>
+          <div className="home-app-float home-app-float--trusted"><ShieldCheck size={17}/><span><strong>{t('Shop with confidence')}</strong><small>{t('JTBazar marketplace')}</small></span></div>
+        </div>
+      </section>
+        </>}
+
+      <section className="home-section home-arrivals" aria-labelledby="new-arrivals-title">
+        <div className="home-section__heading">
+          <div><span className="home-eyebrow">{t('New Arrivals')}</span><h2 id="new-arrivals-title">{t('Fresh additions to the store.')}</h2><p>{t('Recently added listings from our verified vendor community.')}</p></div>
+          <Link className="home-text-link" to="/shop">{t('Browse the catalog')} <ArrowRight size={16} aria-hidden="true" /></Link>
+        </div>
+        <div className="home-product-grid home-product-grid--arrivals">
+          {newestProducts.loading && <p className="home-empty-note">{t('Loading featured products…')}</p>}
+          {!newestProducts.loading && newArrivals.map((product) => <HomeProductCard key={product.id} product={product} />)}
+          {!newestProducts.loading && newArrivals.length === 0 && <p className="home-empty-note">{t('No new arrivals are published yet.')}</p>}
+        </div>
+      </section>
+
+      <div className="jtb-home-duo">
+      <section className="home-values" aria-labelledby="values-title">
+        <div className="home-values__intro">
+          <span className="home-eyebrow">{t('Why JTBazar?')}</span>
+          <h2 id="values-title">{t('A marketplace built on trust.')}</h2>
+        </div>
+        {valueCards.map(({ icon: Icon, title, description }) => (
+          <article className="home-value-card" key={title}>
+            <span className="home-value-card__icon"><Icon size={19} aria-hidden="true" /></span>
+            <h3>{t(title)}</h3>
+            <p>{t(description)}</p>
+          </article>
+        ))}
+      </section>
+
+      <section className="home-faq" aria-labelledby="home-faq-title">
+        <div className="home-section__heading">
+          <div>
+            <span className="home-eyebrow">{t('Helpful Notes')}</span>
+            <h2 id="home-faq-title">{t('Frequently Asked Questions')}</h2>
+          </div>
+          <Link className="home-text-link" to="/faq">{t('View All FAQs')} <ArrowRight size={16} aria-hidden="true" /></Link>
+        </div>
+        <div className="home-faq__items">
+          {faqs.map((faq) => (
+            <details className="home-faq__item" key={faq.question}>
+              <summary>{t(faq.question)}<span aria-hidden="true">+</span></summary>
+              <p>{t(faq.answer)}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+      </div>
+
+
+
+    </div>
+  )
+}
+
+
+function PromotionPlacement({ campaigns }: { campaigns: PromotionItem[] }) {
+  const { t } = useI18n()
+  if (!campaigns.length) return null
+  return <section className="home-promotion-placement" aria-label={t('Sponsored promotions')}>
+    {campaigns.map((campaign) => <PromotionBanner key={campaign.id} campaign={campaign} />)}
+  </section>
+}
+
+function PromotionBanner({ campaign }: { campaign: PromotionItem }) {
+  const images = campaign.banner_image_urls?.filter(Boolean).length
+    ? campaign.banner_image_urls.filter(Boolean)
+    : campaign.banner_image_url ? [campaign.banner_image_url] : []
+  const [activeImage, setActiveImage] = useState(0)
+
+  useEffect(() => {
+    setActiveImage(0)
+    if (images.length < 2) return
+    const timer = window.setInterval(() => {
+      setActiveImage((current) => (current + 1) % images.length)
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [campaign.id, images.length])
+
+  if (!images.length) return null
+  const destination = campaign.cta_destination?.startsWith('/') || campaign.cta_destination?.startsWith('https://') ? campaign.cta_destination : '/shop'
+  const content = <>
+    <img key={images[activeImage]} className="home-admin-banner__image" src={images[activeImage]} alt={campaign.title} loading="lazy" />
+    {images.length > 1 && <span className="home-admin-banner__dots" aria-hidden="true">
+      {images.map((_, index) => <i key={index} className={index === activeImage ? 'is-active' : ''} />)}
+    </span>}
+    {campaign.cta_text && <span>{campaign.cta_text}<ArrowRight size={16} aria-hidden="true" /></span>}
+  </>
+  return destination.startsWith('https://')
+    ? <a className="home-admin-banner" href={destination} target="_blank" rel="noreferrer" key={campaign.id} aria-label={campaign.cta_text || campaign.title}>{content}</a>
+    : <Link className="home-admin-banner" to={destination} key={campaign.id} aria-label={campaign.cta_text || campaign.title}>{content}</Link>
+}
+
+function CampaignCountdown({ endsAt }: { endsAt: string | null }) {
+  const { t } = useI18n()
+  const [parts, setParts] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, ended: false })
+  useEffect(() => {
+    if (!endsAt) { setParts({ days: 0, hours: 0, minutes: 0, seconds: 0, ended: false }); return }
+    const update = () => {
+      const remaining = Math.max(0, Math.floor((new Date(endsAt).getTime() - Date.now()) / 1000))
+      setParts({
+        days: Math.floor(remaining / 86400),
+        hours: Math.floor((remaining % 86400) / 3600),
+        minutes: Math.floor((remaining % 3600) / 60),
+        seconds: remaining % 60,
+        ended: remaining === 0,
+      })
+    }
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [endsAt])
+  if (!endsAt) return <div className="home-deal-countdown__unlimited">{t('Limited-time offer')}</div>
+  if (parts.ended) return <div className="home-deal-countdown__ended">{t('This offer has ended')}</div>
+  const units = [{ value: parts.days, label: t('DAYS') }, { value: parts.hours, label: t('HRS') }, { value: parts.minutes, label: t('MIN') }, { value: parts.seconds, label: t('SEC') }]
+  return <div className="home-deal-countdown" aria-label={t('Time remaining in this deal')} aria-live="off">
+    {units.map((unit) => <span className="home-deal-countdown__unit" key={unit.label}><strong>{String(unit.value).padStart(2, '0')}</strong><small>{unit.label}</small></span>)}
+  </div>
+}
+
+function HomeCategoryCard({ category }: { category: Category }) {
+  const { t } = useI18n()
+  const [failed, setFailed] = useState(false)
+  const name = t(category.name)
+  return (
+    <Link to={`/categories/${category.slug}`} className="home-category-card jtb-home-category-card">
+      <span className="jtb-home-category-card__image">
+        {failed || !category.image
+          ? <span className="home-image-fallback" role="img" aria-label={name}><LayoutGrid size={28} aria-hidden="true" /></span>
+          : <img src={category.image} alt={`${name} ${t('category collection')}`} loading="lazy" decoding="async" onError={() => setFailed(true)} />}
+      </span>
+      <span className="jtb-home-category-card__name">{name}</span>
+    </Link>
+  )
+}
+
+function HomeProductCard({ product, campaign }: { product: Product; campaign?: ProductCampaign }) {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const { add, lines } = useCart()
+  const { has, toggle } = useWishlist()
+  const { push } = useToast()
+  const [failed, setFailed] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const addLock = useRef(false)
+  const name = t(product.name)
+  const saved = has(product.id)
+  const alreadyInCart = product.variants.length === 0 && lines.some((line) => line.productId === product.id && !line.variantId)
+  const campaignPercent = campaign && ['flash_sale', 'seasonal', 'custom'].includes(campaign.campaign_type) ? Number(campaign.discount_percent) : 0
+  const bestPercent = Math.max(Number(product.discountPercent || 0), campaignPercent)
+  const displayPrice = bestPercent > Number(product.discountPercent || 0) && product.originalPrice !== undefined
+    ? Number((product.originalPrice * (1 - bestPercent / 100)).toFixed(2))
+    : product.price
+  const campaignOfferLabel = campaign?.campaign_type === 'bogo' ? `${t('Buy')} ${campaign.buy_quantity}, ${t('Get')} ${campaign.get_quantity}` : campaign?.campaign_type === 'bundle' ? t('Bundle offer') : campaign ? `${campaignPercent || bestPercent}% ${t('OFF')}` : product.discountPercent ? `${Number(product.discountPercent)}% ${t('OFF')}` : null
+  const hasVariants = product.variants.length > 0
+  const purchasable = product.isPublished && !['out-of-stock', 'unavailable'].includes(product.availabilityStatus)
+  const canAdd = purchasable && !hasVariants
+  const canChoose = purchasable && hasVariants
+  const oldPrice = bestPercent > 0 && product.originalPrice !== undefined && Number(product.originalPrice) > displayPrice ? Number(product.originalPrice) : null
+  const availability = product.availabilityStatus === 'available' ? t('In stock') : product.availabilityStatus === 'out-of-stock' ? t('Out of stock') : product.availabilityStatus === 'unknown' ? t('Availability not confirmed') : t('Unavailable')
+  const wishlistLabel = saved ? `${t('Remove from wishlist')} · ${name}` : `${t('Add to wishlist')} · ${name}`
+  async function handleWishlistToggle() {
+    const updated = await toggle(product.id)
+    push(t(updated ? (saved ? 'Removed from wishlist' : 'Added to wishlist') : 'Wishlist update failed. Please try again.'), updated ? 'success' : 'error')
+  }
+  async function handleAdd() {
+    if (product.variants.length > 0) {
+      navigate(`/products/${product.slug}`)
+      return
+    }
+    if (addLock.current || !canAdd) return
+    addLock.current = true
+    setAdding(true)
+    const result = await add(product, 1)
+    if (result.ok) {
+      push(t('Added to cart.'), 'success')
+      addLock.current = false
+      setAdding(false)
+    } else {
+      push(t(result.message), 'error')
+      addLock.current = false
+      setAdding(false)
+    }
+  }
+
+  return (
+    <article className="home-product-card shine-surface">
+      <div className="home-product-card__image-wrap">
+        <Link to={`/products/${product.slug}`} className="home-product-card__image-link" aria-label={`${t('View')} ${name}`}>
+          {failed || !product.images[0] ? <div className="home-image-fallback" role="img" aria-label={name}><Package size={30} aria-hidden="true" /><span>{name}</span></div> : <img src={product.images[0]} alt={name} loading="lazy" onError={() => setFailed(true)} />}
+        </Link>
+        <button className="home-product-card__wishlist" type="button" onClick={() => { void handleWishlistToggle() }} aria-pressed={saved} aria-label={wishlistLabel}><Heart size={17} fill={saved ? 'currentColor' : 'none'} aria-hidden="true" /></button>
+        {campaignOfferLabel && <span className="home-product-card__campaign-badge">{campaignOfferLabel}</span>}
+      </div>
+      <div className="home-product-card__body">
+        <div className="home-product-card__title-row"><Link to={`/products/${product.slug}`} className="home-product-card__name">{name}</Link><span className="home-product-card__price">{formatPKR(displayPrice)}{oldPrice !== null && <s className="home-product-card__old-price">{formatPKR(oldPrice)}</s>}</span></div>
+        <p className="home-product-card__description">{t(product.shortDescription)}</p>
+        <div className="home-product-card__bottom"><span className="home-product-card__availability">{availability}</span><button type="button" className="home-product-card__add" onClick={handleAdd} disabled={(!canAdd && !canChoose) || adding || alreadyInCart} aria-busy={adding} aria-label={product.variants.length ? `${t('Choose options for')} ${name}` : alreadyInCart ? `${name} ${t('is already in your cart')}` : `${t('Add')} ${name} ${t('to cart')}`}><ShoppingBag size={15} aria-hidden="true" /><span>{t(hasVariants ? 'Choose options' : alreadyInCart ? 'Added to cart' : 'Add to Cart')}</span></button></div>
+      </div>
+    </article>
+  )
+}

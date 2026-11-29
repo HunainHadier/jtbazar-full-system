@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">JTBazar</string>
+    <string name="home">Home</string>
+    <string name="shop">Shop</string>
+    <string name="categories">Categories</string>
+    <string name="wishlist">Wishlist</string>
+    <string name="cart">Cart</string>
+    <string name="account">Account</string>
+    <string name="login">Log in</string>
+    <string name="notifications">Notifications</string>
+    <string name="support">Support</string>
+    <string name="discover">Discover</string>
+    <string name="hero_title">Everything You Need,\nAll in One Place</string>
+    <string name="hero_eyebrow">One marketplace, more possibilities</string>
+    <string name="hero_subtitle">Buy and sell products, discover services, find properties, and connect with trusted vendors across multiple categories.</string>
+    <string name="start_shopping">Start Shopping</string>
+    <string name="become_seller">Become a Seller</string>
+    <string name="open_seller_dashboard">Open Seller Dashboard</string>
+    <string name="trusted_by_buyers">Trusted by buyers and sellers</string>
+    <string name="free_delivery">Free Delivery</string>
+    <string name="delivery_charges">Delivery Charges</string>
+    <string name="cash_on_delivery">Cash on Delivery (COD)</string>
+    <string name="request_account_deletion">Request Account Deletion</string>
+</resources>

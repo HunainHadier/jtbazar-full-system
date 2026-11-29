@@ -1,0 +1,2570 @@
+import { randomUUID } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { Router } from 'express';
+import {
+  AuditAction,
+  CampaignStatus,
+  CaseStatus,
+  ConfirmationStatus,
+  DeliveryBatchStatus,
+  DeliveryStatus,
+  DriverApplicationStatus,
+  DriverAssignmentStatus,
+  DriverEventType,
+  HeroStatus,
+  InventoryMovementType,
+  ModerationStatus,
+  NotificationAudience,
+  NotificationKind,
+  OrderSource,
+  OrderStatus,
+  OutboxChannel,
+  PaymentStatus,
+  PromotionStatus,
+  PublicationStatus,
+  RefundMethod,
+  RefundStatus,
+  ReviewStatus,
+  SellerStatus,
+  SenderRole,
+  SettlementMethod,
+  SupportTicketStatus,
+  TargetPlatform,
+  VendorFulfillmentStatus,
+  VendorPickupStatus,
+  type Prisma,
+} from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '../config/database';
+import { env } from '../config/env';
+import { hashOtp, numericCode } from '../modules/auth/crypto';
+import { assertNotProtected } from '../config/protectedIds';
+import { requireAdmin } from '../middleware/admin';
+import { ApiError } from '../middleware/errorHandler';
+import { validate } from '../middleware/validate';
+import { saveBase64Upload, removeUpload, uploadSignature } from '../modules/storage/localStorage';
+import { asyncHandler } from '../utils/asyncHandler';
+
+const router = Router();
+router.use(requireAdmin);
+
+// ---------------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------------
+
+const MODEL_NAMES = new Set([
+  'user', 'sellerProfile', 'product', 'productMedia', 'productVariant', 'inventory',
+  'inventoryMovement', 'category', 'homepageHero', 'promotion', 'productCampaign',
+  'productCampaignItem', 'review', 'productDeletionRequest', 'order', 'orderItem',
+  'paymentTransaction', 'adminOrderNote', 'orderCancellationRequest', 'vendorPickup',
+  'deliveryBatch', 'deliveryBatchOrder', 'driverApplication', 'driverAssignment',
+  'driverEvent', 'customerDriverAccess', 'deliveryOtpSecret', 'case', 'refundRecord',
+  'settlementBatch', 'settlementItem', 'supportTicket', 'supportMessage', 'notification',
+  'pushToken', 'notificationOutbox', 'auditLog', 'storageObject', 'appSetting',
+]);
+
+function model(name: string): any {
+  if (!MODEL_NAMES.has(name)) throw new ApiError(400, 'INVALID_RESOURCE', 'The resource is not supported.');
+  return (prisma as any)[name];
+}
+
+function actor(req: Express.Request): string {
+  return req.auth!.userId;
+}
+
+function body(req: Express.Request): any {
+  return (req.parsed as { body: unknown } | undefined)?.body ?? (req as any).body;
+}
+
+function query(req: Express.Request): Record<string, any> {
+  return (req.parsed as { query: Record<string, any> } | undefined)?.query ?? (req as any).query ?? {};
+}
+
+function params(req: Express.Request): Record<string, any> {
+  return (req.parsed as { params: Record<string, any> } | undefined)?.params ?? (req as any).params ?? {};
+}
+
+function num(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function upper(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.toUpperCase() : undefined;
+}
+
+function lower(value: unknown): string | null {
+  return typeof value === 'string' ? value.toLowerCase() : null;
+}
+
+function jsonValue(value: unknown): Prisma.InputJsonValue {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as Prisma.InputJsonValue;
+    } catch {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'A JSON field is not valid.');
+    }
+  }
+  return (value ?? {}) as Prisma.InputJsonValue;
+}
+
+function snake(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+function decimalNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function serialize(value: unknown): any {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object' && value !== null && (value as any).constructor?.name === 'Decimal') {
+    return Number((value as any).toString());
+  }
+  if (Array.isArray(value)) return value.map(serialize);
+  if (typeof value === 'object') {
+    const output: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      output[snake(key)] = serialize(item);
+    }
+    return output;
+  }
+  return value;
+}
+
+function paging(q: Record<string, any>, defaultSize = 20) {
+  const page = Math.max(0, Math.trunc(num(q.page, 0)));
+  const pageSize = Math.min(100, Math.max(1, Math.trunc(num(q.page_size, defaultSize))));
+  return { page, pageSize, skip: page * pageSize, take: pageSize };
+}
+
+function contains(value: unknown): Prisma.StringFilter | undefined {
+  return typeof value === 'string' && value.trim() ? { contains: value.trim() } : undefined;
+}
+
+async function audit(actorId: string, action: AuditAction, entity: string, entityId: string, details: Prisma.InputJsonObject = {}) {
+  await prisma.auditLog.create({ data: { actorId, action, entity, entityId, details } });
+}
+
+async function paged(name: string, args: Record<string, any>, q: Record<string, any>, defaultSize = 20) {
+  const { page, pageSize, skip, take } = paging(q, defaultSize);
+  const where = args.where ?? {};
+  const [rows, count] = await Promise.all([
+    model(name).findMany({ ...args, skip, take }),
+    model(name).count({ where }),
+  ]);
+  return { page, page_size: pageSize, count, items: serialize(rows) };
+}
+
+function idParam(req: Express.Request, key = 'id'): string {
+  const value = String(params(req)[key] ?? '');
+  if (!/^[0-9a-f-]{36}$/i.test(value)) throw new ApiError(400, 'VALIDATION_ERROR', 'The resource ID is not valid.');
+  return value;
+}
+
+function requiredText(value: unknown, field: string, max = 1000): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ApiError(400, 'VALIDATION_ERROR', `${field} is required.`);
+  }
+  return value.trim().slice(0, max);
+}
+
+function optionalText(value: unknown, max = 1000): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  return String(value).slice(0, max);
+}
+
+function signedUrl(bucket: string, key: string, issuer = 'jtbazar-file'): string {
+  const token = jwt.sign({ bucket, path: key }, env.JWT_ACCESS_SECRET, { expiresIn: '10m', issuer });
+  return `/files/signed?bucket=${encodeURIComponent(bucket)}&path=${encodeURIComponent(key)}&token=${encodeURIComponent(token)}`;
+}
+
+function privatePath(bucket: string, key: string): string {
+  if (!/^[0-9a-f-]{36}\/[^/]+$/i.test(key)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'The file path is not valid.');
+  }
+  return `${bucket}/${key}`;
+}
+
+const genericListSchema = z.object({
+  query: z.object({
+    search: z.string().optional(),
+    status: z.string().optional(),
+    page: z.coerce.number().int().min(0).optional(),
+    page_size: z.coerce.number().int().min(1).max(100).optional(),
+  }).passthrough(),
+}).passthrough();
+
+// ---------------------------------------------------------------------------
+// Dashboard / finance / reports
+// ---------------------------------------------------------------------------
+
+router.get(
+  '/overview',
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const [orders, products, customers, vendors, pendingVendors, pendingProducts, openCases, openTickets, lowStock, monthOrders, refunds, settlements] = await Promise.all([
+      prisma.order.count(),
+      prisma.product.count(),
+      prisma.user.count({ where: { roles: { some: { role: 'CUSTOMER' } } } }),
+      prisma.sellerProfile.count({ where: { status: SellerStatus.APPROVED } }),
+      prisma.sellerProfile.count({ where: { status: SellerStatus.PENDING } }),
+      prisma.product.count({ where: { moderationStatus: ModerationStatus.PENDING_REVIEW } }),
+      prisma.case.count({ where: { status: { in: [CaseStatus.OPEN, CaseStatus.SELLER_RESPONDED, CaseStatus.UNDER_REVIEW] } } }),
+      prisma.supportTicket.count({ where: { status: { in: [SupportTicketStatus.OPEN, SupportTicketStatus.IN_PROGRESS] } } }),
+      prisma.inventory.count({ where: { quantity: { lte: 5 } } }),
+      prisma.order.findMany({ where: { createdAt: { gte: monthStart } }, select: { total: true, subtotal: true, deliveryFee: true, discountAmount: true, orderStatus: true } }),
+      prisma.refundRecord.findMany({ where: { status: RefundStatus.PENDING }, select: { amount: true } }),
+      prisma.settlementItem.findMany({ select: { payoutAmount: true, commissionAmount: true } }),
+    ]);
+    const revenue = monthOrders.filter((order) => order.orderStatus !== OrderStatus.CANCELLED)
+      .reduce((sum, order) => sum + num(order.total), 0);
+    res.json({
+      total_orders: orders,
+      total_products: products,
+      total_customers: customers,
+      total_vendors: vendors,
+      pending_vendor_approvals: pendingVendors,
+      pending_vendor_products: pendingProducts,
+      open_cases: openCases,
+      open_tickets: openTickets,
+      low_stock_items: lowStock,
+      revenue_period: q.period ?? 'mtd',
+      revenue,
+      pending_refunds: refunds.reduce((sum, row) => sum + num(row.amount), 0),
+      vendor_payable: settlements.reduce((sum, row) => sum + num(row.payoutAmount), 0),
+      commission_earned: settlements.reduce((sum, row) => sum + num(row.commissionAmount), 0),
+    });
+  }),
+);
+
+router.get(
+  '/finance-summary',
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const days = Math.min(365, Math.max(1, Math.trunc(num(q.days, 30))));
+    const from = new Date(Date.now() - days * 86400000);
+    const orders = await prisma.order.findMany({
+      where: { createdAt: { gte: from } },
+      select: { total: true, orderStatus: true, paymentStatus: true, createdAt: true },
+    });
+    const collected = orders.filter((order) => order.paymentStatus === PaymentStatus.PAID)
+      .reduce((sum, order) => sum + num(order.total), 0);
+    res.json({
+      days,
+      collected_sales: collected,
+      gross_sales: orders.reduce((sum, order) => sum + num(order.total), 0),
+      cancelled_orders: orders.filter((order) => order.orderStatus === OrderStatus.CANCELLED).length,
+      paid_orders: orders.filter((order) => order.paymentStatus === PaymentStatus.PAID).length,
+      generated_at: new Date().toISOString(),
+    });
+  }),
+);
+
+router.get(
+  '/reports/export',
+  validate(genericListSchema),
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const allowed = new Set(['orders', 'products', 'customers', 'seller_profiles', 'inventory', 'refund_records', 'settlement_batches', 'settlement_items', 'audit_logs']);
+    const entity = String(q.entity ?? 'orders');
+    if (!allowed.has(entity)) throw new ApiError(400, 'VALIDATION_ERROR', 'The report entity is not supported.');
+    const map: Record<string, string> = {
+      orders: 'order', products: 'product', customers: 'user', seller_profiles: 'sellerProfile',
+      inventory: 'inventory', refund_records: 'refundRecord', settlement_batches: 'settlementBatch',
+      settlement_items: 'settlementItem', audit_logs: 'auditLog',
+    };
+    const result = await paged(map[entity], { orderBy: { createdAt: 'desc' } }, q, 1000);
+    res.json({ ...result, truncated: result.page_size * (result.page + 1) >= 50000 });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Products, categories, variants, images, inventory
+// ---------------------------------------------------------------------------
+
+const productInputSchema = z.object({
+  body: z.object({
+    id: z.string().uuid().optional(),
+    name: z.string().min(1).max(240),
+    slug: z.string().min(1).max(240),
+    sku: z.string().max(120).nullable().optional(),
+    category_id: z.string().uuid().nullable().optional(),
+    seller_id: z.string().uuid().nullable().optional(),
+    price: z.coerce.number().min(0),
+    vendor_base_price: z.coerce.number().min(0).optional(),
+    commission_percent: z.coerce.number().min(0).max(100).optional(),
+    currency: z.string().max(3).optional(),
+    short_description: z.string().max(500).optional(),
+    description: z.string().nullable().optional(),
+    specifications: z.unknown().optional(),
+    dimensions: z.unknown().optional(),
+    food_metadata: z.unknown().optional(),
+    publication_status: z.enum(['draft', 'published', 'archived']).optional(),
+    moderation_status: z.enum(['pending_review', 'approved', 'rejected', 'hidden', 'archived']).optional(),
+    is_featured: z.boolean().optional(),
+    track_inventory: z.boolean().optional(),
+    discount_percent: z.coerce.number().min(0).max(100).optional(),
+    supplier_cost: z.coerce.number().min(0).nullable().optional(),
+    fulfillment_expense: z.coerce.number().min(0).optional(),
+    minimum_profit: z.coerce.number().optional(),
+    is_daily_item: z.boolean().optional(),
+    daily_available_quantity: z.coerce.number().int().min(0).optional(),
+    daily_status: z.enum(['available', 'not_today', 'coming_soon']).optional(),
+    food_selling_unit: z.string().max(20).nullable().optional(),
+    food_unit_price: z.coerce.number().min(0).nullable().optional(),
+    food_product_type: z.string().max(80).nullable().optional(),
+    seo_title: z.string().max(200).nullable().optional(),
+    seo_description: z.string().max(500).nullable().optional(),
+  }).passthrough(),
+}).passthrough();
+
+function productData(b: any): Record<string, any> {
+  const data: Record<string, any> = {};
+  const textFields: Record<string, string> = {
+    name: 'name', slug: 'slug', sku: 'sku', short_description: 'shortDescription',
+    description: 'description', currency: 'currency', food_selling_unit: 'foodSellingUnit',
+    food_product_type: 'foodProductType', seo_title: 'seoTitle', seo_description: 'seoDescription',
+  };
+  for (const [key, target] of Object.entries(textFields)) {
+    if (b[key] !== undefined) data[target] = b[key] === '' ? null : b[key];
+  }
+  for (const key of ['category_id', 'seller_id']) {
+    if (b[key] !== undefined) data[key === 'category_id' ? 'categoryId' : 'sellerId'] = b[key] || null;
+  }
+  const numberFields: Record<string, string> = {
+    price: 'price', vendor_base_price: 'vendorBasePrice', commission_percent: 'commissionPercent',
+    discount_percent: 'discountPercent', supplier_cost: 'supplierCost',
+    fulfillment_expense: 'fulfillmentExpense', minimum_profit: 'minimumProfit',
+    daily_available_quantity: 'dailyAvailableQuantity', food_unit_price: 'foodUnitPrice',
+  };
+  for (const [key, target] of Object.entries(numberFields)) {
+    if (b[key] !== undefined) data[target] = b[key];
+  }
+  if (data.vendorBasePrice === undefined && data.price !== undefined) data.vendorBasePrice = data.price;
+  const enumFields: Record<string, [string, string]> = {
+    publication_status: ['publicationStatus', 'PublicationStatus'],
+    moderation_status: ['moderationStatus', 'ModerationStatus'],
+    daily_status: ['dailyStatus', 'DailyStatus'],
+  };
+  for (const [key, [target]] of Object.entries(enumFields)) {
+    if (b[key] !== undefined) data[target] = upper(b[key]);
+  }
+  const boolFields: Record<string, string> = {
+    is_featured: 'isFeatured', track_inventory: 'trackInventory', is_daily_item: 'isDailyItem',
+  };
+  for (const [key, target] of Object.entries(boolFields)) {
+    if (b[key] !== undefined) data[target] = b[key] === true;
+  }
+  for (const key of ['specifications', 'dimensions', 'food_metadata']) {
+    if (b[key] !== undefined) {
+      data[key === 'food_metadata' ? 'foodMetadata' : key] = jsonValue(b[key]);
+    }
+  }
+  return data;
+}
+
+router.get(
+  '/products/hot-deal-options',
+  validate(genericListSchema),
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const search = contains(q.search);
+    res.json(await paged('product', {
+      where: {
+        ...(search ? { OR: [{ name: search }, { slug: search }, { sku: search }] } : {}),
+        sellerId: null,
+        publicationStatus: { not: PublicationStatus.ARCHIVED },
+      },
+      include: { category: { select: { name: true } }, inventories: true, media: { where: { kind: 'IMAGE' }, take: 1 } },
+      orderBy: { createdAt: 'desc' },
+    }, q));
+  }),
+);
+
+router.patch(
+  '/products/hot-deal',
+  validate(z.object({ body: z.object({ product_ids: z.array(z.string().uuid()).min(1), discount_percent: z.coerce.number().min(0).max(100) }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const b = body(req);
+    const result = await prisma.product.updateMany({
+      where: { id: { in: b.product_ids }, sellerId: null },
+      data: { discountPercent: b.discount_percent },
+    });
+    await audit(actor(req), AuditAction.UPDATE, 'Product', 'bulk', { count: result.count, discount_percent: b.discount_percent });
+    res.json({ updated: result.count });
+  }),
+);
+
+router.get(
+  '/products',
+  validate(genericListSchema),
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const search = contains(q.search);
+    const where: Record<string, any> = {
+      ...(search ? { OR: [{ name: search }, { slug: search }, { sku: search }] } : {}),
+      ...(q.seller_id ? { sellerId: q.seller_id } : {}),
+      ...(q.category_id ? { categoryId: q.category_id } : {}),
+      ...(q.platform_only === 'true' || q.platform_only === true ? { sellerId: null } : {}),
+      ...(q.moderation_status ? { moderationStatus: upper(q.moderation_status) } : {}),
+      ...(q.publication_status ? { publicationStatus: upper(q.publication_status) } : {}),
+    };
+    res.json(await paged('product', {
+      where,
+      include: {
+        category: { select: { name: true } },
+        seller: { select: { shopName: true } },
+        inventories: { take: 1 },
+        media: { where: { kind: 'IMAGE' }, orderBy: { sortOrder: 'asc' }, take: 1 },
+      },
+      orderBy: { createdAt: 'desc' },
+    }, q));
+  }),
+);
+
+router.get(
+  '/products/:id',
+  asyncHandler(async (req, res) => {
+    const product = await prisma.product.findUnique({
+      where: { id: idParam(req) },
+      include: {
+        category: true, seller: true, variants: { orderBy: { sortOrder: 'asc' } },
+        media: { orderBy: { sortOrder: 'asc' } }, inventories: true,
+      },
+    });
+    if (!product) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+    res.json(serialize(product));
+  }),
+);
+
+router.post(
+  '/products',
+  validate(productInputSchema),
+  asyncHandler(async (req, res) => {
+    const b = body(req);
+    const product = await prisma.$transaction(async (tx) => {
+      const created = await tx.product.create({ data: productData(b) as Prisma.ProductCreateInput });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Product', entityId: created.id, details: { name: created.name } } });
+      return created;
+    });
+    res.status(201).json(serialize(product));
+  }),
+);
+
+router.patch(
+  '/products/:id',
+  validate(productInputSchema),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const existing = await prisma.product.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+    const product = await prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({ where: { id }, data: productData(body(req)) as Prisma.ProductUpdateInput });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Product', entityId: id, details: { name: updated.name } } });
+      return updated;
+    });
+    res.json(serialize(product));
+  }),
+);
+
+router.patch(
+  '/products/:id/status',
+  validate(z.object({ body: z.object({ publication_status: z.enum(['draft', 'published', 'archived']) }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const status = upper(body(req).publication_status) as PublicationStatus;
+    const product = await prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({ where: { id }, data: { publicationStatus: status } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Product', entityId: id, details: { publication_status: lower(status) } } });
+      return updated;
+    });
+    res.json(serialize(product));
+  }),
+);
+
+router.patch(
+  '/products/:id/moderation',
+  validate(z.object({ body: z.object({
+    moderation_status: z.enum(['pending_review', 'approved', 'rejected', 'hidden', 'archived']),
+    reason: z.string().max(1000).optional(),
+    publish_on_unhide: z.boolean().optional(),
+  }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const b = body(req);
+    const status = upper(b.moderation_status) as ModerationStatus;
+    const product = await prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({
+        where: { id },
+        data: {
+          moderationStatus: status,
+          moderationReason: optionalText(b.reason, 1000),
+          moderatedById: actor(req),
+          moderatedAt: new Date(),
+          ...(status === ModerationStatus.APPROVED && b.publish_on_unhide === true
+            ? { publicationStatus: PublicationStatus.PUBLISHED } : {}),
+        },
+      });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductModeration', entityId: id, details: { status: lower(status), reason: optionalText(b.reason, 1000) } } });
+      return updated;
+    });
+    res.json(serialize(product));
+  }),
+);
+
+router.delete(
+  '/products/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    await prisma.$transaction(async (tx) => {
+      await tx.product.delete({ where: { id } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'Product', entityId: id } });
+    });
+    res.status(204).send();
+  }),
+);
+
+router.put(
+  '/products/:id/variants',
+  validate(z.object({ body: z.object({ variants: z.array(z.record(z.string(), z.unknown())) }).passthrough() }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const variants = body(req).variants as Record<string, any>[];
+    const saved = await prisma.$transaction(async (tx) => {
+      await tx.productVariant.deleteMany({ where: { productId: id, id: { notIn: variants.map((item) => String(item.id ?? '')).filter((item) => item !== '') } } });
+      const rows: any[] = [];
+      for (const item of variants) {
+        const data = {
+          productId: id,
+          optionLabel: requiredText(item.option_label ?? item.optionLabel, 'option_label', 80),
+          optionValue: requiredText(item.option_value ?? item.optionValue, 'option_value', 120),
+          sku: optionalText(item.sku, 120),
+          priceOverride: item.price_override ?? item.priceOverride ?? null,
+          attributes: jsonValue(item.attributes ?? {}),
+          isActive: item.is_active ?? item.isActive ?? true,
+          sortOrder: num(item.sort_order ?? item.sortOrder, 0),
+          imageUrl: optionalText(item.image_url ?? item.imageUrl, 512),
+        };
+        const row = item.id
+          ? await tx.productVariant.update({ where: { id: String(item.id) }, data })
+          : await tx.productVariant.create({ data });
+        rows.push(row);
+      }
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductVariant', entityId: id, details: { count: rows.length } } });
+      return rows;
+    });
+    res.json(serialize(saved));
+  }),
+);
+
+router.delete(
+  '/products/variants/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    await prisma.$transaction(async (tx) => {
+      await tx.productVariant.delete({ where: { id } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductVariant', entityId: id } });
+    });
+    res.status(204).send();
+  }),
+);
+
+const imageUploadSchema = z.object({
+  body: z.object({
+    product_id: z.string().uuid(),
+    file_name: z.string().min(1).max(180),
+    mime_type: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/avif']),
+    base64: z.string().min(1),
+    alt_text: z.string().max(300).optional(),
+    is_primary: z.boolean().optional(),
+  }).passthrough(),
+}).passthrough();
+
+router.post(
+  '/products/:id/images',
+  validate(imageUploadSchema),
+  asyncHandler(async (req, res) => {
+    const productId = idParam(req);
+    const b = body(req);
+    if (b.product_id !== productId) throw new ApiError(400, 'VALIDATION_ERROR', 'Product ID mismatch.');
+    const key = `${randomUUID()}/${b.file_name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const uploaded = await saveBase64Upload('product-images', key, b.base64, b.mime_type, 5 * 1024 * 1024);
+    const media = await prisma.$transaction(async (tx) => {
+      if (b.is_primary === true) await tx.productMedia.updateMany({ where: { productId }, data: { isPrimary: false } });
+      const row = await tx.productMedia.create({
+        data: {
+          productId, kind: 'IMAGE', url: uploaded.url, storageKey: uploaded.url.replace('/files/product-images/', ''),
+          altText: b.alt_text ?? '', isPrimary: b.is_primary === true,
+          sortOrder: (await tx.productMedia.count({ where: { productId } })) + 1,
+        },
+      });
+      await tx.storageObject.create({ data: { bucket: 'product-images', storageKey: uploaded.key, publicUrl: uploaded.url, ownerUserId: actor(req), checksum: uploadSignature(b.base64), mimeType: b.mime_type, sizeBytes: BigInt(Buffer.from(b.base64, 'base64').length) } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'ProductMedia', entityId: row.id, details: { product_id: productId } } });
+      return row;
+    });
+    res.status(201).json(serialize(media));
+  }),
+);
+
+router.delete(
+  '/products/images/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const media = await prisma.productMedia.findUnique({ where: { id } });
+    if (!media) throw new ApiError(404, 'NOT_FOUND', 'Image not found.');
+    await prisma.$transaction(async (tx) => {
+      await tx.productMedia.delete({ where: { id } });
+      await tx.storageObject.updateMany({ where: { storageKey: media.storageKey }, data: { status: 'DELETED' } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductMedia', entityId: id } });
+    });
+    await removeUpload('product-images', media.storageKey).catch(() => undefined);
+    res.status(204).send();
+  }),
+);
+
+router.patch(
+  '/products/images/sort',
+  validate(z.object({ body: z.object({ ids: z.array(z.string().uuid()).min(1).max(20) }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const ids = body(req).ids as string[];
+    const rows = await prisma.productMedia.findMany({ where: { id: { in: ids } }, select: { id: true } });
+    if (rows.length !== ids.length) throw new ApiError(404, 'NOT_FOUND', 'One or more images could not be found.');
+    await prisma.$transaction([
+      ...ids.map((id, index) => prisma.productMedia.update({
+        where: { id },
+        data: { sortOrder: index, isPrimary: index === 0 },
+      })),
+      prisma.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductMedia', entityId: 'sort', details: { count: ids.length } } }),
+    ]);
+    res.json({ updated: ids.length });
+  }),
+);
+
+router.post(
+  '/products/:id/inventory',
+  validate(z.object({ body: z.object({
+    product_id: z.string().uuid().optional(), variant_id: z.string().uuid().nullable().optional(),
+    quantity: z.coerce.number().int().min(0), note: z.string().max(1000).optional(),
+  }).passthrough() }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const productId = idParam(req);
+    const b = body(req);
+    if (b.product_id && b.product_id !== productId) throw new ApiError(400, 'VALIDATION_ERROR', 'Product ID mismatch.');
+    const result = await prisma.$transaction(async (tx) => {
+      const current = await tx.inventory.findFirst({ where: { productId, variantId: b.variant_id ?? null } });
+      const inventory = current
+        ? await tx.inventory.update({ where: { id: current.id }, data: { quantity: b.quantity } })
+        : await tx.inventory.create({ data: { productId, variantId: b.variant_id ?? null, quantity: b.quantity } });
+      await tx.inventoryMovement.create({
+        data: { productId, variantId: b.variant_id ?? null, quantityDelta: b.quantity - (current?.quantity ?? 0), movementType: InventoryMovementType.ADJUSTMENT, referenceId: inventory.id, note: b.note ?? 'Admin stock update', actorId: actor(req) },
+      });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Inventory', entityId: inventory.id, details: { quantity: b.quantity } } });
+      return inventory;
+    });
+    res.json(serialize(result));
+  }),
+);
+
+router.patch(
+  '/products/:id/track-inventory',
+  validate(z.object({ body: z.object({ track_inventory: z.boolean() }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const product = await prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({ where: { id }, data: { trackInventory: body(req).track_inventory } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Product', entityId: id, details: { track_inventory: body(req).track_inventory } } });
+      return updated;
+    });
+    res.json(serialize(product));
+  }),
+);
+
+router.get(
+  '/product-deletion-requests',
+  validate(genericListSchema),
+  asyncHandler(async (req, res) => {
+    res.json(await paged('productDeletionRequest', {
+      include: { product: { select: { name: true, media: { where: { isPrimary: true }, take: 1 } } }, seller: { select: { shopName: true } } },
+      orderBy: { createdAt: 'desc' },
+    }, query(req)));
+  }),
+);
+
+router.patch(
+  '/product-deletion-requests/:id/review',
+  validate(z.object({ body: z.object({ approve: z.boolean(), note: z.string().max(1000).optional() }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const b = body(req);
+    const request = await prisma.productDeletionRequest.findUnique({ where: { id } });
+    if (!request) throw new ApiError(404, 'NOT_FOUND', 'Deletion request not found.');
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.productDeletionRequest.update({
+        where: { id },
+        data: { status: b.approve ? 'APPROVED' : 'REJECTED', adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date() },
+      });
+      if (b.approve === true) await tx.product.delete({ where: { id: request.productId } }).catch(() => undefined);
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductDeletionRequest', entityId: id, details: { approve: b.approve } } });
+      return row;
+    });
+    res.json(serialize(updated));
+  }),
+);
+
+router.get(
+  '/categories',
+  validate(genericListSchema),
+  asyncHandler(async (req, res) => {
+    const q = query(req);
+    const search = contains(q.search);
+    res.json(await paged('category', {
+      where: search ? { OR: [{ name: search }, { slug: search }] } : {},
+      include: { parent: { select: { name: true } }, _count: { select: { children: true, products: true } } },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+    }, q));
+  }),
+);
+
+router.post(
+  '/categories',
+  validate(z.object({ body: z.object({
+    name: z.string().min(1).max(160), slug: z.string().min(1).max(160),
+    parent_id: z.string().uuid().nullable().optional(), description: z.string().nullable().optional(),
+    eyebrow: z.string().nullable().optional(), image_url: z.string().nullable().optional(),
+    is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
+    seo_title: z.string().nullable().optional(), seo_description: z.string().nullable().optional(),
+    is_coming_soon: z.boolean().optional(), is_food_category: z.boolean().optional(),
+  }) }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const b = body(req);
+    if (b.parent_id && b.parent_id === b.id) throw new ApiError(400, 'VALIDATION_ERROR', 'A category cannot be its own parent.');
+    const category = await prisma.$transaction(async (tx) => {
+      const row = await tx.category.create({ data: {
+        name: b.name, slug: b.slug, parentId: b.parent_id ?? null, description: b.description ?? null,
+        eyebrow: b.eyebrow ?? null, imageUrl: b.image_url ?? null, isActive: b.is_active ?? false,
+        sortOrder: num(b.sort_order, 0), seoTitle: b.seo_title ?? null, seoDescription: b.seo_description ?? null,
+        isComingSoon: b.is_coming_soon ?? false, isFoodCategory: b.is_food_category ?? false,
+      } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Category', entityId: row.id, details: { name: row.name } } });
+      return row;
+    });
+    res.status(201).json(serialize(category));
+  }),
+);
+
+router.patch(
+  '/categories/:id',
+  validate(z.object({ body: z.object({
+    name: z.string().min(1).max(160).optional(), slug: z.string().min(1).max(160).optional(),
+    parent_id: z.string().uuid().nullable().optional(), description: z.string().nullable().optional(),
+    eyebrow: z.string().nullable().optional(), image_url: z.string().nullable().optional(),
+    is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
+    seo_title: z.string().nullable().optional(), seo_description: z.string().nullable().optional(),
+    is_coming_soon: z.boolean().optional(), is_food_category: z.boolean().optional(),
+  }).passthrough() }).passthrough()),
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const b = body(req);
+    if (b.parent_id === id) throw new ApiError(400, 'VALIDATION_ERROR', 'A category cannot be its own parent.');
+    const category = await prisma.$transaction(async (tx) => {
+      const row = await tx.category.update({ where: { id }, data: {
+        ...(b.name !== undefined ? { name: b.name } : {}), ...(b.slug !== undefined ? { slug: b.slug } : {}),
+        ...(b.parent_id !== undefined ? { parentId: b.parent_id } : {}),
+        ...(b.description !== undefined ? { description: b.description } : {}),
+        ...(b.eyebrow !== undefined ? { eyebrow: b.eyebrow } : {}),
+        ...(b.image_url !== undefined ? { imageUrl: b.image_url } : {}),
+        ...(b.is_active !== undefined ? { isActive: b.is_active } : {}),
+        ...(b.sort_order !== undefined ? { sortOrder: b.sort_order } : {}),
+        ...(b.seo_title !== undefined ? { seoTitle: b.seo_title } : {}),
+        ...(b.seo_description !== undefined ? { seoDescription: b.seo_description } : {}),
+        ...(b.is_coming_soon !== undefined ? { isComingSoon: b.is_coming_soon } : {}),
+        ...(b.is_food_category !== undefined ? { isFoodCategory: b.is_food_category } : {}),
+      } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Category', entityId: id } });
+      return row;
+    });
+    res.json(serialize(category));
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Heroes, promotions, campaigns, videos, reviews
+// ---------------------------------------------------------------------------
+
+const heroSchema = z.object({ body: z.object({
+  title: z.string().min(1).max(240), subtitle: z.string().max(500).nullable().optional(),
+  cta_text: z.string().max(120).nullable().optional(), cta_destination: z.string().max(512).nullable().optional(),
+  image_url: z.string().min(1).max(512), mobile_image_url: z.string().max(512).nullable().optional(),
+  image_alt_text: z.string().max(300).nullable().optional(),
+  status: z.enum(['draft', 'published', 'archived']).optional(),
+  display_order: z.coerce.number().int().optional(),
+  start_date: z.string().nullable().optional(), end_date: z.string().nullable().optional(),
+}).passthrough() }).passthrough();
+
+function heroData(b: any) {
+  return {
+    title: b.title, subtitle: b.subtitle ?? null, ctaText: b.cta_text ?? null,
+    ctaDestination: b.cta_destination ?? null, imageUrl: b.image_url,
+    mobileImageUrl: b.mobile_image_url ?? null, imageAltText: b.image_alt_text ?? null,
+    ...(b.status ? { status: upper(b.status) as HeroStatus } : {}),
+    ...(b.display_order !== undefined ? { displayOrder: b.display_order } : {}),
+    ...(b.start_date !== undefined ? { startDate: b.start_date ? new Date(b.start_date) : null } : {}),
+    ...(b.end_date !== undefined ? { endDate: b.end_date ? new Date(b.end_date) : null } : {}),
+  };
+}
+
+router.get('/heroes', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('homepageHero', {
+    where: search ? { OR: [{ title: search }, { subtitle: search }] } : {},
+    orderBy: [{ displayOrder: 'asc' }, { createdAt: 'desc' }],
+  }, q));
+}));
+
+router.post('/heroes', validate(heroSchema), asyncHandler(async (req, res) => {
+  const hero = await prisma.$transaction(async (tx) => {
+    const row = await tx.homepageHero.create({ data: { ...heroData(body(req)), createdById: actor(req) } as Prisma.HomepageHeroCreateInput });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'HomepageHero', entityId: row.id } });
+    return row;
+  });
+  res.status(201).json(serialize(hero));
+}));
+
+router.patch('/heroes/:id', validate(heroSchema), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const hero = await prisma.$transaction(async (tx) => {
+    const row = await tx.homepageHero.update({ where: { id }, data: heroData(body(req)) as Prisma.HomepageHeroUpdateInput });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'HomepageHero', entityId: id } });
+    return row;
+  });
+  res.json(serialize(hero));
+}));
+
+router.delete('/heroes/:id', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  await prisma.$transaction(async (tx) => {
+    await tx.homepageHero.delete({ where: { id } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'HomepageHero', entityId: id } });
+  });
+  res.status(204).send();
+}));
+
+const promotionSchema = z.object({ body: z.object({
+  title: z.string().min(1).max(240), description: z.string().nullable().optional(),
+  banner_image_url: z.string().max(512).nullable().optional(), banner_images: z.unknown().optional(),
+  cta_text: z.string().max(120).nullable().optional(), cta_destination: z.string().max(512).nullable().optional(),
+  is_platform_wide: z.boolean().optional(), seller_id: z.string().uuid().nullable().optional(),
+  status: z.enum(['draft', 'pending_review', 'approved', 'rejected', 'hidden', 'archived']).optional(),
+  display_position: z.enum(['hero_banner', 'top_promo', 'category_feature', 'product_strip', 'offer_section', 'seller_banner', 'shop_top', 'shop_before_products', 'shop_after_products', 'app_download_banner']).nullable().optional(),
+  priority: z.coerce.number().int().optional(), coupon_code: z.string().max(80).nullable().optional(),
+  discount_percent: z.coerce.number().min(0).max(100).nullable().optional(),
+  start_date: z.string().nullable().optional(), end_date: z.string().nullable().optional(),
+  target_platform: z.enum(['website', 'android', 'both']).optional(),
+  campaign_type: z.enum(['banner', 'popup']).optional(), show_on_launch: z.boolean().optional(),
+}).passthrough() }).passthrough();
+
+function promotionData(b: any) {
+  const data: Record<string, any> = {
+    title: b.title, description: b.description ?? null,
+    bannerImageUrl: b.banner_image_url ?? null,
+    ...(b.banner_images !== undefined ? { bannerImages: jsonValue(b.banner_images) } : {}),
+    ctaText: b.cta_text ?? null, ctaDestination: b.cta_destination ?? null,
+    isPlatformWide: b.is_platform_wide ?? true, sellerId: b.seller_id ?? null,
+    ...(b.status ? { status: upper(b.status) as PromotionStatus } : {}),
+    ...(b.display_position !== undefined ? { displayPosition: b.display_position ? upper(b.display_position) : null } : {}),
+    ...(b.priority !== undefined ? { priority: b.priority } : {}),
+    couponCode: b.coupon_code ?? null, discountPercent: b.discount_percent ?? null,
+    ...(b.start_date !== undefined ? { startDate: b.start_date ? new Date(b.start_date) : null } : {}),
+    ...(b.end_date !== undefined ? { endDate: b.end_date ? new Date(b.end_date) : null } : {}),
+    ...(b.target_platform ? { targetPlatform: upper(b.target_platform) as TargetPlatform } : {}),
+    ...(b.campaign_type ? { campaignType: upper(b.campaign_type) } : {}),
+    ...(b.show_on_launch !== undefined ? { showOnLaunch: b.show_on_launch } : {}),
+  };
+  const start = data.startDate instanceof Date ? data.startDate.getTime() : null;
+  const end = data.endDate instanceof Date ? data.endDate.getTime() : null;
+  if (start !== null && end !== null && end <= start) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'The promotion end date must be after its start date.');
+  }
+  return data;
+}
+
+router.get('/promotions', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('promotion', {
+    where: {
+      ...(search ? { OR: [{ title: search }, { couponCode: search }] } : {}),
+      ...(q.tab === 'vendor' ? { sellerId: { not: null } } : {}),
+      ...(q.tab === 'platform' ? { sellerId: null } : {}),
+    },
+    include: { seller: { select: { shopName: true } } },
+    orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
+  }, q));
+}));
+
+router.post('/promotions', validate(promotionSchema), asyncHandler(async (req, res) => {
+  const promotion = await prisma.$transaction(async (tx) => {
+    const row = await tx.promotion.create({ data: promotionData(body(req)) as Prisma.PromotionCreateInput });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Promotion', entityId: row.id } });
+    return row;
+  });
+  res.status(201).json(serialize(promotion));
+}));
+
+router.patch('/promotions/:id', validate(promotionSchema), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const existing = await prisma.promotion.findUnique({ where: { id }, select: { sellerId: true } });
+  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Promotion not found.');
+  const data = promotionData(body(req));
+  if (existing.sellerId) {
+    delete data.isPlatformWide;
+    delete data.sellerId;
+    delete data.campaignType;
+    delete data.targetPlatform;
+    delete data.showOnLaunch;
+    delete data.status;
+  }
+  const promotion = await prisma.$transaction(async (tx) => {
+    const row = await tx.promotion.update({ where: { id }, data: data as Prisma.PromotionUpdateInput });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Promotion', entityId: id } });
+    return row;
+  });
+  res.json(serialize(promotion));
+}));
+
+router.post('/promotions/:id/review', validate(z.object({ body: z.object({
+  status: z.enum(['approved', 'rejected']), rejection_reason: z.string().max(1000).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const promotion = await prisma.$transaction(async (tx) => {
+    const row = await tx.promotion.update({
+      where: { id },
+      data: {
+        status: upper(b.status) as PromotionStatus,
+        rejectionReason: b.status === 'rejected' ? requiredText(b.rejection_reason, 'rejection_reason', 1000) : null,
+        reviewedById: actor(req), reviewedAt: new Date(),
+      },
+    });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'PromotionReview', entityId: id, details: { status: b.status } } });
+    return row;
+  });
+  res.json(serialize(promotion));
+}));
+
+router.delete('/promotions/:id', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  await prisma.$transaction(async (tx) => {
+    await tx.promotion.delete({ where: { id } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'Promotion', entityId: id } });
+  });
+  res.status(204).send();
+}));
+
+const videoSchema = z.object({ body: z.object({
+  product_id: z.string().uuid(), file_name: z.string().min(1).max(180),
+  mime_type: z.enum(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v']),
+  base64: z.string().min(1), caption: z.string().max(300).optional(),
+  duration_seconds: z.coerce.number().int().min(0).optional(),
+}).passthrough() }).passthrough();
+
+router.get('/product-videos', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('productMedia', {
+    where: { kind: 'VIDEO', ...(search ? { product: { name: search } } : {}) },
+    include: { product: { select: { name: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.post('/product-videos', validate(videoSchema), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const key = `${randomUUID()}/${b.file_name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  const uploaded = await saveBase64Upload('product-videos', key, b.base64, b.mime_type, 50 * 1024 * 1024, [b.mime_type]);
+  const media = await prisma.$transaction(async (tx) => {
+    const row = await tx.productMedia.create({ data: {
+      productId: b.product_id, kind: 'VIDEO', url: uploaded.url,
+      storageKey: uploaded.url.replace('/files/product-videos/', ''),
+      altText: b.caption ?? '', durationSeconds: b.duration_seconds ?? null,
+      fileSizeBytes: BigInt(Buffer.from(b.base64, 'base64').length), mimeType: b.mime_type,
+    } });
+    await tx.storageObject.create({ data: { bucket: 'product-videos', storageKey: uploaded.key, publicUrl: uploaded.url, ownerUserId: actor(req), checksum: uploadSignature(b.base64), mimeType: b.mime_type, sizeBytes: BigInt(Buffer.from(b.base64, 'base64').length) } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'ProductVideo', entityId: row.id, details: { product_id: b.product_id } } });
+    return row;
+  });
+  res.status(201).json(serialize(media));
+}));
+
+router.delete('/product-videos/:id', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const media = await prisma.productMedia.findUnique({ where: { id } });
+  if (!media || media.kind !== 'VIDEO') throw new ApiError(404, 'NOT_FOUND', 'Video not found.');
+  await prisma.$transaction(async (tx) => {
+    await tx.productMedia.delete({ where: { id } });
+    await tx.storageObject.updateMany({ where: { storageKey: media.storageKey }, data: { status: 'DELETED' } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductVideo', entityId: id } });
+  });
+  await removeUpload('product-videos', media.storageKey).catch(() => undefined);
+  res.status(204).send();
+}));
+
+const campaignSchema = z.object({ body: z.object({
+  name: z.string().min(1).max(120), campaign_type: z.enum(['flash_sale', 'seasonal', 'custom', 'bogo', 'bundle']),
+  status: z.enum(['draft', 'active', 'paused', 'archived']).optional(),
+  display_title: z.string().min(1).max(120), description: z.string().nullable().optional(),
+  discount_percent: z.coerce.number().min(0).max(100).optional(),
+  buy_quantity: z.coerce.number().int().min(1).optional(), get_quantity: z.coerce.number().int().min(1).optional(),
+  bundle_price: z.coerce.number().min(0).nullable().optional(),
+  starts_at: z.string().nullable().optional(), ends_at: z.string().nullable().optional(),
+  product_ids: z.array(z.string().uuid()).optional(),
+}).passthrough() }).passthrough();
+
+function campaignData(b: any) {
+  return {
+    name: b.name, campaignType: upper(b.campaign_type),
+    ...(b.status ? { status: upper(b.status) as CampaignStatus } : {}),
+    displayTitle: b.display_title, description: b.description ?? null,
+    discountPercent: num(b.discount_percent, 0), buyQuantity: num(b.buy_quantity, 1),
+    getQuantity: num(b.get_quantity, 1), bundlePrice: b.bundle_price ?? null,
+    ...(b.starts_at !== undefined ? { startsAt: b.starts_at ? new Date(b.starts_at) : null } : {}),
+    ...(b.ends_at !== undefined ? { endsAt: b.ends_at ? new Date(b.ends_at) : null } : {}),
+  };
+}
+
+router.get('/campaigns', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('productCampaign', {
+    where: search ? { OR: [{ name: search }, { displayTitle: search }] } : {},
+    include: { items: { select: { productId: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.post('/campaigns', validate(campaignSchema), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const campaign = await prisma.$transaction(async (tx) => {
+    const row = await tx.productCampaign.create({ data: { ...campaignData(b), createdById: actor(req), status: CampaignStatus.ACTIVE } as Prisma.ProductCampaignCreateInput });
+    if (b.product_ids?.length) {
+      await tx.productCampaignItem.createMany({ data: b.product_ids.map((productId: string) => ({ campaignId: row.id, productId })) });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'ProductCampaign', entityId: row.id } });
+    return row;
+  });
+  res.status(201).json(serialize(campaign));
+}));
+
+router.patch('/campaigns/:id', validate(campaignSchema), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const campaign = await prisma.$transaction(async (tx) => {
+    const row = await tx.productCampaign.update({ where: { id }, data: campaignData(b) as Prisma.ProductCampaignUpdateInput });
+    if (Array.isArray(b.product_ids)) {
+      await tx.productCampaignItem.deleteMany({ where: { campaignId: id } });
+      if (b.product_ids.length) await tx.productCampaignItem.createMany({ data: b.product_ids.map((productId: string) => ({ campaignId: id, productId })) });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductCampaign', entityId: id } });
+    return row;
+  });
+  res.json(serialize(campaign));
+}));
+
+router.patch('/campaigns/:id/status', validate(z.object({ body: z.object({ status: z.enum(['draft', 'active', 'paused', 'archived']) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const status = upper(body(req).status) as CampaignStatus;
+  const campaign = await prisma.$transaction(async (tx) => {
+    const row = await tx.productCampaign.update({ where: { id }, data: { status } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ProductCampaign', entityId: id, details: { status: lower(status) } } });
+    return row;
+  });
+  res.json(serialize(campaign));
+}));
+
+router.delete('/campaigns/:id', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  await prisma.$transaction(async (tx) => {
+    await tx.productCampaign.delete({ where: { id } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductCampaign', entityId: id } });
+  });
+  res.status(204).send();
+}));
+
+router.get('/reviews', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('review', {
+    where: {
+      ...(q.target ? { targetType: upper(q.target) } : {}),
+      ...(q.target_id ? { OR: [{ productId: q.target_id }, { sellerId: q.target_id }] } : {}),
+      ...(q.status ? { status: upper(q.status) } : {}),
+    },
+    include: { product: { select: { name: true } }, seller: { select: { shopName: true } }, buyer: { select: { fullName: true, email: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.patch('/reviews/:id/status', validate(z.object({ body: z.object({ status: z.enum(['approved', 'rejected', 'pending']) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const status = upper(body(req).status) as ReviewStatus;
+  const review = await prisma.$transaction(async (tx) => {
+    const row = await tx.review.update({ where: { id }, data: { status } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Review', entityId: id, details: { status: lower(status) } } });
+    return row;
+  });
+  res.json(serialize(review));
+}));
+
+// ---------------------------------------------------------------------------
+// Sellers and vendor pickups
+// ---------------------------------------------------------------------------
+
+router.get('/sellers', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('sellerProfile', {
+    where: {
+      ...(search ? { OR: [{ shopName: search }, { slug: search }] } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) } : {}),
+    },
+    include: { user: { select: { email: true, fullName: true, phone: true, status: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.get('/sellers/:id', asyncHandler(async (req, res) => {
+  const seller = await prisma.sellerProfile.findUnique({
+    where: { id: idParam(req) },
+    include: { user: { select: { email: true, fullName: true, phone: true, status: true } } },
+  });
+  if (!seller) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
+  res.json(serialize(seller));
+}));
+
+router.patch('/sellers/:id/review', validate(z.object({ body: z.object({
+  status: z.enum(['pending', 'approved', 'rejected', 'suspended']), reason: z.string().max(1000).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const seller = await prisma.sellerProfile.findUnique({ where: { id }, select: { userId: true } });
+  if (!seller) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
+  const status = upper(b.status) as SellerStatus;
+  if (status === SellerStatus.SUSPENDED) assertNotProtected(seller.userId);
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.sellerProfile.update({
+      where: { id },
+      data: { status, rejectionReason: status === SellerStatus.REJECTED || status === SellerStatus.SUSPENDED ? requiredText(b.reason, 'reason', 1000) : null, reviewedById: actor(req), reviewedAt: new Date() },
+    });
+    if (status === SellerStatus.SUSPENDED) {
+      await tx.user.update({ where: { id: seller.userId }, data: { status: 'SUSPENDED', suspensionReason: optionalText(b.reason, 1000), suspendedById: actor(req), suspendedAt: new Date() } });
+      await tx.refreshToken.updateMany({ where: { userId: seller.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    } else if (status === SellerStatus.APPROVED) {
+      await tx.user.update({ where: { id: seller.userId }, data: { status: 'ACTIVE', suspensionReason: null, suspendedById: null, suspendedAt: null } }).catch(() => undefined);
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: status === SellerStatus.SUSPENDED ? AuditAction.SUSPEND : AuditAction.UPDATE, entity: 'SellerProfile', entityId: id, details: { status: lower(status) } } });
+    return row;
+  });
+  res.json(serialize(updated));
+}));
+
+router.patch('/sellers/:id/lock', validate(z.object({ body: z.object({ locked: z.boolean(), reason: z.string().max(1000).optional() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const seller = await prisma.$transaction(async (tx) => {
+    const row = await tx.sellerProfile.update({ where: { id }, data: {
+      vendorLocked: b.locked, vendorLockReason: b.locked ? optionalText(b.reason, 1000) : null,
+      vendorLockedAt: b.locked ? new Date() : null, vendorLockedById: b.locked ? actor(req) : null,
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SellerLock', entityId: id, details: { locked: b.locked } } });
+    return row;
+  });
+  res.json(serialize(seller));
+}));
+
+router.patch('/sellers/:id/commission', validate(z.object({ body: z.object({ enabled: z.boolean() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const enabled = body(req).enabled === true;
+  const result = await prisma.$transaction(async (tx) => {
+    const seller = await tx.sellerProfile.update({ where: { id }, data: { commissionEnabled: enabled } });
+    const products = await tx.product.updateMany({ where: { sellerId: id }, data: { commissionPercent: enabled ? 0 : 0 } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SellerCommission', entityId: id, details: { enabled, products_updated: products.count } } });
+    return seller;
+  });
+  res.json(serialize(result));
+}));
+
+router.patch('/sellers/:id/publishing', validate(z.object({ body: z.object({ enabled: z.boolean() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const enabled = body(req).enabled === true;
+  const seller = await prisma.$transaction(async (tx) => {
+    const row = await tx.sellerProfile.update({ where: { id }, data: { allowPublishingWithoutReview: enabled } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SellerPublishing', entityId: id, details: { enabled } } });
+    return row;
+  });
+  res.json(serialize(seller));
+}));
+
+router.get('/sellers/:id/document-url', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const column = String(query(req).column ?? 'document_path');
+  const allowed = new Set(['document_path', 'cnic_front_path', 'cnic_back_path']);
+  if (!allowed.has(column)) throw new ApiError(400, 'VALIDATION_ERROR', 'The document is not supported.');
+  const seller = await prisma.sellerProfile.findUnique({ where: { id } });
+  if (!seller) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
+  const key = (seller as any)[column === 'document_path' ? 'documentPath' : column === 'cnic_front_path' ? 'cnicFrontPath' : 'cnicBackPath'];
+  if (!key) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'SellerProfile', id, { column });
+  res.json({ url: signedUrl('vendor-documents', String(key).replace(/^vendor-documents\//, '')) });
+}));
+
+router.get('/vendor-pickups', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('vendorPickup', {
+    where: q.status && q.status !== 'all' ? { status: upper(q.status) as VendorPickupStatus } : {},
+    include: {
+      seller: { select: { shopName: true } },
+      order: { select: { orderNumber: true, customerName: true, customerPhone: true, shippingAddress: true, createdAt: true } },
+    },
+    orderBy: { updatedAt: 'desc' },
+  }, q));
+}));
+
+router.post('/vendor-pickups/:id/collected', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const pickup = await prisma.vendorPickup.findUnique({ where: { id } });
+  if (!pickup) throw new ApiError(404, 'NOT_FOUND', 'Pickup not found.');
+  if (pickup.status === VendorPickupStatus.PICKED_UP) {
+    res.json(serialize(pickup));
+    return;
+  }
+  if (pickup.status !== VendorPickupStatus.READY_FOR_PICKUP) {
+    throw new ApiError(400, 'INVALID_STATUS', 'Vendor product must be collected by JTBazar before it can be scheduled for customer delivery.');
+  }
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.vendorPickup.update({ where: { id }, data: { status: VendorPickupStatus.PICKED_UP, pickedUpAt: new Date() } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'VendorPickup', entityId: id, details: { status: 'picked_up' } } });
+    return row;
+  });
+  res.json(serialize(updated));
+}));
+
+// ---------------------------------------------------------------------------
+// Orders, delivery batches, drivers and manual orders
+// ---------------------------------------------------------------------------
+
+function orderWhere(q: Record<string, any>): Record<string, any> {
+  const search = contains(q.search);
+  return {
+    ...(search ? { OR: [{ orderNumber: search }, { customerName: search }, { customerPhone: search }] } : {}),
+    ...(q.status && q.status !== 'all' ? { orderStatus: upper(q.status) as OrderStatus } : {}),
+    ...(q.vendor_id && q.vendor_id !== 'all' ? { items: { some: { sellerId: q.vendor_id } } } : {}),
+  };
+}
+
+router.get('/orders/workflow-counts', asyncHandler(async (req, res) => {
+  const q = query(req);
+  const where = orderWhere(q);
+  const [all, pending, waitingVendor, ready, shipped, partial] = await Promise.all([
+    prisma.order.count({ where }),
+    prisma.order.count({ where: { ...where, orderStatus: OrderStatus.PENDING } }),
+    prisma.order.count({ where: { ...where, items: { some: { sellerId: { not: null }, vendorFulfillmentStatus: VendorFulfillmentStatus.PENDING } } } }),
+    prisma.order.count({ where: { ...where, items: { some: { deliveryStatus: DeliveryStatus.READY } } } }),
+    prisma.order.count({ where: { ...where, orderStatus: OrderStatus.SHIPPED } }),
+    prisma.order.count({ where: { ...where, orderStatus: OrderStatus.PARTIALLY_DELIVERED } }),
+  ]);
+  res.json({ all, pending, waiting_vendor: waitingVendor, ready_for_delivery: ready, shipped, partially_delivered: partial });
+}));
+
+router.get('/orders/vendors', asyncHandler(async (_req, res) => {
+  const rows = await prisma.sellerProfile.findMany({
+    where: { status: SellerStatus.APPROVED }, select: { id: true, shopName: true }, orderBy: { shopName: 'asc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.get('/orders/pickups/overdue', asyncHandler(async (_req, res) => {
+  const rows = await prisma.vendorPickup.findMany({
+    where: { status: { in: [VendorPickupStatus.AWAITING_VENDOR, VendorPickupStatus.READY_FOR_PICKUP] }, updatedAt: { lt: new Date(Date.now() - 7 * 86400000) } },
+    include: { seller: { select: { shopName: true } }, order: { select: { orderNumber: true, customerName: true } } },
+    orderBy: { updatedAt: 'asc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.get('/orders/drivers', asyncHandler(async (_req, res) => {
+  const rows = await prisma.driverApplication.findMany({
+    where: { status: DriverApplicationStatus.APPROVED },
+    include: { user: { select: { fullName: true, phone: true } } },
+    orderBy: { createdAt: 'desc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.get('/orders/drivers/cash', asyncHandler(async (_req, res) => {
+  const rows = await prisma.driverAssignment.findMany({
+    where: { codCollectedAmount: { not: null } },
+    include: { driver: { select: { fullName: true, phone: true } }, order: { select: { orderNumber: true, total: true } } },
+    orderBy: { assignedAt: 'desc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.post('/orders/drivers/cash/reconcile', validate(z.object({ body: z.object({
+  assignment_id: z.string().uuid(), amount: z.coerce.number().min(0), note: z.string().max(1000).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const assignment = await prisma.$transaction(async (tx) => {
+    const row = await tx.driverAssignment.update({ where: { id: b.assignment_id }, data: {
+      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: optionalText(b.note, 1000),
+    } });
+    await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: row.orderId, driverUserId: row.driverUserId, eventType: DriverEventType.CASH_RECONCILED, details: { amount: b.amount } } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverCash', entityId: row.id, details: { amount: b.amount } } });
+    return row;
+  });
+  res.json(serialize(assignment));
+}));
+
+router.get('/orders/:id/batches', asyncHandler(async (req, res) => {
+  const rows = await prisma.deliveryBatch.findMany({
+    where: { orders: { some: { orderId: idParam(req) } } },
+    include: { orders: true, assignments: { include: { driver: { select: { fullName: true, phone: true } } } } },
+    orderBy: { createdAt: 'desc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.post('/orders/batches/find-customers', validate(z.object({ body: z.object({
+  order_id: z.string().uuid(), customer_phone: z.string().max(32).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const order = await prisma.order.findUnique({ where: { id: b.order_id }, select: { customerId: true, customerPhone: true } });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  const phone = b.customer_phone ?? order.customerPhone;
+  const rows = await prisma.order.findMany({
+    where: { OR: [{ customerId: order.customerId }, { customerPhone: phone }], orderStatus: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING] } },
+    select: { id: true, orderNumber: true, customerName: true, total: true, createdAt: true },
+    take: 100,
+  });
+  res.json(serialize(rows));
+}));
+
+async function createBatch(input: any, actorId: string) {
+  const orderIds: string[] = input.order_ids ?? [];
+  if (!orderIds.length) throw new ApiError(400, 'VALIDATION_ERROR', 'At least one order is required.');
+  const itemIds: string[] = input.item_ids ?? [];
+  const orders = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { id: true, customerId: true, customerPhone: true, total: true } });
+  if (orders.length !== orderIds.length) throw new ApiError(404, 'NOT_FOUND', 'An order was not found.');
+  if (new Set(orders.map((order) => order.customerId ?? order.customerPhone)).size > 1) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'One delivery batch must belong to one customer.');
+  }
+  return prisma.$transaction(async (tx) => {
+    const batch = await tx.deliveryBatch.create({ data: {
+      batchNumber: `JTB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`,
+      customerId: orders[0].customerId, customerPhone: orders[0].customerPhone,
+      deliveryFee: num(input.delivery_fee, 0), feeAdjustmentReason: optionalText(input.fee_reason, 1000),
+      expectedDeliveryDate: input.delivery_date ? new Date(input.delivery_date) : null,
+      deliveryWindowStart: optionalText(input.window_start, 8), deliveryWindowEnd: optionalText(input.window_end, 8),
+      deliveryNote: optionalText(input.note, 1000), createdById: actorId,
+    } });
+    await tx.deliveryBatchOrder.createMany({ data: orders.map((order) => ({ batchId: batch.id, orderId: order.id, feeAllocated: num(input.delivery_fee, 0) / orders.length })) });
+    if (itemIds.length) await tx.orderItem.updateMany({ where: { id: { in: itemIds }, orderId: { in: orderIds } }, data: { deliveryBatchId: batch.id, deliveryStatus: DeliveryStatus.READY } });
+    await tx.auditLog.create({ data: { actorId, action: AuditAction.INSERT, entity: 'DeliveryBatch', entityId: batch.id, details: { order_ids: orderIds } } });
+    return batch;
+  });
+}
+
+const batchSchema = z.object({ body: z.object({
+  order_ids: z.array(z.string().uuid()).min(1), item_ids: z.array(z.string().uuid()).optional(),
+  delivery_fee: z.coerce.number().min(0).optional(), fee_reason: z.string().max(1000).optional(),
+  delivery_date: z.string().optional(), window_start: z.string().nullable().optional(),
+  window_end: z.string().nullable().optional(), note: z.string().max(1000).optional(),
+}).passthrough() }).passthrough();
+
+router.post('/orders/batches/followup', validate(batchSchema), asyncHandler(async (req, res) => {
+  res.status(201).json(serialize(await createBatch(body(req), actor(req))));
+}));
+
+router.post('/orders/batches/combined', validate(batchSchema), asyncHandler(async (req, res) => {
+  res.status(201).json(serialize(await createBatch(body(req), actor(req))));
+}));
+
+router.post('/orders/batches/:id/assign-driver', validate(z.object({ body: z.object({ driver_user_id: z.string().uuid() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const batchId = idParam(req);
+  const batch = await prisma.deliveryBatch.findUnique({ where: { id: batchId }, include: { orders: { select: { orderId: true } } } });
+  if (!batch) throw new ApiError(404, 'NOT_FOUND', 'Delivery batch not found.');
+  const driver = await prisma.driverApplication.findUnique({ where: { userId: body(req).driver_user_id }, select: { status: true } });
+  if (!driver || driver.status !== DriverApplicationStatus.APPROVED) throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An approved driver is required.');
+  const assignments = await prisma.$transaction(async (tx) => {
+    const rows: any[] = [];
+    for (const order of batch.orders) {
+      const row = await tx.driverAssignment.upsert({
+        where: { orderId: order.orderId },
+        create: { orderId: order.orderId, driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId },
+        update: { driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId, status: DriverAssignmentStatus.ASSIGNED },
+      });
+      rows.push(row);
+      await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: order.orderId, driverUserId: body(req).driver_user_id, eventType: DriverEventType.ASSIGNED, details: { batch_id: batchId } } });
+    }
+    await tx.deliveryBatch.update({ where: { id: batchId }, data: { status: DeliveryBatchStatus.IN_TRANSIT } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverAssignment', entityId: batchId, details: { count: rows.length } } });
+    return rows;
+  });
+  res.json(serialize(assignments));
+}));
+
+router.post('/orders/items/:id/cancel', validate(z.object({ body: z.object({ reason: z.string().min(3).max(500) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const item = await prisma.orderItem.findUnique({ where: { id } });
+  if (!item) throw new ApiError(404, 'NOT_FOUND', 'Order item not found.');
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.orderItem.update({ where: { id }, data: { vendorFulfillmentStatus: VendorFulfillmentStatus.CANCELLED } });
+    await tx.orderCancellationRequest.create({ data: {
+      orderId: item.orderId, orderItemId: item.id, requestedBy: actor(req), requesterRole: 'ADMIN',
+      requestType: 'CANCEL_ITEM', reason: body(req).reason, status: 'APPROVED', decisionById: actor(req), decidedAt: new Date(),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'OrderItem', entityId: id, details: { reason: body(req).reason } } });
+    return row;
+  });
+  res.json(serialize(updated));
+}));
+
+router.patch('/orders/items/:id/stock', validate(z.object({ body: z.object({
+  unavailable: z.boolean(), note: z.string().max(1000).optional(), arrange_days: z.coerce.number().int().min(0).max(90).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.orderItem.update({ where: { id }, data: {
+      stockUnavailableAt: b.unavailable ? new Date() : null,
+      stockUnavailableNote: b.unavailable ? optionalText(b.note, 1000) : null,
+      stockArrangedDeadlineAt: b.unavailable && b.arrange_days ? new Date(Date.now() + b.arrange_days * 86400000) : null,
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'OrderItemStock', entityId: id, details: { unavailable: b.unavailable } } });
+    return row;
+  });
+  res.json(serialize(updated));
+}));
+
+router.get('/orders', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const sort = String(q.sort ?? 'created_at.desc');
+  const [field, direction] = sort.split('.');
+  const orderField: Record<string, string> = { created_at: 'createdAt', total: 'total', order_status: 'orderStatus' };
+  res.json(await paged('order', {
+    where: orderWhere(q),
+    include: { items: { include: { seller: { select: { shopName: true } } } } },
+    orderBy: { [orderField[field] ?? 'createdAt']: direction === 'asc' ? 'asc' : 'desc' },
+  }, q, 25));
+}));
+
+router.get('/orders/:id', asyncHandler(async (req, res) => {
+  const order = await prisma.order.findUnique({
+    where: { id: idParam(req) },
+    include: {
+      items: { include: { seller: { select: { shopName: true } }, product: { select: { id: true, name: true } } } },
+      notes: { orderBy: { createdAt: 'desc' } }, pickups: true, payments: true,
+      batches: { include: { batch: { include: { assignments: true } } } },
+    },
+  });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  res.json(serialize(order));
+}));
+
+router.post('/orders/:id/confirm', validate(z.object({ body: z.object({
+  delivery_date: z.string().optional(), window_start: z.string().nullable().optional(),
+  window_end: z.string().nullable().optional(), note: z.string().max(1000).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const order = await prisma.$transaction(async (tx) => {
+    const row = await tx.order.update({ where: { id }, data: {
+      orderStatus: OrderStatus.CONFIRMED, confirmationStatus: ConfirmationStatus.CONFIRMED,
+      confirmedAt: new Date(), confirmedById: actor(req), confirmationNote: optionalText(b.note, 1000),
+      expectedDeliveryDate: b.delivery_date ? new Date(b.delivery_date) : null,
+      deliveryWindowStart: optionalText(b.window_start, 8), deliveryWindowEnd: optionalText(b.window_end, 8),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Order', entityId: id, details: { status: 'confirmed' } } });
+    return row;
+  });
+  res.json(serialize(order));
+}));
+
+router.post('/orders/:id/reject', validate(z.object({ body: z.object({ reason: z.string().min(3).max(1000) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const order = await prisma.$transaction(async (tx) => {
+    const row = await tx.order.update({ where: { id }, data: {
+      orderStatus: OrderStatus.CANCELLED, confirmationStatus: ConfirmationStatus.CANCELLED,
+      confirmationNote: body(req).reason, confirmedById: actor(req), confirmedAt: new Date(),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Order', entityId: id, details: { status: 'rejected' } } });
+    return row;
+  });
+  res.json(serialize(order));
+}));
+
+router.post('/orders/:id/cod-collection', validate(z.object({ body: z.object({
+  amounts: z.array(z.object({ id: z.string().uuid(), amount: z.coerce.number().min(0) })).min(1),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const ids = b.amounts.map((item: any) => item.id);
+  const items = await prisma.orderItem.findMany({ where: { id: { in: ids }, orderId: id }, select: { id: true } });
+  if (items.length !== ids.length) throw new ApiError(404, 'NOT_FOUND', 'An order item was not found.');
+  const updated = await prisma.$transaction(async (tx) => {
+    const rows: any[] = [];
+    for (const item of b.amounts) {
+      rows.push(await tx.orderItem.update({ where: { id: item.id }, data: { collectedAmount: item.amount, collectedAt: new Date() } }));
+    }
+    await tx.paymentTransaction.create({ data: { orderId: id, provider: 'COD_ADMIN', amount: b.amounts.reduce((sum: number, item: any) => sum + num(item.amount), 0), status: PaymentStatus.PAID, safeMetadata: { collected_by: actor(req) } } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'OrderCollection', entityId: id, details: { count: rows.length } } });
+    return rows;
+  });
+  res.json(serialize(updated));
+}));
+
+router.post('/orders/:id/notes', validate(z.object({ body: z.object({ note: z.string().min(1).max(4000) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const note = await prisma.$transaction(async (tx) => {
+    const row = await tx.adminOrderNote.create({ data: { orderId: id, createdBy: actor(req), note: body(req).note } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'AdminOrderNote', entityId: id } });
+    return row;
+  });
+  res.status(201).json(serialize(note));
+}));
+
+// Manual orders are stored as Order(source=MANUAL); no duplicate table is used.
+router.get('/manual-orders', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const where = { ...orderWhere(q), source: OrderSource.MANUAL };
+  res.json(await paged('order', {
+    where,
+    include: { items: true, payments: true },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.get('/manual-orders/drivers', asyncHandler(async (_req, res) => {
+  const rows = await prisma.driverApplication.findMany({
+    where: { status: DriverApplicationStatus.APPROVED },
+    include: { user: { select: { fullName: true, phone: true } } },
+  });
+  res.json(serialize(rows));
+}));
+
+router.get('/manual-orders/:id/fulfillment', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const order = await prisma.order.findFirst({ where: { id, source: OrderSource.MANUAL }, include: { items: true, pickups: true } });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
+  const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: id }, include: { driver: { select: { fullName: true, phone: true } }, otp: true } });
+  res.json(serialize({ order, assignment }));
+}));
+
+router.get('/manual-orders/:id/proof-url', asyncHandler(async (req, res) => {
+  const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: idParam(req) }, select: { deliveryProofPath: true } });
+  if (!assignment?.deliveryProofPath) throw new ApiError(404, 'NOT_FOUND', 'Delivery proof not found.');
+  const key = assignment.deliveryProofPath.replace(/^delivery-proofs\//, '');
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'DeliveryProof', idParam(req));
+  res.json({ url: signedUrl('delivery-proofs', key) });
+}));
+
+router.post('/manual-orders/:id/otp/generate', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: id } });
+  if (!assignment || assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(400, 'INVALID_STATUS', 'There is no active picked-up delivery for this order. OTP becomes available after the assigned driver picks up the parcel.');
+  }
+  const code = numericCode(6);
+  await prisma.deliveryOtpSecret.upsert({
+    where: { assignmentId: assignment.id },
+    create: { assignmentId: assignment.id, orderId: id, otpHash: hashOtp('delivery', code), expiresAt: new Date(Date.now() + 30 * 60000) },
+    update: { otpHash: hashOtp('delivery', code), expiresAt: new Date(Date.now() + 30 * 60000), attempts: 0, verifiedAt: null },
+  });
+  await audit(actor(req), AuditAction.UPDATE, 'DeliveryOtp', id);
+  // Shown once to the acting admin; only a hash is persisted.
+  res.json({ generated: true, code });
+}));
+
+router.get('/manual-orders/:id/otp', asyncHandler(async (req, res) => {
+  const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: idParam(req) }, include: { otp: true } });
+  if (!assignment?.otp || assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(400, 'INVALID_STATUS', 'There is no active picked-up delivery for this order. OTP becomes available after the assigned driver picks up the parcel.');
+  }
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'DeliveryOtp', idParam(req));
+  res.json({ status: 'available', expires_at: assignment.otp.expiresAt.toISOString() });
+}));
+
+router.post('/manual-orders/:id/assign-driver', validate(z.object({ body: z.object({
+  driver_user_id: z.string().uuid(), item_ids: z.array(z.string().uuid()).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const order = await prisma.order.findFirst({ where: { id, source: OrderSource.MANUAL }, select: { id: true } });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
+  const driver = await prisma.driverApplication.findUnique({ where: { userId: body(req).driver_user_id }, select: { status: true } });
+  if (!driver || driver.status !== DriverApplicationStatus.APPROVED) throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An approved driver is required.');
+  const assignment = await prisma.$transaction(async (tx) => {
+    const row = await tx.driverAssignment.upsert({
+      where: { orderId: id },
+      create: { orderId: id, driverUserId: body(req).driver_user_id, assignedById: actor(req) },
+      update: { driverUserId: body(req).driver_user_id, assignedById: actor(req), status: DriverAssignmentStatus.ASSIGNED },
+    });
+    await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: id, driverUserId: body(req).driver_user_id, eventType: DriverEventType.ASSIGNED } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ManualOrderDriver', entityId: id } });
+    return row;
+  });
+  res.json(serialize(assignment));
+}));
+
+router.patch('/manual-orders/items/:id/fulfillment', validate(z.object({ body: z.object({
+  action: z.enum(['approve', 'reject', 'collected', 'ready', 'unpicked']), note: z.string().max(1000).optional(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const statusMap: Record<string, VendorFulfillmentStatus> = {
+    approve: VendorFulfillmentStatus.ACCEPTED, reject: VendorFulfillmentStatus.CANCELLED,
+    collected: VendorFulfillmentStatus.DELIVERED, ready: VendorFulfillmentStatus.SHIPPED,
+    unpicked: VendorFulfillmentStatus.PROCESSING,
+  };
+  const item = await prisma.$transaction(async (tx) => {
+    const row = await tx.orderItem.update({ where: { id }, data: {
+      vendorFulfillmentStatus: statusMap[b.action], vendorNote: optionalText(b.note, 1000), vendorUpdatedAt: new Date(),
+      ...(b.action === 'ready' ? { deliveryStatus: DeliveryStatus.READY } : {}),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ManualOrderFulfillment', entityId: id, details: { action: b.action } } });
+    return row;
+  });
+  res.json(serialize(item));
+}));
+
+const manualOrderSchema = z.object({ body: z.object({
+  id: z.string().uuid().optional(),
+  customer_name: z.string().min(1).max(150), customer_phone: z.string().min(1).max(32),
+  customer_email: z.string().max(254).nullable().optional(), shipping_address: z.unknown(),
+  customer_note: z.string().max(1000).nullable().optional(), external_reference: z.string().max(200).nullable().optional(),
+  delivery_fee: z.coerce.number().min(0).optional(), discount_amount: z.coerce.number().min(0).optional(),
+  paid_amount: z.coerce.number().min(0).optional(), payment_method: z.enum(['unconfirmed', 'cod', 'bank_transfer', 'card', 'cash', 'other']).optional(),
+  payment_status: z.enum(['pending', 'unpaid', 'partially_paid', 'paid', 'failed', 'refunded']).optional(),
+  order_status: z.enum(['pending', 'confirmed', 'processing', 'shipped', 'partially_delivered', 'delivered', 'cancelled']).optional(),
+  items: z.array(z.object({
+    product_id: z.string().uuid().nullable().optional(), seller_id: z.string().uuid().nullable().optional(),
+    product_name_snapshot: z.string().min(1).max(240), sku_snapshot: z.string().max(120).nullable().optional(),
+    quantity: z.coerce.number().int().min(1), unit_price: z.coerce.number().min(0),
+  })).min(1),
+}).passthrough() }).passthrough();
+
+async function saveManualOrder(req: Express.Request, id?: string) {
+  const b = body(req);
+  const items = b.items as Array<Record<string, any>>;
+  const subtotal = items.reduce((sum, item) => sum + num(item.unit_price) * num(item.quantity), 0);
+  const deliveryFee = num(b.delivery_fee, 0);
+  const discount = num(b.discount_amount, 0);
+  return prisma.$transaction(async (tx) => {
+    const data = {
+      source: OrderSource.MANUAL,
+      orderNumber: id ? undefined : `MAN-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`,
+      customerName: b.customer_name, customerPhone: b.customer_phone, customerEmail: b.customer_email ?? null,
+      shippingAddress: jsonValue(b.shipping_address ?? {}), customerNote: b.customer_note ?? null,
+      subtotal, deliveryFee, discountAmount: discount, total: Math.max(0, subtotal + deliveryFee - discount),
+      paymentMethod: upper(b.payment_method) as any ?? 'UNCONFIRMED',
+      paymentStatus: upper(b.payment_status) as any ?? 'PENDING',
+      orderStatus: upper(b.order_status) as any ?? 'CONFIRMED',
+      confirmationStatus: ConfirmationStatus.CONFIRMED, confirmedAt: new Date(), confirmedById: actor(req),
+    };
+    const order = id
+      ? await tx.order.update({ where: { id }, data })
+      : await tx.order.create({ data: data as Prisma.OrderCreateInput });
+    if (id) await tx.orderItem.deleteMany({ where: { orderId: id } });
+    await tx.orderItem.createMany({ data: items.map((item) => ({
+      orderId: order.id, productId: item.product_id ?? null, sellerId: item.seller_id ?? null,
+      productNameSnapshot: item.product_name_snapshot, skuSnapshot: item.sku_snapshot ?? null,
+      quantity: item.quantity, unitPrice: item.unit_price, lineTotal: num(item.unit_price) * num(item.quantity),
+      vendorFulfillmentStatus: item.seller_id ? VendorFulfillmentStatus.PENDING : VendorFulfillmentStatus.DELIVERED,
+      deliveryStatus: item.seller_id ? DeliveryStatus.PENDING : DeliveryStatus.READY,
+      vendorBasePriceSnapshot: item.unit_price,
+    })) });
+    if (num(b.paid_amount, 0) > 0) {
+      await tx.paymentTransaction.create({ data: { orderId: order.id, provider: 'MANUAL_ADMIN', amount: b.paid_amount, status: PaymentStatus.PAID, safeMetadata: { reference: optionalText(b.external_reference, 200) } } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: id ? AuditAction.UPDATE : AuditAction.INSERT, entity: 'ManualOrder', entityId: order.id, details: { total: data.total } } });
+    return order;
+  });
+}
+
+router.post('/manual-orders', validate(manualOrderSchema), asyncHandler(async (req, res) => {
+  res.status(201).json(serialize(await saveManualOrder(req)));
+}));
+
+router.patch('/manual-orders/:id', validate(manualOrderSchema), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const existing = await prisma.order.findFirst({ where: { id, source: OrderSource.MANUAL }, select: { id: true } });
+  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
+  res.json(serialize(await saveManualOrder(req, id)));
+}));
+
+router.delete('/manual-orders/:id', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const existing = await prisma.order.findFirst({ where: { id, source: OrderSource.MANUAL }, select: { id: true } });
+  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
+  await prisma.$transaction(async (tx) => {
+    await tx.order.delete({ where: { id } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ManualOrder', entityId: id } });
+  });
+  res.status(204).send();
+}));
+
+router.get('/manual-orders/:id', asyncHandler(async (req, res) => {
+  const order = await prisma.order.findFirst({
+    where: { id: idParam(req), source: OrderSource.MANUAL },
+    include: { items: true, payments: true },
+  });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
+  res.json(serialize(order));
+}));
+
+// ---------------------------------------------------------------------------
+// Inventory
+// ---------------------------------------------------------------------------
+
+async function adjustInventory(
+  tx: any,
+  input: { product_id: string; variant_id?: string | null; quantity: number; note?: string | null; actorId: string },
+) {
+  const current = await tx.inventory.findFirst({
+    where: { productId: input.product_id, variantId: input.variant_id ?? null },
+  });
+  const inventory = current
+    ? await tx.inventory.update({ where: { id: current.id }, data: { quantity: input.quantity } })
+    : await tx.inventory.create({ data: { productId: input.product_id, variantId: input.variant_id ?? null, quantity: input.quantity } });
+  await tx.inventoryMovement.create({
+    data: {
+      productId: input.product_id,
+      variantId: input.variant_id ?? null,
+      quantityDelta: input.quantity - (current?.quantity ?? 0),
+      movementType: InventoryMovementType.ADJUSTMENT,
+      referenceId: inventory.id,
+      note: input.note ?? 'Admin stock adjustment',
+      actorId: input.actorId,
+    },
+  });
+  return inventory;
+}
+
+router.get('/inventory', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('inventory', {
+    where: search ? { product: { name: search } } : {},
+    include: {
+      product: { select: { name: true, sku: true, trackInventory: true } },
+      variant: { select: { optionLabel: true, optionValue: true, sku: true } },
+    },
+    orderBy: { updatedAt: 'desc' },
+  }, q));
+}));
+
+router.post('/inventory/adjust', validate(z.object({ body: z.object({
+  product_id: z.string().uuid(), variant_id: z.string().uuid().nullable().optional(),
+  quantity: z.coerce.number().int().min(0), note: z.string().max(1000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const inventory = await prisma.$transaction(async (tx) => {
+    const row = await adjustInventory(tx, { ...b, actorId: actor(req) });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Inventory', entityId: row.id, details: { quantity: b.quantity } } });
+    return row;
+  });
+  res.json(serialize(inventory));
+}));
+
+router.post('/inventory/bulk', validate(z.object({ body: z.object({
+  adjustments: z.array(z.object({
+    product_id: z.string().uuid(), variant_id: z.string().uuid().nullable().optional(),
+    quantity: z.coerce.number().int().min(0), note: z.string().max(1000).optional(),
+  })).min(1).max(200),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const rows = await prisma.$transaction(async (tx) => {
+    const saved: any[] = [];
+    for (const item of body(req).adjustments) saved.push(await adjustInventory(tx, { ...item, actorId: actor(req) }));
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Inventory', entityId: 'bulk', details: { count: saved.length } } });
+    return saved;
+  });
+  res.json({ updated: rows.length, items: serialize(rows) });
+}));
+
+// ---------------------------------------------------------------------------
+// Drivers and customers
+// ---------------------------------------------------------------------------
+
+router.get('/drivers/customers', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('customerDriverAccess', {
+    where: search ? { user: { OR: [{ fullName: search }, { phone: search }, { email: search }] } } : {},
+    include: { user: { select: { fullName: true, email: true, phone: true, status: true } } },
+    orderBy: { updatedAt: 'desc' },
+  }, q));
+}));
+
+router.patch('/drivers/customers/:id/access', validate(z.object({ body: z.object({ enabled: z.boolean() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const access = await tx.customerDriverAccess.update({
+      where: { userId: id },
+      data: { enabled: body(req).enabled, enabledById: actor(req), enabledAt: new Date() },
+    });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'CustomerDriverAccess', entityId: id, details: { enabled: body(req).enabled } } });
+    return access;
+  });
+  res.json(serialize(row));
+}));
+
+router.get('/drivers/applications', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('driverApplication', {
+    where: {
+      ...(search ? { OR: [{ fullName: search }, { phone: search }] } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as DriverApplicationStatus } : {}),
+    },
+    include: { user: { select: { email: true, status: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.patch('/drivers/applications/:id/review', validate(z.object({ body: z.object({
+  status: z.enum(['pending', 'approved', 'rejected', 'suspended']), note: z.string().max(1000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const status = upper(b.status) as DriverApplicationStatus;
+  const application = await prisma.$transaction(async (tx) => {
+    const row = await tx.driverApplication.update({
+      where: { id },
+      data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date() },
+    });
+    if (status === DriverApplicationStatus.SUSPENDED || status === DriverApplicationStatus.REJECTED) {
+      await tx.user.update({ where: { id: row.userId }, data: { status: 'SUSPENDED', suspensionReason: optionalText(b.note, 1000), suspendedById: actor(req), suspendedAt: new Date() } });
+      await tx.refreshToken.updateMany({ where: { userId: row.userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    } else if (status === DriverApplicationStatus.APPROVED) {
+      await tx.user.update({ where: { id: row.userId }, data: { status: 'ACTIVE', suspensionReason: null, suspendedById: null, suspendedAt: null } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: status === DriverApplicationStatus.SUSPENDED ? AuditAction.SUSPEND : AuditAction.UPDATE, entity: 'DriverApplication', entityId: id, details: { status: lower(status) } } });
+    return row;
+  });
+  res.json(serialize(application));
+}));
+
+router.patch('/drivers/applications/:id/company', validate(z.object({ body: z.object({ company_name: z.string().max(150) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const application = await tx.driverApplication.update({ where: { id }, data: { companyName: body(req).company_name } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverApplication', entityId: id, details: { company_name: body(req).company_name } } });
+    return application;
+  });
+  res.json(serialize(row));
+}));
+
+router.get('/drivers/assignments', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('driverAssignment', {
+    where: {
+      ...(search ? { driver: { OR: [{ fullName: search }, { phone: search }] } } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as DriverAssignmentStatus } : {}),
+    },
+    include: { driver: { select: { fullName: true, phone: true } }, order: { select: { orderNumber: true, customerName: true, total: true } } },
+    orderBy: { assignedAt: 'desc' },
+  }, q));
+}));
+
+router.get('/drivers/cash', asyncHandler(async (_req, res) => {
+  const rows = await prisma.driverAssignment.findMany({
+    where: { codCollectedAmount: { not: null } },
+    include: { driver: { select: { fullName: true, phone: true } }, order: { select: { orderNumber: true, total: true } } },
+    orderBy: { assignedAt: 'desc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.post('/drivers/cash/reconcile', validate(z.object({ body: z.object({
+  assignment_id: z.string().uuid(), amount: z.coerce.number().min(0), note: z.string().max(1000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const assignment = await tx.driverAssignment.update({ where: { id: b.assignment_id }, data: {
+      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: optionalText(b.note, 1000),
+    } });
+    await tx.driverEvent.create({ data: { assignmentId: assignment.id, orderId: assignment.orderId, driverUserId: assignment.driverUserId, eventType: DriverEventType.CASH_RECONCILED, details: { amount: b.amount } } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverCash', entityId: assignment.id, details: { amount: b.amount } } });
+    return assignment;
+  });
+  res.json(serialize(row));
+}));
+
+router.get('/drivers/:id/document-url', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const column = String(query(req).column ?? 'cnic_front_path');
+  const allowed: Record<string, string> = {
+    cnic_front_path: 'cnicFrontPath', cnic_back_path: 'cnicBackPath', vehicle_plate_image_path: 'vehiclePlateImagePath',
+  };
+  if (!allowed[column]) throw new ApiError(400, 'VALIDATION_ERROR', 'The driver document is not supported.');
+  const application = await prisma.driverApplication.findUnique({ where: { id } });
+  if (!application) throw new ApiError(404, 'NOT_FOUND', 'Driver application not found.');
+  const key = (application as any)[allowed[column]];
+  if (!key) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'DriverDocument', id, { column });
+  res.json({ url: signedUrl('driver-documents', String(key).replace(/^driver-documents\//, '')) });
+}));
+
+router.get('/drivers/:id/proof-url', asyncHandler(async (req, res) => {
+  const driverUserId = idParam(req);
+  const assignmentId = String(query(req).assignment_id ?? '');
+  const assignment = await prisma.driverAssignment.findFirst({
+    where: { id: assignmentId, driverUserId },
+    select: { deliveryProofPath: true },
+  });
+  if (!assignment?.deliveryProofPath) throw new ApiError(404, 'NOT_FOUND', 'Delivery proof not found.');
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'DeliveryProof', assignmentId);
+  res.json({ url: signedUrl('delivery-proofs', assignment.deliveryProofPath.replace(/^delivery-proofs\//, '')) });
+}));
+
+router.get('/customers', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('user', {
+    where: {
+      roles: { some: { role: 'CUSTOMER' as any } },
+      ...(search ? { OR: [{ fullName: search }, { email: search }, { phone: search }] } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as any } : {}),
+    },
+    select: {
+      id: true, fullName: true, email: true, phone: true, status: true, createdAt: true,
+      ordersCustomer: { select: { total: true, orderStatus: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.get('/customers/:id', asyncHandler(async (req, res) => {
+  const customer = await prisma.user.findUnique({
+    where: { id: idParam(req) },
+    select: {
+      id: true, fullName: true, email: true, phone: true, avatarUrl: true, status: true,
+      suspensionReason: true, suspendedAt: true, createdAt: true,
+      addresses: true,
+      ordersCustomer: { select: { id: true, orderNumber: true, total: true, orderStatus: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 50 },
+    },
+  });
+  if (!customer) throw new ApiError(404, 'NOT_FOUND', 'Customer not found.');
+  res.json(serialize(customer));
+}));
+
+router.patch('/customers/:id/suspension', validate(z.object({ body: z.object({
+  suspended: z.boolean(), reason: z.string().max(1000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  if (b.suspended) assertNotProtected(id);
+  const customer = await prisma.$transaction(async (tx) => {
+    const row = await tx.user.update({ where: { id }, data: {
+      status: b.suspended ? 'SUSPENDED' : 'ACTIVE',
+      suspensionReason: b.suspended ? requiredText(b.reason, 'reason', 1000) : null,
+      suspendedAt: b.suspended ? new Date() : null,
+      suspendedById: b.suspended ? actor(req) : null,
+    } });
+    if (b.suspended) {
+      await tx.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: b.suspended ? AuditAction.SUSPEND : AuditAction.RESTORE, entity: 'User', entityId: id, details: { suspended: b.suspended } } });
+    return row;
+  });
+  res.json(serialize(customer));
+}));
+
+router.get('/account-suspensions', validate(genericListSchema), asyncHandler(async (req, res) => {
+  res.json(await paged('auditLog', {
+    where: { action: { in: [AuditAction.SUSPEND, AuditAction.RESTORE] } },
+    include: { actor: { select: { email: true, fullName: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, query(req)));
+}));
+
+// ---------------------------------------------------------------------------
+// Notifications, support and cases
+// ---------------------------------------------------------------------------
+
+async function enqueueOutbox(tx: any, input: { channel: OutboxChannel; recipientUserId?: string | null; recipientEmail?: string | null; subject?: string | null; payload: Prisma.InputJsonObject }) {
+  await tx.notificationOutbox.create({
+    data: {
+      channel: input.channel,
+      dedupeKey: `admin:${input.channel.toLowerCase()}:${randomUUID()}`,
+      recipientUserId: input.recipientUserId ?? null,
+      recipientEmail: input.recipientEmail ?? null,
+      subject: input.subject ?? null,
+      payload: input.payload,
+    },
+  });
+}
+
+router.get('/notifications', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('notification', {
+    where: { userId: actor(req), audience: NotificationAudience.ADMIN },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.patch('/notifications/:id/read', asyncHandler(async (req, res) => {
+  const row = await prisma.notification.updateMany({
+    where: { id: idParam(req), userId: actor(req) },
+    data: { readAt: new Date() },
+  });
+  if (!row.count) throw new ApiError(404, 'NOT_FOUND', 'Notification not found.');
+  res.json({ read: true });
+}));
+
+router.post('/notifications/read-all', asyncHandler(async (req, res) => {
+  const row = await prisma.notification.updateMany({
+    where: { userId: actor(req), audience: NotificationAudience.ADMIN, readAt: null },
+    data: { readAt: new Date() },
+  });
+  res.json({ updated: row.count });
+}));
+
+router.get('/push/recipients', asyncHandler(async (_req, res) => {
+  const [customers, products] = await Promise.all([
+    prisma.user.findMany({
+      where: { roles: { some: { role: 'CUSTOMER' as any } }, status: 'ACTIVE' },
+      select: { id: true, fullName: true, email: true },
+      orderBy: { fullName: 'asc' },
+      take: 1000,
+    }),
+    prisma.product.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 1000 }),
+  ]);
+  res.json(serialize({ customers, products }));
+}));
+
+router.post('/push/test', validate(z.object({ body: z.object({
+  recipient_user_ids: z.array(z.string().uuid()).max(500).optional(),
+  title: z.string().min(1).max(180), body: z.string().min(1).max(2000),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const tokens = await prisma.pushToken.findMany({
+    where: { userId: { in: b.recipient_user_ids?.length ? b.recipient_user_ids : [actor(req)] } },
+    select: { userId: true, token: true, platform: true },
+    take: 500,
+  });
+  await prisma.$transaction(async (tx) => {
+    for (const item of tokens) {
+      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: item.userId, payload: { token: item.token, platform: item.platform, title: b.title, body: b.body } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'PushTest', entityId: 'bulk', details: { recipients: tokens.length } } });
+  });
+  res.json({ queued: tokens.length });
+}));
+
+router.post('/notifications', validate(z.object({ body: z.object({
+  recipient_user_ids: z.array(z.string().uuid()).min(1).max(500),
+  title: z.string().min(1).max(180), body: z.string().min(1).max(2000),
+  kind: z.enum(['store', 'account', 'order', 'system']).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const recipients = await prisma.user.findMany({
+    where: { id: { in: b.recipient_user_ids } }, select: { id: true, email: true },
+  });
+  await prisma.$transaction(async (tx) => {
+    await tx.notification.createMany({ data: recipients.map((row) => ({
+      userId: row.id, title: b.title, body: b.body,
+      kind: (b.kind ? upper(b.kind) : NotificationKind.SYSTEM) as NotificationKind,
+      audience: NotificationAudience.CUSTOMER,
+    })) });
+    for (const row of recipients) {
+      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: row.id, payload: { title: b.title, body: b.body } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Notification', entityId: 'bulk', details: { recipients: recipients.length } } });
+  });
+  res.json({ created: recipients.length });
+}));
+
+router.post('/notifications/broadcast', validate(z.object({ body: z.object({
+  product_id: z.string().uuid().optional(),
+  recipient_user_ids: z.array(z.string().uuid()).min(1).max(500),
+  title: z.string().min(1).max(180), body: z.string().min(1).max(2000),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  if (b.product_id) {
+    const product = await prisma.product.findUnique({ where: { id: b.product_id }, select: { id: true } });
+    if (!product) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+  }
+  const recipients = await prisma.user.findMany({ where: { id: { in: b.recipient_user_ids } }, select: { id: true } });
+  await prisma.$transaction(async (tx) => {
+    await tx.notification.createMany({ data: recipients.map((row) => ({
+      userId: row.id, title: b.title, body: b.body, kind: NotificationKind.STORE,
+      audience: NotificationAudience.CUSTOMER, linkUrl: b.product_id ? `/products/${b.product_id}` : null,
+    })) });
+    for (const row of recipients) {
+      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: row.id, payload: { title: b.title, body: b.body, product_id: b.product_id ?? null } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'NotificationBroadcast', entityId: b.product_id ?? 'all', details: { recipients: recipients.length } } });
+  });
+  res.json({ created: recipients.length });
+}));
+
+router.get('/cases', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('case', {
+    where: {
+      ...(search ? { order: { orderNumber: search } } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as CaseStatus } : {}),
+      ...(q.kind && q.kind !== 'all' ? { caseKind: upper(q.kind) as any } : {}),
+    },
+    include: {
+      order: { select: { orderNumber: true, customerName: true } },
+      orderItem: { select: { productNameSnapshot: true, deliveryStatus: true } },
+      buyer: { select: { fullName: true, email: true } },
+      seller: { select: { shopName: true } },
+      refunds: true,
+    },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.patch('/cases/:id/decision', validate(z.object({ body: z.object({
+  decision: z.enum(['approved', 'rejected', 'resolved']), admin_decision: z.string().min(3).max(2000),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const existing = await prisma.case.findUnique({
+    where: { id },
+    include: { orderItem: { select: { id: true, deliveryStatus: true } } },
+  });
+  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Case not found.');
+  if (b.decision === 'approved' && ['RETURN', 'REFUND', 'DAMAGED', 'WRONG_ITEM'].includes(existing.caseKind)) {
+    const evidence = Array.isArray(existing.evidence) ? existing.evidence : [];
+    if (!existing.orderItem || existing.orderItem.deliveryStatus !== DeliveryStatus.DELIVERED || evidence.length === 0) {
+      throw new ApiError(400, 'INVALID_CASE', 'Returns must reference a delivered order item and include required evidence.');
+    }
+  }
+  const status = b.decision === 'approved' ? CaseStatus.APPROVED : b.decision === 'resolved' ? CaseStatus.RESOLVED : CaseStatus.REJECTED;
+  const row = await prisma.$transaction(async (tx) => {
+    const updated = await tx.case.update({ where: { id }, data: {
+      status, adminDecision: b.admin_decision, decidedById: actor(req), decidedAt: new Date(),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Case', entityId: id, details: { status: lower(status) } } });
+    return updated;
+  });
+  res.json(serialize(row));
+}));
+
+router.get('/cases/:id/evidence-url', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const requested = String(query(req).path ?? '');
+  const row = await prisma.case.findUnique({ where: { id }, select: { evidence: true } });
+  if (!row) throw new ApiError(404, 'NOT_FOUND', 'Case not found.');
+  const evidence = Array.isArray(row.evidence) ? row.evidence : [];
+  const paths = evidence.map((item) => typeof item === 'string' ? item : String((item as any)?.path ?? ''));
+  if (!requested || !paths.some((item) => item === requested || item.replace(/^complaint-evidence\//, '') === requested)) {
+    throw new ApiError(404, 'NOT_FOUND', 'Evidence not found.');
+  }
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'CaseEvidence', id, { path: requested });
+  res.json({ url: signedUrl('complaint-evidence', requested.replace(/^complaint-evidence\//, '')) });
+}));
+
+router.get('/support/tickets', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  res.json(await paged('supportTicket', {
+    where: {
+      ...(search ? { OR: [{ subject: search }, { requesterEmail: search }, { requesterName: search }] } : {}),
+      ...(q.kind && q.kind !== 'all' ? { kind: upper(q.kind) as any } : {}),
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as SupportTicketStatus } : {}),
+    },
+    include: { seller: { select: { shopName: true } }, messages: { orderBy: { createdAt: 'asc' } } },
+    orderBy: { updatedAt: 'desc' },
+  }, q));
+}));
+
+router.get('/support/tickets/:id/messages', asyncHandler(async (req, res) => {
+  const rows = await prisma.supportMessage.findMany({
+    where: { ticketId: idParam(req) }, include: { sender: { select: { fullName: true, email: true } } }, orderBy: { createdAt: 'asc' },
+  });
+  res.json(serialize(rows));
+}));
+
+router.post('/support/tickets/:id/messages', validate(z.object({ body: z.object({ message: z.string().min(1).max(4000) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const ticket = await prisma.supportTicket.findUnique({ where: { id }, select: { requesterId: true, requesterEmail: true, subject: true } });
+  if (!ticket) throw new ApiError(404, 'NOT_FOUND', 'Support ticket not found.');
+  const row = await prisma.$transaction(async (tx) => {
+    const message = await tx.supportMessage.create({ data: {
+      ticketId: id, senderId: actor(req), senderRole: SenderRole.ADMIN, message: body(req).message,
+    } });
+    await tx.notificationOutbox.create({ data: {
+      channel: OutboxChannel.EMAIL,
+      dedupeKey: `support-reply:${message.id}`,
+      recipientUserId: ticket.requesterId,
+      recipientEmail: ticket.requesterEmail,
+      subject: `JTBazar support: ${ticket.subject}`,
+      payload: { event: 'support_reply', message: body(req).message, ticket_id: id, ticket_subject: ticket.subject },
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'SupportMessage', entityId: id } });
+    return message;
+  });
+  res.status(201).json(serialize(row));
+}));
+
+router.patch('/support/tickets/:id', validate(z.object({ body: z.object({
+  subject: z.string().min(1).max(180).optional(), admin_response: z.string().max(4000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const ticket = await tx.supportTicket.update({ where: { id }, data: {
+      ...(b.subject ? { subject: b.subject } : {}),
+      ...(b.admin_response !== undefined ? { adminResponse: b.admin_response } : {}),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SupportTicket', entityId: id } });
+    return ticket;
+  });
+  res.json(serialize(row));
+}));
+
+router.patch('/support/tickets/:id/status', validate(z.object({ body: z.object({ status: z.enum(['open', 'in_progress', 'resolved']) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const status = upper(body(req).status) as SupportTicketStatus;
+  const row = await prisma.$transaction(async (tx) => {
+    const ticket = await tx.supportTicket.update({ where: { id }, data: { status } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SupportTicket', entityId: id, details: { status: lower(status) } } });
+    return ticket;
+  });
+  res.json(serialize(row));
+}));
+
+// ---------------------------------------------------------------------------
+// Finance, settings, files and audit log
+// ---------------------------------------------------------------------------
+
+router.get('/refunds', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('refundRecord', {
+    where: {
+      ...(q.status && q.status !== 'all' ? { status: upper(q.status) as RefundStatus } : {}),
+      ...(q.method && q.method !== 'all' ? { method: upper(q.method) as RefundMethod } : {}),
+    },
+    include: { order: { select: { orderNumber: true } }, case: { select: { caseKind: true, status: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.post('/refunds', validate(z.object({ body: z.object({
+  case_id: z.string().uuid(), amount: z.coerce.number().min(0), method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']),
+  reference: z.string().max(200).nullable().optional(), note: z.string().max(2000).min(1),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const recordCase = await prisma.case.findUnique({
+    where: { id: b.case_id },
+    include: { orderItem: { select: { id: true, deliveryStatus: true, lineTotal: true } }, refunds: { select: { amount: true, status: true } }, buyer: { select: { id: true } } },
+  });
+  if (!recordCase) throw new ApiError(404, 'NOT_FOUND', 'Case not found.');
+  if (recordCase.status !== CaseStatus.APPROVED) throw new ApiError(400, 'INVALID_CASE', 'Only an approved case can be refunded.');
+  if (!recordCase.orderItem || recordCase.orderItem.deliveryStatus !== DeliveryStatus.DELIVERED) {
+    throw new ApiError(400, 'INVALID_CASE', 'Returns must reference a delivered order item and include required evidence.');
+  }
+  const already = recordCase.refunds.filter((item) => item.status !== RefundStatus.CANCELLED && item.status !== RefundStatus.FAILED)
+    .reduce((sum, item) => sum + num(item.amount), 0);
+  if (num(b.amount) <= 0 || already + num(b.amount) > num(recordCase.orderItem.lineTotal) + 0.01) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'The refund amount exceeds the delivered item value.');
+  }
+  const row = await prisma.$transaction(async (tx) => {
+    const refund = await tx.refundRecord.create({ data: {
+      caseId: b.case_id, orderId: recordCase.orderId, orderItemId: recordCase.orderItem!.id,
+      buyerId: recordCase.buyer.id, amount: b.amount, method: upper(b.method) as RefundMethod,
+      reference: b.reference ?? null, adminNote: b.note, createdById: actor(req),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundRecord', entityId: refund.id, details: { amount: b.amount, case_id: b.case_id } } });
+    return refund;
+  });
+  res.status(201).json(serialize(row));
+}));
+
+router.patch('/refunds/:id/status', validate(z.object({ body: z.object({ status: z.enum(['completed', 'failed', 'cancelled']) }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const status = upper(body(req).status) as RefundStatus;
+  const row = await prisma.$transaction(async (tx) => {
+    const refund = await tx.refundRecord.update({ where: { id }, data: {
+      status, completedById: status === RefundStatus.COMPLETED ? actor(req) : null,
+      completedAt: status === RefundStatus.COMPLETED ? new Date() : null,
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundStatus', entityId: id, details: { status: lower(status) } } });
+    return refund;
+  });
+  res.json(serialize(row));
+}));
+
+router.patch('/refunds/:id/method', validate(z.object({ body: z.object({ method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']), reference: z.string().max(200).nullable().optional() }) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const refund = await tx.refundRecord.update({ where: { id }, data: { method: upper(b.method) as RefundMethod, reference: b.reference ?? null } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundMethod', entityId: id, details: { method: b.method } } });
+    return refund;
+  });
+  res.json(serialize(row));
+}));
+
+router.get('/settlements/balances', asyncHandler(async (_req, res) => {
+  const sellers = await prisma.sellerProfile.findMany({
+    where: { status: SellerStatus.APPROVED },
+    select: { id: true, shopName: true },
+  });
+  const grouped = await prisma.orderItem.groupBy({
+    by: ['sellerId'],
+    where: { sellerId: { not: null }, deliveryStatus: DeliveryStatus.DELIVERED },
+    _sum: { lineTotal: true },
+  });
+  const settled = await prisma.settlementItem.groupBy({ by: ['sellerId'], _sum: { payoutAmount: true } });
+  const settledMap = new Map(settled.map((row) => [row.sellerId, num(row._sum.payoutAmount)]));
+  res.json(serialize(sellers.map((seller) => ({
+    seller_id: seller.id, shop_name: seller.shopName,
+    gross_sales: num(grouped.find((row) => row.sellerId === seller.id)?._sum.lineTotal),
+    already_settled: settledMap.get(seller.id) ?? 0,
+    payable: Math.max(0, num(grouped.find((row) => row.sellerId === seller.id)?._sum.lineTotal) - (settledMap.get(seller.id) ?? 0)),
+  }))));
+}));
+
+router.get('/settlements/candidates', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  const rows = await prisma.orderItem.findMany({
+    where: {
+      sellerId: q.seller_id || undefined,
+      deliveryStatus: DeliveryStatus.DELIVERED,
+      settlements: { none: {} },
+      ...(search ? { productNameSnapshot: search } : {}),
+    },
+    include: { order: { select: { orderNumber: true, createdAt: true } }, seller: { select: { shopName: true } } },
+    orderBy: { createdAt: 'desc' },
+  });
+  res.json({ page: 0, page_size: rows.length, count: rows.length, items: serialize(rows) });
+}));
+
+router.get('/settlements/batches', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('settlementBatch', {
+    where: q.seller_id ? { sellerId: q.seller_id } : {},
+    include: { seller: { select: { shopName: true } }, items: true },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.get('/settlements/items', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('settlementItem', {
+    where: q.seller_id ? { sellerId: q.seller_id } : {},
+    include: { seller: { select: { shopName: true } }, order: { select: { orderNumber: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.post('/settlements', validate(z.object({ body: z.object({
+  seller_id: z.string().uuid(), item_ids: z.array(z.string().uuid()).min(1).max(500),
+  method: z.enum(['cash', 'bank_transfer', 'wallet', 'other']), reference: z.string().max(200).nullable().optional(),
+  admin_note: z.string().max(2000).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const items = await prisma.orderItem.findMany({
+    where: { id: { in: b.item_ids }, sellerId: b.seller_id, deliveryStatus: DeliveryStatus.DELIVERED, settlements: { none: {} } },
+  });
+  if (items.length !== b.item_ids.length) throw new ApiError(400, 'INVALID_ITEMS', 'Every settlement item must be a delivered item for this seller and must not be settled.');
+  const gross = items.reduce((sum, item) => sum + num(item.lineTotal), 0);
+  const commission = items.reduce((sum, item) => sum + num(item.lineTotal) * num(item.commissionPercentSnapshot ?? 0) / 100, 0);
+  const row = await prisma.$transaction(async (tx) => {
+    const batch = await tx.settlementBatch.create({ data: {
+      sellerId: b.seller_id, amount: Math.max(0, gross - commission), method: upper(b.method) as SettlementMethod,
+      reference: b.reference ?? null, adminNote: b.admin_note ?? '', createdById: actor(req),
+    } });
+    await tx.settlementItem.createMany({ data: items.map((item) => ({
+      batchId: batch.id, sellerId: b.seller_id, orderItemId: item.id, orderId: item.orderId,
+      productNameSnapshot: item.productNameSnapshot, quantity: item.quantity,
+      grossAmount: item.lineTotal,
+      commissionAmount: num(item.lineTotal) * num(item.commissionPercentSnapshot ?? 0) / 100,
+      payoutAmount: num(item.lineTotal) * (1 - num(item.commissionPercentSnapshot ?? 0) / 100),
+    })) });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.SETTLEMENT, entity: 'SettlementBatch', entityId: batch.id, details: { amount: Math.max(0, gross - commission), count: items.length } } });
+    return batch;
+  });
+  res.status(201).json(serialize(row));
+}));
+
+const SETTINGS_KEYS = new Set([
+  'store.name', 'store.announcement', 'store.support_email', 'store.support_phone', 'store.support_whatsapp',
+  'store.currency', 'store.cod_enabled', 'store.return_window_days',
+  'store.delivery_fee', 'store.free_delivery_enabled', 'store.additional_delivery_fee', 'store.delivery_pricing',
+  'store.commission_percent', 'store.food_area', 'store.food_delivery_fee',
+]);
+
+router.get('/store-settings', asyncHandler(async (_req, res) => {
+  const rows = await prisma.appSetting.findMany({ where: { key: { in: [...SETTINGS_KEYS] } }, orderBy: { key: 'asc' } });
+  res.json(serialize(rows));
+}));
+
+router.patch('/store-settings', validate(z.object({ body: z.object({
+  values: z.record(z.string(), z.unknown()),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const values = body(req).values as Record<string, unknown>;
+  for (const key of Object.keys(values)) {
+    if (!SETTINGS_KEYS.has(key)) throw new ApiError(400, 'VALIDATION_ERROR', `Setting ${key} is not editable.`);
+  }
+  await prisma.$transaction(async (tx) => {
+    for (const [key, value] of Object.entries(values)) {
+      await tx.appSetting.upsert({
+        where: { key },
+        create: { key, value: jsonValue(value), updatedById: actor(req) },
+        update: { value: jsonValue(value), updatedById: actor(req) },
+      });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'AppSetting', entityId: 'bulk', details: { keys: Object.keys(values) } } });
+  });
+  const rows = await prisma.appSetting.findMany({ where: { key: { in: Object.keys(values) } }, orderBy: { key: 'asc' } });
+  res.json(serialize(rows));
+}));
+
+router.get('/store-settings/delivery', asyncHandler(async (_req, res) => {
+  const rows = await prisma.appSetting.findMany({ where: { key: { startsWith: 'store.delivery' } } });
+  res.json(serialize(Object.fromEntries(rows.map((row) => [row.key, row.value]))));
+}));
+
+router.patch('/store-settings/delivery', validate(z.object({ body: z.object({
+  delivery_fee: z.coerce.number().min(0).optional(),
+  free_delivery_enabled: z.boolean().optional(),
+  additional_delivery_fee: z.coerce.number().min(0).optional(),
+  delivery_pricing: z.unknown().optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const values: Record<string, unknown> = {};
+  if (b.delivery_fee !== undefined) values['store.delivery_fee'] = b.delivery_fee;
+  if (b.free_delivery_enabled !== undefined) values['store.free_delivery_enabled'] = b.free_delivery_enabled;
+  if (b.additional_delivery_fee !== undefined) values['store.additional_delivery_fee'] = b.additional_delivery_fee;
+  if (b.delivery_pricing !== undefined) values['store.delivery_pricing'] = b.delivery_pricing;
+  await prisma.$transaction(async (tx) => {
+    for (const [key, value] of Object.entries(values)) {
+      await tx.appSetting.upsert({ where: { key }, create: { key, value: jsonValue(value), updatedById: actor(req) }, update: { value: jsonValue(value), updatedById: actor(req) } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DeliverySettings', entityId: 'store', details: { keys: Object.keys(values) } } });
+  });
+  res.json(serialize(values));
+}));
+
+router.get('/store-settings/commission', asyncHandler(async (_req, res) => {
+  const [defaultRate, categories] = await Promise.all([
+    prisma.appSetting.findUnique({ where: { key: 'store.commission_percent' } }),
+    prisma.category.findMany({ select: { id: true, name: true, slug: true } }),
+  ]);
+  const overrides = await prisma.appSetting.findMany({ where: { key: { startsWith: 'store.category_commission.' } } });
+  res.json(serialize({ default_percent: defaultRate?.value ?? 0, categories, overrides }));
+}));
+
+router.patch('/store-settings/commission', validate(z.object({ body: z.object({
+  default_percent: z.coerce.number().min(0).max(100).optional(),
+  category_id: z.string().uuid().optional(), percent: z.coerce.number().min(0).max(100).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const writes: Array<{ key: string; value: number }> = [];
+  if (b.default_percent !== undefined) writes.push({ key: 'store.commission_percent', value: b.default_percent });
+  if (b.category_id && b.percent !== undefined) writes.push({ key: `store.category_commission.${b.category_id}`, value: b.percent });
+  if (!writes.length) throw new ApiError(400, 'VALIDATION_ERROR', 'No commission setting was provided.');
+  await prisma.$transaction(async (tx) => {
+    for (const item of writes) {
+      await tx.appSetting.upsert({ where: { key: item.key }, create: { key: item.key, value: item.value, updatedById: actor(req) }, update: { value: item.value, updatedById: actor(req) } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'CommissionSettings', entityId: 'store', details: { keys: writes.map((item) => item.key) } } });
+  });
+  res.json(serialize(writes));
+}));
+
+router.get('/store-settings/food-area', asyncHandler(async (_req, res) => {
+  const rows = await prisma.appSetting.findMany({ where: { key: { startsWith: 'store.food_' } } });
+  res.json(serialize(Object.fromEntries(rows.map((row) => [row.key, row.value]))));
+}));
+
+router.patch('/store-settings/food-area', validate(z.object({ body: z.object({
+  food_area: z.unknown().optional(), food_delivery_fee: z.coerce.number().min(0).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const values: Record<string, unknown> = {};
+  if (b.food_area !== undefined) values['store.food_area'] = b.food_area;
+  if (b.food_delivery_fee !== undefined) values['store.food_delivery_fee'] = b.food_delivery_fee;
+  await prisma.$transaction(async (tx) => {
+    for (const [key, value] of Object.entries(values)) {
+      await tx.appSetting.upsert({ where: { key }, create: { key, value: jsonValue(value), updatedById: actor(req) }, update: { value: jsonValue(value), updatedById: actor(req) } });
+    }
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'FoodAreaSettings', entityId: 'store', details: { keys: Object.keys(values) } } });
+  });
+  res.json(serialize(values));
+}));
+
+router.get('/audit-log', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  res.json(await paged('auditLog', {
+    where: {
+      ...(q.actor_id ? { actorId: q.actor_id } : {}),
+      ...(q.action ? { action: upper(q.action) as AuditAction } : {}),
+      ...(q.entity ? { entity: contains(q.entity) } : {}),
+      ...(q.from || q.to ? { createdAt: { ...(q.from ? { gte: new Date(String(q.from)) } : {}), ...(q.to ? { lte: new Date(String(q.to)) } : {}) } } : {}),
+    },
+    include: { actor: { select: { email: true, fullName: true } } },
+    orderBy: { createdAt: 'desc' },
+  }, q));
+}));
+
+router.post('/uploads', validate(z.object({ body: z.object({
+  bucket: z.string().min(1).max(80), file_name: z.string().min(1).max(180),
+  mime_type: z.string().min(1).max(80), base64: z.string().min(1), owner_type: z.string().max(60).optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const allowedDocuments = new Set(['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
+  const video = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v']);
+  const extra = [...allowedDocuments, ...video];
+  const key = `${randomUUID()}/${b.file_name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  const uploaded = await saveBase64Upload(b.bucket, key, b.base64, b.mime_type, 50 * 1024 * 1024, extra);
+  const object = await prisma.$transaction(async (tx) => {
+    const row = await tx.storageObject.create({ data: {
+      bucket: uploaded.bucket, storageKey: uploaded.key, publicUrl: uploaded.url,
+      ownerUserId: actor(req), ownerType: b.owner_type ?? 'admin',
+      checksum: uploadSignature(b.base64), mimeType: b.mime_type, sizeBytes: BigInt(Buffer.from(b.base64, 'base64').length),
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'StorageObject', entityId: row.id, details: { bucket: b.bucket } } });
+    return row;
+  });
+  res.status(201).json({ ...serialize(object), url: uploaded.url, key: uploaded.key });
+}));
+
+router.delete('/uploads', validate(z.object({ body: z.object({
+  bucket: z.string().min(1).max(80), storage_key: z.string().min(1).max(512),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const b = body(req);
+  const object = await prisma.storageObject.findUnique({ where: { storageKey: b.storage_key } });
+  if (!object || object.bucket !== b.bucket) throw new ApiError(404, 'NOT_FOUND', 'Upload not found.');
+  await prisma.$transaction(async (tx) => {
+    await tx.storageObject.update({ where: { id: object.id }, data: { status: 'DELETED' } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'StorageObject', entityId: object.id } });
+  });
+  await removeUpload(b.bucket, b.storage_key).catch(() => undefined);
+  res.status(204).send();
+}));
+
+router.get('/file-url', asyncHandler(async (req, res) => {
+  const bucket = String(query(req).bucket ?? '');
+  const path = String(query(req).path ?? '');
+  if (!bucket || !path || !/^[0-9a-f-]{36}\/[^/]+$/i.test(path)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'The file path is not valid.');
+  }
+  res.json({ url: signedUrl(bucket, path) });
+}));
+
+export default router;

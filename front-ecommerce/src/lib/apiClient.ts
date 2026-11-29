@@ -1,0 +1,222 @@
+const DEFAULT_API_BASE_URL = 'http://localhost:4000/api/v1'
+const ACCESS_TOKEN_KEY = 'jtbazar_access_token'
+const REFRESH_TOKEN_KEY = 'jtbazar_refresh_token'
+
+const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
+export const API_BASE_URL = (configuredBaseUrl || DEFAULT_API_BASE_URL).replace(/\/$/, '')
+
+export interface SessionTokens {
+  accessToken: string
+  refreshToken: string
+  expiresInSeconds: number
+  refreshExpiresInSeconds: number
+  aal: 'aal1' | 'aal2'
+  mfaVerified: boolean
+}
+
+export class ApiRequestError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly details: unknown
+  readonly traceId?: string
+
+  constructor(status: number, code: string, message: string, details: unknown = null, traceId?: string) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.status = status
+    this.code = code
+    this.details = details
+    this.traceId = traceId
+  }
+}
+
+function safeGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // Storage can be disabled; in-memory flow still works for the current tab.
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+let accessTokenMemory = safeGet(ACCESS_TOKEN_KEY)
+let refreshTokenMemory = safeGet(REFRESH_TOKEN_KEY)
+let refreshInFlight: Promise<SessionTokens> | null = null
+let tokensChangedListener: ((tokens: SessionTokens) => void) | null = null
+
+/** Keep the React session in sync when the API client rotates tokens. */
+export function onStoredTokensChanged(listener: (tokens: SessionTokens) => void): () => void {
+  tokensChangedListener = listener
+  return () => {
+    if (tokensChangedListener === listener) tokensChangedListener = null
+  }
+}
+
+export function getStoredSession(): { accessToken: string | null; refreshToken: string | null } {
+  return { accessToken: accessTokenMemory, refreshToken: refreshTokenMemory }
+}
+
+export function storeSession(session: SessionTokens): void {
+  accessTokenMemory = session.accessToken
+  refreshTokenMemory = session.refreshToken
+  safeSet(ACCESS_TOKEN_KEY, session.accessToken)
+  safeSet(REFRESH_TOKEN_KEY, session.refreshToken)
+}
+
+export function clearSession(): void {
+  accessTokenMemory = null
+  refreshTokenMemory = null
+  safeRemove(ACCESS_TOKEN_KEY)
+  safeRemove(REFRESH_TOKEN_KEY)
+}
+
+const SESSION_END_CODES = new Set(['SESSION_REVOKED', 'ACCOUNT_NOT_ACTIVE', 'ACCOUNT_DELETED'])
+
+function sessionEndMessage(code: string): string {
+  if (code === 'ACCOUNT_DELETED') return 'This account is no longer available. Please contact support.'
+  if (code === 'ACCOUNT_NOT_ACTIVE') return 'This account is not active. Please contact support.'
+  return 'Your session ended. Please sign in again.'
+}
+
+/** A revoked session or inactive account always ends locally at the login screen. */
+function endSession(code: string): void {
+  clearSession()
+  if (typeof window === 'undefined' || window.location.pathname === '/login') return
+  const target = new URL('/login', window.location.origin)
+  target.searchParams.set('auth_message', sessionEndMessage(code))
+  window.location.replace(target.toString())
+}
+
+async function parseResponse(response: Response): Promise<unknown> {
+  if (response.status === 204) return undefined
+  const text = await response.text()
+  if (!text) return undefined
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+export async function refreshSession(): Promise<SessionTokens> {
+  if (!refreshTokenMemory) throw new ApiRequestError(401, 'NO_REFRESH_TOKEN', 'No refresh token is stored.')
+
+  if (!refreshInFlight) {
+    refreshInFlight = (async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: refreshTokenMemory }),
+      })
+      const payload = await parseResponse(response)
+      if (!response.ok) {
+        const error = payload as { error?: { code?: string; message?: string; details?: unknown; traceId?: string } } | undefined
+        const code = error?.error?.code ?? 'REFRESH_FAILED'
+        if (SESSION_END_CODES.has(code)) endSession(code)
+        else clearSession()
+        throw new ApiRequestError(
+          response.status,
+          code,
+          error?.error?.message ?? 'Session refresh failed.',
+          error?.error?.details ?? null,
+          error?.error?.traceId,
+        )
+      }
+      const session = payload as SessionTokens
+      storeSession(session)
+      tokensChangedListener?.(session)
+      return session
+    })().finally(() => {
+      refreshInFlight = null
+    })
+  }
+
+  return refreshInFlight
+}
+
+export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
+  body?: unknown
+  auth?: boolean
+  retry?: boolean
+}
+
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { body, auth = true, retry = true, headers, ...rest } = options
+  const requestHeaders = new Headers(headers)
+
+  if (body !== undefined && !requestHeaders.has('Content-Type')) {
+    requestHeaders.set('Content-Type', 'application/json')
+  }
+  if (auth && accessTokenMemory) {
+    requestHeaders.set('Authorization', `Bearer ${accessTokenMemory}`)
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...rest,
+    headers: requestHeaders,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
+  const payload = await parseResponse(response)
+
+  if (!response.ok) {
+    const error = payload as { error?: { code?: string; message?: string; details?: unknown; traceId?: string } } | undefined
+    const code = error?.error?.code ?? 'API_ERROR'
+
+    if (SESSION_END_CODES.has(code)) {
+      endSession(code)
+    }
+
+    if (
+      response.status === 401 &&
+      retry &&
+      auth &&
+      code === 'INVALID_ACCESS_TOKEN' &&
+      refreshTokenMemory &&
+      !path.startsWith('/auth/')
+    ) {
+      await refreshSession()
+      return apiRequest<T>(path, { ...options, retry: false })
+    }
+
+    throw new ApiRequestError(
+      response.status,
+      code,
+      error?.error?.message ?? 'The request could not be completed.',
+      error?.error?.details ?? null,
+      error?.error?.traceId,
+    )
+  }
+
+  return payload as T
+}
+
+export const apiGet = <T>(path: string, options: ApiRequestOptions = {}) =>
+  apiRequest<T>(path, { ...options, method: 'GET' })
+
+export const apiPost = <T>(path: string, body?: unknown, options: ApiRequestOptions = {}) =>
+  apiRequest<T>(path, { ...options, method: 'POST', body })
+
+export const apiPatch = <T>(path: string, body?: unknown, options: ApiRequestOptions = {}) =>
+  apiRequest<T>(path, { ...options, method: 'PATCH', body })
+
+export const apiPut = <T>(path: string, body?: unknown, options: ApiRequestOptions = {}) =>
+  apiRequest<T>(path, { ...options, method: 'PUT', body })
+
+export const apiDelete = <T>(path: string, options: ApiRequestOptions = {}) =>
+  apiRequest<T>(path, { ...options, method: 'DELETE' })

@@ -1,0 +1,533 @@
+import { ArrowLeft, ArrowRight, AlertCircle, CheckCircle2, MapPin, Navigation, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
+import { CartItem } from '../components/cart/CartItem'
+import { useCart } from '../contexts/CartContext'
+import { useCatalog } from '../contexts/CatalogContext'
+import { useAuth } from '../contexts/AuthContext'
+import { useToast } from '../contexts/ToastContext'
+import { usePageMeta } from '../hooks/usePageMeta'
+import { useStoreSettings } from '../hooks/useStoreSettings'
+import { useI18n } from '../i18n/LocaleContext'
+import { createAddress, listMyAddresses, type SavedAddress } from '../services/account/addressService'
+import { placeOrder } from '../services/orders/orderService'
+import type { CheckoutFormValues } from '../types/order'
+import { formatPKR } from '../utils/money'
+import { getCartLineUnitPrice, isCartLineAvailable } from '../utils/cart'
+import { isValidEmail, isValidPakistaniMobile, normalizePakistaniMobile } from '../utils/contactValidation'
+import { toUserErrorMessage } from '../utils/errorMessage'
+import { reverseGeocodeCoordinates } from '../services/account/reverseGeocodeService'
+import { apiGet } from '../lib/apiClient'
+
+interface LocationCoordinates {
+  lat: number
+  lng: number
+  name: string
+  capturedAt: string | null
+}
+
+type DeliveryQuote = { distance_km: number | null; delivery_fee: number; pricing_mode: string }
+
+const DEFAULT_MAP_CENTER = { lat: 24.8607, lng: 67.0011 }
+const PAKISTAN_BOUNDS = { minLat: 23.5, maxLat: 37.5, minLng: 60.5, maxLng: 77.5 }
+const MAX_LOCATION_ACCURACY_METERS = 500
+
+function isPakistanCoordinate(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng)
+    && lat >= PAKISTAN_BOUNDS.minLat && lat <= PAKISTAN_BOUNDS.maxLat
+    && lng >= PAKISTAN_BOUNDS.minLng && lng <= PAKISTAN_BOUNDS.maxLng
+}
+
+function hasDeliveryFeeQuote(quote: DeliveryQuote | null): boolean {
+  return Boolean(quote && typeof quote === 'object' && Number.isFinite(Number(quote.delivery_fee)))
+}
+
+function hasUsableDeliveryQuote(quote: DeliveryQuote | null): boolean {
+  return Boolean(
+    quote
+    && quote.pricing_mode === 'distance'
+    && typeof quote.distance_km === 'number'
+    && Number.isFinite(quote.distance_km)
+    && Number.isFinite(Number(quote.delivery_fee)),
+  )
+}
+
+function newCheckoutKey() {
+  try { return crypto.randomUUID() } catch { return `${Date.now()}-${Math.random().toString(36).slice(2)}-checkout` }
+}
+
+function savedCoordinates(address: SavedAddress): LocationCoordinates | null {
+  if (address.latitude == null || address.longitude == null) return null
+  const lat = Number(address.latitude)
+  const lng = Number(address.longitude)
+  if (!isPakistanCoordinate(lat, lng)) return null
+  return { lat, lng, name: address.location_label || 'Saved location', capturedAt: null }
+}
+
+const MAX_ORDER_LINES = 50
+
+const emptyForm: CheckoutFormValues = {
+  fullName: '',
+  phone: '',
+  email: '',
+  city: '',
+  area: '',
+  address: '',
+  instructions: '',
+}
+
+export function CheckoutPage() {
+  const { t } = useI18n()
+  usePageMeta(t('Checkout'), t('Confirm your delivery details and place a cash-on-delivery order securely.'))
+  const { lines, remove, clear } = useCart()
+  const { findProductById, status, error, refresh } = useCatalog()
+  const { user, profile, displayName } = useAuth()
+  const { push } = useToast()
+  const settings = useStoreSettings()
+  const navigate = useNavigate()
+
+  const [form, setForm] = useState<CheckoutFormValues>(emptyForm)
+  const [addresses, setAddresses] = useState<SavedAddress[]>([])
+  const [selectedAddressId, setSelectedAddressId] = useState('')
+  const [saveAddress, setSaveAddress] = useState(false)
+  const [coords, setCoords] = useState<LocationCoordinates | null>(null)
+  const [locationLabel, setLocationLabel] = useState('Home')
+  const [geoLoading, setGeoLoading] = useState(false)
+  const [geoError, setGeoError] = useState<string | null>(null)
+  const [locationServiceOff, setLocationServiceOff] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null)
+  const [deliveryQuoteLoading, setDeliveryQuoteLoading] = useState(false)
+  const idempotencyKey = useRef(newCheckoutKey())
+  const submittingRef = useRef(false)
+  const formEditedRef = useRef(false)
+  const locationRequestRef = useRef(0)
+  // Tracks text this page filled from the map so an improved lookup can update
+  // it without overwriting anything the customer typed themselves.
+  const autoAddressRef = useRef('')
+
+  function captureLocation(showSuccess = false) {
+    const requestId = ++locationRequestRef.current
+    if (!navigator.geolocation) {
+      setGeoError(t('Location is not available in this browser. You can enter the address manually, or enable location access for distance-based charges.'))
+      return
+    }
+    setGeoLoading(true)
+    setGeoError(null)
+    setLocationServiceOff(false)
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (requestId !== locationRequestRef.current) return
+        const latitude = Number(position.coords.latitude.toFixed(7))
+        const longitude = Number(position.coords.longitude.toFixed(7))
+        const accuracy = Number(position.coords.accuracy)
+
+        if (!isPakistanCoordinate(latitude, longitude)) {
+          setGeoLoading(false)
+          setCoords(null)
+          setDeliveryQuote(null)
+          localStorage.removeItem('jtbazar-delivery-location')
+          setGeoError(t('The detected location is outside Pakistan or invalid. Turn on GPS, allow location access, and try again.'))
+          return
+        }
+        if (Number.isFinite(accuracy) && accuracy > MAX_LOCATION_ACCURACY_METERS) {
+          setGeoLoading(false)
+          setCoords(null)
+          setDeliveryQuote(null)
+          localStorage.removeItem('jtbazar-delivery-location')
+          setGeoError(t('The detected location is not accurate enough. Move near a window, turn on high-accuracy location, and try again.'))
+          return
+        }
+
+        const captured: LocationCoordinates = {
+          lat: latitude,
+          lng: longitude,
+          name: `${form.city || 'Delivery'}, Pakistan`,
+          capturedAt: new Date().toISOString(),
+        }
+        if (showSuccess) formEditedRef.current = true
+        setLocationServiceOff(false)
+        setCoords(captured)
+        localStorage.setItem('jtbazar-delivery-location', JSON.stringify({ lat: latitude, lng: longitude, capturedAt: captured.capturedAt }))
+        window.dispatchEvent(new Event('jtbazar-location-updated'))
+        void reverseGeocodeCoordinates(latitude, longitude).then((address) => {
+          if (requestId !== locationRequestRef.current) return
+          if (!address) {
+            setGeoError(t('GPS pin confirmed, but no street address was found. Enter or correct the address manually.'))
+            if (showSuccess) push(t('Delivery location pin confirmed.'), 'success')
+            return
+          }
+          setCoords((current) => current && current.lat === latitude && current.lng === longitude
+            ? { ...current, name: address.displayName || captured.name }
+            : current)
+          // Fill a real street from the map. Replace only empty text, text this
+          // page previously auto-filled, or a value that is just the locality.
+          // Customer-typed street/house details are never overwritten.
+          const currentAddress = form.address.trim()
+          const replaceable = !currentAddress
+            || currentAddress === autoAddressRef.current
+            || currentAddress === address.area
+            || currentAddress === address.city
+          const nextStreet = address.hasStreet && address.street
+            ? address.street
+            : currentAddress ? '' : address.street || address.displayName
+          if (nextStreet && replaceable) autoAddressRef.current = nextStreet
+          setForm((current) => ({
+            ...current,
+            city: current.city.trim() ? current.city : address.city || current.city,
+            area: current.area.trim() ? current.area : address.area || current.area,
+            address: nextStreet && replaceable ? nextStreet : current.address,
+          }))
+          setGeoError(null)
+          if (showSuccess) push(t('Delivery location and address found.'), 'success')
+        }).catch(() => {
+          if (requestId !== locationRequestRef.current) return
+          setGeoError(t('GPS pin confirmed, but the street address could not be resolved. Enter the address manually.'))
+          if (showSuccess) push(t('Delivery location pin confirmed.'), 'success')
+        }).finally(() => setGeoLoading(false))
+      },
+      (failure) => {
+        if (requestId !== locationRequestRef.current) return
+        setGeoLoading(false)
+        // The Geolocation API does not reliably distinguish OS Location-off,
+        // browser permission denial, and GPS timeout across devices.
+        // Always show the enable-location help after a failed location request.
+        setLocationServiceOff(true)
+        setGeoError(failure.code === failure.PERMISSION_DENIED
+          ? t('Location access was denied. Turn on Location in your device settings and allow jt-bazar.com to use Location in your browser site settings. Then retry below.')
+          : failure.code === failure.POSITION_UNAVAILABLE
+            ? t('Your device location or GPS is unavailable. Turn on Location services in your device settings, check browser site permission, then retry below.')
+            : t('Your location could not be detected in time. Check that Location is ON in your device settings and that this site is allowed to use it in your browser, then retry below.'))
+      },
+      { enableHighAccuracy: true, timeout: 25000, maximumAge: 0 },
+    )
+  }
+
+  useEffect(() => {
+    if (!user) return
+    setForm((current) => ({
+      ...current,
+      fullName: current.fullName || displayName || '',
+      email: current.email || user.email || '',
+      phone: current.phone || profile?.phone || '',
+    }))
+  }, [user, displayName, profile?.phone])
+
+  useEffect(() => {
+    if (!user) { setAddresses([]); return }
+    void listMyAddresses().then((rows) => {
+      setAddresses(rows)
+      const preferred = rows.find((row) => row.is_default) ?? rows[0]
+      if (preferred) {
+        if (!formEditedRef.current) {
+          setSelectedAddressId(preferred.id)
+          setForm((current) => ({
+            ...current,
+            fullName: preferred.recipient_name || current.fullName,
+            phone: preferred.phone || current.phone,
+            city: preferred.city || current.city,
+            area: preferred.address_line_2 || '',
+            address: preferred.address_line_1 || '',
+            instructions: preferred.delivery_instructions || '',
+          }))
+          locationRequestRef.current += 1
+          setGeoLoading(false)
+          const savedPin = savedCoordinates(preferred)
+          setCoords(savedPin)
+          if (preferred.latitude != null && preferred.longitude != null && !savedPin) {
+            setGeoError(t('The saved delivery pin is not valid. Confirm your location again.'))
+          }
+          setLocationLabel(preferred.location_label || 'Home')
+        }
+      }
+    }).catch(() => undefined)
+  }, [user?.id])
+
+  useEffect(() => {
+    let active = true
+    if (!coords) { setDeliveryQuote(null); setDeliveryQuoteLoading(false); return }
+    setDeliveryQuoteLoading(true)
+    const query = new URLSearchParams({ lat: String(coords.lat), lng: String(coords.lng) })
+    void apiGet<DeliveryQuote>(`/orders/delivery-quote?${query.toString()}`)
+      .then((quote) => {
+        if (!active) return
+        setDeliveryQuote(quote && typeof quote === 'object' && Number.isFinite(Number(quote.delivery_fee)) ? quote : null)
+      })
+      .catch(() => { if (active) setDeliveryQuote(null) })
+      .finally(() => { if (active) setDeliveryQuoteLoading(false) })
+    return () => { active = false }
+  }, [coords?.lat, coords?.lng])
+
+  const subtotal = lines.reduce((sum, line) => sum + getCartLineUnitPrice(findProductById(line.productId), line) * line.quantity, 0)
+  const locationReady = Boolean(coords && isPakistanCoordinate(coords.lat, coords.lng))
+  const feeReady = locationReady && hasDeliveryFeeQuote(deliveryQuote)
+  const quoteReady = locationReady && hasUsableDeliveryQuote(deliveryQuote)
+  const deliveryFee = settings.freeDeliveryEnabled ? 0 : feeReady && deliveryQuote ? Number(deliveryQuote.delivery_fee) : null
+  const total = subtotal + (deliveryFee ?? 0)
+  const linesAvailable = lines.length > 0 && lines.every((line) => isCartLineAvailable(findProductById(line.productId), line))
+  const tooManyLines = lines.length > MAX_ORDER_LINES
+  const addressReady = Boolean(form.city.trim() && form.address.trim())
+
+  if (status === 'loading' && lines.length > 0) return <div className="page-shell"><LoadingState label={t('Preparing checkout…')} /></div>
+  if (status === 'error' && lines.length > 0) return <div className="page-shell"><ErrorState message={error || t('The catalog could not be loaded.')} /><button type="button" className="button button--outline" onClick={refresh}>{t('Try again')}</button><Link className="back-link" to="/cart">{t('Return to cart')}</Link></div>
+  if (lines.length === 0) return <div className="page-shell"><EmptyState title={t('Your cart is empty')} description={t('Add items to your cart before checking out.')} actionLabel={t('Browse the catalog')} actionHref="/shop" /></div>
+
+  if (!user) {
+    return <div className="page-shell checkout-page">
+      <Link to="/cart" className="back-link"><ArrowLeft size={15} /> {t('Back to cart')}</Link>
+      <div className="page-heading"><span className="eyebrow">{t('Checkout')}</span><h1>{t('Sign in to')} <em>{t('place your order.')}</em></h1><p>{t('Orders are linked to a verified account so you can track delivery, open returns and receive updates. Your cart has been kept on this device.')}</p></div>
+      <div className="checkout-signin-panel shine-surface">
+        <ShieldCheck size={26} aria-hidden="true" />
+        <h2>{t('Secure account checkout')}</h2>
+        <p>{t('Sign in or create an account, then return here to confirm your delivery details.')}</p>
+        <div className="checkout-signin-actions">
+          <Link className="button button--dark" to={`/login?redirect=${encodeURIComponent('/checkout')}`}>{t('Sign in')} <ArrowRight size={16} /></Link>
+          <Link className="button button--outline" to={`/register?redirect=${encodeURIComponent('/checkout')}`}>{t('Create an account')}</Link>
+        </div>
+      </div>
+    </div>
+  }
+
+  function setField(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) {
+    const { name, value } = event.target
+    formEditedRef.current = true
+    if (name === 'city' || name === 'area' || name === 'address') {
+      // Manual address entry is allowed on its own. Clearing the old pin keeps
+      // the quote honest: distance charges are hidden until a pin matches.
+      if (name === 'address') autoAddressRef.current = ''
+      locationRequestRef.current += 1
+      setGeoLoading(false)
+      setCoords(null)
+      setDeliveryQuote(null)
+      setLocationServiceOff(false)
+      setGeoError('')
+    }
+    setForm((current) => ({ ...current, [name]: value }))
+  }
+
+  function applyAddress(id: string) {
+    locationRequestRef.current += 1
+    autoAddressRef.current = ''
+    setGeoLoading(false)
+    setSelectedAddressId(id)
+    const saved = addresses.find((address) => address.id === id)
+    if (!saved) return
+    setForm((current) => ({
+      ...current,
+      fullName: saved.recipient_name,
+      phone: saved.phone,
+      city: saved.city,
+      area: saved.address_line_2 ?? '',
+      address: saved.address_line_1,
+      instructions: saved.delivery_instructions ?? '',
+    }))
+    setLocationLabel(saved.location_label || 'Home')
+    const savedPin = savedCoordinates(saved)
+    setCoords(savedPin)
+    setDeliveryQuote(null)
+    if (savedPin) {
+      localStorage.setItem('jtbazar-delivery-location', JSON.stringify({ lat: savedPin.lat, lng: savedPin.lng, capturedAt: null }))
+      window.dispatchEvent(new Event('jtbazar-location-updated'))
+      setGeoError(null)
+    } else {
+      // A saved address without a valid pin is still usable; the delivery
+      // charge will be confirmed when the order is placed.
+      localStorage.removeItem('jtbazar-delivery-location')
+      setGeoError('')
+    }
+  }
+
+  function resolvedLocation(): LocationCoordinates | null {
+    return coords
+  }
+
+  function mapEmbedUrl(location?: LocationCoordinates) {
+    const center = location ?? DEFAULT_MAP_CENTER
+    const latDelta = 0.006
+    const lngDelta = 0.008
+    const bbox = [center.lng - lngDelta, Math.max(-85, center.lat - latDelta), center.lng + lngDelta, Math.min(85, center.lat + latDelta)].join(',')
+    return `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik${location ? `&marker=${location.lat}%2C${location.lng}` : ''}`
+  }
+
+  async function submitOrder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting || submittingRef.current) return
+    if (!linesAvailable) { push(t('Remove unavailable items before placing your order.'), 'error'); return }
+    if (tooManyLines) { push(t('Your cart has more than 50 product lines. Remove some items before placing your order.'), 'error'); return }
+    if (!form.fullName.trim() || !form.phone.trim() || !form.city.trim() || !form.address.trim()) {
+      push(t('Please complete the recipient, phone, city and street address fields.'), 'error')
+      return
+    }
+    if (!isValidPakistaniMobile(form.phone)) { push(t('Enter exactly 03001234567 or +923001234567.'), 'error'); return }
+    if (form.email.trim() && !isValidEmail(form.email.trim())) { push(t('Enter a valid email address.'), 'error'); return }
+    if (!settings.codEnabled) { push(t('Cash on delivery is currently unavailable.'), 'error'); return }
+    // A complete manual address is enough to order. The pin is optional and is
+    // used only for distance-based delivery charges; it never blocks checkout.
+    const location = resolvedLocation()
+    submittingRef.current = true
+    setSubmitting(true)
+    try {
+      const placed = await placeOrder({
+        customerName: form.fullName.trim(),
+        customerPhone: normalizePakistaniMobile(form.phone),
+        customerEmail: form.email.trim() || null,
+        shippingAddress: {
+          recipient_name: form.fullName.trim(),
+          phone: normalizePakistaniMobile(form.phone),
+          address_line_1: form.address.trim(),
+          address_line_2: form.area.trim() || null,
+          city: form.city.trim(),
+          province: null,
+          postal_code: null,
+          delivery_instructions: form.instructions.trim() || null,
+          latitude: location?.lat ?? null,
+          longitude: location?.lng ?? null,
+        },
+        items: lines.map((line) => ({ product_id: line.productId, variant_id: line.variantId ?? null, quantity: line.quantity })),
+        idempotencyKey: idempotencyKey.current,
+        customerNote: form.instructions.trim() || null,
+        deliveryLat: location?.lat ?? null,
+        deliveryLng: location?.lng ?? null,
+        deliveryLocationName: location?.name ?? null,
+        deliveryLocationCapturedAt: location?.capturedAt ?? null,
+      })
+
+      if (saveAddress) {
+        try {
+          await createAddress({
+            recipient_name: form.fullName.trim(),
+            phone: form.phone.trim(),
+            address_line_1: form.address.trim(),
+            address_line_2: form.area.trim() || null,
+            city: form.city.trim(),
+            province: null,
+            postal_code: null,
+            delivery_instructions: form.instructions.trim() || null,
+            location_label: locationLabel.trim() || 'Home',
+            latitude: location?.lat ?? null,
+            longitude: location?.lng ?? null,
+            is_default: addresses.length === 0,
+          })
+        } catch {
+          push(t('The order was placed, but the address could not be saved.'), 'error')
+        }
+      }
+
+      clear()
+      refresh()
+      push(`${t('Order')} ${placed.orderNumber} ${t('placed successfully.')}`, 'success')
+      navigate(`/order-confirmation/${encodeURIComponent(placed.orderNumber)}`, { replace: true })
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : ''
+      if (/stock|availability/i.test(message)) {
+        refresh()
+        push(t('Stock changed while you were checking out. Review your cart and try again.'), 'error')
+      } else {
+        push(t(toUserErrorMessage(cause, 'The order could not be placed. Please try again.')), 'error')
+      }
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  return <div className="page-shell checkout-page">
+    <Link to="/cart" className="back-link"><ArrowLeft size={15} /> {t('Back to cart')}</Link>
+    <div className="checkout-heading"><span className="eyebrow">{t('Checkout')}</span><h1>{t('Delivery details')}</h1></div>
+
+    <div className="checkout-layout">
+      <form className="checkout-form" onSubmit={submitOrder} noValidate>
+        {addresses.length > 0 && <div className="checkout-saved-address form-field">
+          <label htmlFor="saved-address">{t('Use a saved address')}</label>
+          <select id="saved-address" value={selectedAddressId} onChange={(event) => applyAddress(event.target.value)}>
+            <option value="">{t('Choose saved address')}</option>
+            {addresses.map((address) => <option key={address.id} value={address.id}>{address.location_label || address.recipient_name} · {[address.address_line_1, address.address_line_2, address.city].filter(Boolean).join(', ')}{address.is_default ? ` · ${t('Default')}` : ''}</option>)}
+          </select>
+        </div>}
+
+        <section className="form-section">
+          <h2>{t('Contact details')}</h2>
+          <div className="form-grid">
+            <div className="form-field"><label htmlFor="fullName">{t('Full name')} <span>*</span></label><input id="fullName" name="fullName" value={form.fullName} onChange={setField} autoComplete="name" required /></div>
+            <div className="form-field"><label htmlFor="phone">{t('Mobile number')} <span>*</span></label><input id="phone" name="phone" type="tel" placeholder="03001234567 or +923001234567" maxLength={13} pattern="(03[0-9]{9}|\+923[0-9]{9})" value={form.phone} onChange={setField} autoComplete="tel" required /></div>
+            <div className="form-field"><label htmlFor="email">{t('Email address')}</label><input id="email" name="email" type="email" value={form.email} onChange={setField} autoComplete="email" /></div>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <h2>{t('Delivery address')}</h2>
+          <div className="form-grid">
+            <div className="form-field"><label htmlFor="city">{t('City')} <span>*</span></label><input id="city" name="city" value={form.city} onChange={setField} autoComplete="address-level2" required /></div>
+            <div className="form-field"><label htmlFor="area">{t('Area / locality')}</label><input id="area" name="area" placeholder="e.g. Gulberg III" value={form.area} onChange={setField} autoComplete="address-level3" /></div>
+            <div className="form-field form-field--wide"><label htmlFor="address">{t('Full street address')} <span>*</span></label><textarea id="address" name="address" rows={3} placeholder={t('House/apartment number, street, block…')} value={form.address} onChange={setField} autoComplete="street-address" required /></div>
+            <div className="form-field form-field--wide"><label htmlFor="instructions">{t('Delivery instructions')} <span>{t('optional')}</span></label><textarea id="instructions" name="instructions" rows={2} placeholder={t('Gate code, landmark, calling preferences…')} value={form.instructions} onChange={setField} /></div>
+          </div>
+
+          <div className="location-pin-box shine-surface">
+            <div className="location-pin-header">
+              <div><h3><MapPin size={18} /> {t('Delivery location')} <span>{t('Required')}</span></h3></div>
+              <button type="button" className="button button--outline" onClick={() => { formEditedRef.current = true; captureLocation(true) }} disabled={geoLoading}><Navigation size={16} className={geoLoading ? 'spin' : ''} />{t(geoLoading ? 'Finding location…' : coords ? 'Update my location' : 'Use my current location')}</button>
+            </div>
+            <div className="form-field" style={{marginTop:12}}><label htmlFor="location-label">{t('Save location as')}</label><input id="location-label" value={locationLabel} onChange={(event) => setLocationLabel(event.target.value)} maxLength={60} placeholder={t('Home, Office…')} /></div>
+            {geoError && <p className={coords ? 'location-pin-note' : 'field-error'}><AlertCircle size={15} /> {geoError}</p>}
+            {locationServiceOff && !coords && <div role="alert" className="location-service-warning" style={{marginTop:12,padding:16,border:'1px solid #f0c36d',borderRadius:12,background:'#fff8e8',color:'#713f12'}}>
+              <div style={{display:'flex',alignItems:'center',gap:8,fontWeight:700,marginBottom:6}}><AlertCircle size={18} /> {t('Turn on your device location')}</div>
+              <p style={{margin:'0 0 10px',fontSize:13,lineHeight:1.6}}>{t('Your device or browser could not access GPS. Turn on Location services in your phone or computer settings, make sure this browser is allowed to use location, then come back and retry.')}</p>
+              <button type="button" className="button button--outline" onClick={() => captureLocation(true)} disabled={geoLoading}><Navigation size={15} /> {t(geoLoading ? 'Checking location…' : 'I turned it on — Retry')}</button>
+            </div>}
+            {coords
+              ? <div className="coords-confirmed-badge"><CheckCircle2 size={18} /><div><strong>{t('Delivery pin confirmed')}</strong><span>{t('Coordinates saved securely for delivery')}</span><button type="button" className="text-button" onClick={() => { setCoords(null); setDeliveryQuote(null); localStorage.removeItem('jtbazar-delivery-location') }}>{t('Change pin')}</button></div></div>
+              : !geoError ? <p className="location-pin-note">{t(geoLoading ? 'Finding your location…' : 'Tap Use my current location. Your browser will ask for location permission if it has not been granted yet. If device Location is switched off, turn it on in system settings and retry.')}</p> : null}
+            <div className="checkout-map-preview">
+              <iframe title={t('Map preview of selected delivery location')} src={mapEmbedUrl(coords ?? undefined)} loading="lazy" referrerPolicy="no-referrer-when-downgrade" />
+              <div className="checkout-map-preview__caption"><span>{coords ? t('Your delivery area') : t('Delivery area')}</span><a href={`https://www.openstreetmap.org/?mlat=${coords?.lat ?? DEFAULT_MAP_CENTER.lat}&mlon=${coords?.lng ?? DEFAULT_MAP_CENTER.lng}#map=16/${coords?.lat ?? DEFAULT_MAP_CENTER.lat}/${coords?.lng ?? DEFAULT_MAP_CENTER.lng}`} target="_blank" rel="noreferrer">{t('Open map')}</a></div>
+              <small>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> {t('contributors')}</small>
+              <small>{t('Address lookup by OpenStreetMap contributors. Results can be approximate; verify the street and house number.')}</small>
+            </div>
+          </div>
+        </section>
+
+        <label className="checkout-save-address"><input type="checkbox" checked={saveAddress} onChange={(event) => setSaveAddress(event.target.checked)} /> {t('Save this delivery location to my account')}</label>
+
+        {!settings.codEnabled && <p className="field-error"><AlertCircle size={15} /> {t('Cash on delivery is currently unavailable. Please contact support before ordering.')}</p>}
+        {tooManyLines && <p className="field-error" role="alert"><AlertCircle size={15} /> {t('Your cart has more than 50 product lines. Remove some items before placing your order.')}</p>}
+
+        <button className="button button--dark button--full checkout-submit" type="submit" disabled={submitting || !linesAvailable || !settings.codEnabled || tooManyLines}>
+          {t(submitting ? 'Placing order…' : 'Place order · Cash on delivery')} <ArrowRight size={16} />
+        </button>
+      </form>
+
+      <aside className="checkout-sidebar">
+        <div className="checkout-order-card">
+          <h2>{t('Your order')}</h2>
+          <div className="checkout-mini-items">{lines.map((line) => <CartItem key={`${line.productId}-${line.variantId ?? 'default'}`} line={line} compact onRemove={() => remove(line.productId, line.variantId)} />)}</div>
+          <div className="order-summary">
+            <div className="order-summary__row"><span>{t('Item subtotal')}</span><strong>{formatPKR(subtotal)}</strong></div>
+            <div className="order-summary__row">
+              <span>{t('Delivery fee')}{quoteReady && deliveryQuote?.distance_km != null ? ` (${Number(deliveryQuote.distance_km).toFixed(1)} km)` : ''}</span>
+              <strong>
+                {!locationReady
+                  ? addressReady
+                    ? settings.freeDeliveryEnabled ? t('Free') : t('Confirmed on order')
+                    : t('Confirm location')
+                  : deliveryQuoteLoading
+                    ? t('Calculating…')
+                    : settings.freeDeliveryEnabled
+                      ? t('Free')
+                      : feeReady
+                        ? formatPKR(deliveryFee ?? 0)
+                        : t('Confirmed on order')}
+              </strong>
+            </div>
+            {!locationReady && !addressReady && <p style={{margin:'4px 0 8px',fontSize:12,color:'#64748b'}}>{t('Confirm your delivery pin to see the distance-based delivery charge.')}</p>}
+            {quoteReady && <p style={{margin:'4px 0 8px',fontSize:12,color:'#64748b'}}>{t('Estimated distance-based delivery charge. Final fee is verified when your order is placed.')}</p>}
+            {(!locationReady && addressReady) || (locationReady && !feeReady && !deliveryQuoteLoading) ? <p style={{margin:'4px 0 8px',fontSize:12,color:'#64748b'}}>{t('Delivery charge is confirmed when your order is placed.')}</p> : null}
+            <div className="order-summary__total"><span>{t('Total')}</span><strong>{formatPKR(total)}</strong></div>
+            <p style={{margin:"10px 0 0",fontSize:12,lineHeight:1.5,color:"#64748b"}}>{t("Eligible Flash Sale, BOGO and Bundle savings are verified securely when you place your order. Only the single best offer per product is applied; discounts are never stacked. Your final payable amount is confirmed after campaign savings.")}</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+}

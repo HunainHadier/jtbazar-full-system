@@ -1,0 +1,541 @@
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/config/database', () => {
+  const methods = new Map<string, ReturnType<typeof vi.fn>>();
+  const model = () => {
+    const fns: Record<string, ReturnType<typeof vi.fn>> = {};
+    return new Proxy(fns, {
+      get(target, key) {
+        if (key === 'then') return undefined;
+        const name = typeof key === 'string' ? key : String(key);
+        if (!target[name]) target[name] = vi.fn();
+        return target[name];
+      },
+    });
+  };
+  const cache: Record<string, unknown> = {};
+  const db = new Proxy(
+    {
+      $transaction: vi.fn(),
+      checkDatabase: vi.fn(),
+      disconnectDatabase: vi.fn(),
+    } as Record<string, unknown>,
+    {
+      get(target, key) {
+        if (typeof key === 'string' && key in target) return target[key];
+        const name = typeof key === 'string' ? key : String(key);
+        if (!cache[name]) cache[name] = model();
+        return cache[name];
+      },
+    },
+  );
+  void methods;
+  return { prisma: db, checkDatabase: db.checkDatabase, disconnectDatabase: db.disconnectDatabase };
+});
+
+vi.mock('../src/config/protectedIds', () => ({
+  assertNotProtected: vi.fn(),
+  protectedUserIds: new Set<string>(),
+}));
+
+vi.mock('../src/modules/auth/service', () => ({
+  registerCustomer: vi.fn(),
+  verifyPasswordOnly: vi.fn(),
+  getAuthMethod: vi.fn(),
+  sendEmailOtp: vi.fn(),
+  verifyEmailOtp: vi.fn(),
+  requestPasswordRecovery: vi.fn(),
+  updatePassword: vi.fn(),
+  createMfaChallengeForUser: vi.fn(),
+  startPasswordLogin: vi.fn(),
+  verifyOtpChallenge: vi.fn(),
+  verifyMfaChallenge: vi.fn(),
+  startGoogleLogin: vi.fn(),
+  refreshSession: vi.fn(),
+  logoutSession: vi.fn(),
+  setupMfa: vi.fn(),
+  enableMfa: vi.fn(),
+  disableMfa: vi.fn(),
+  resetPassword: vi.fn(),
+  currentUser: vi.fn(),
+}));
+
+vi.mock('../src/modules/storage/localStorage', () => ({
+  ALLOWED_BUCKETS: [
+    'customer-avatars', 'vendor-documents', 'product-images', 'product-drafts',
+    'product-videos', 'shop-images', 'public-media', 'complaint-evidence',
+    'driver-documents', 'delivery-proofs',
+  ],
+  saveBase64Upload: vi.fn(),
+  removeUpload: vi.fn(),
+  readUpload: vi.fn(),
+  uploadSignature: vi.fn(),
+}));
+
+import { prisma } from '../src/config/database';
+import { assertNotProtected } from '../src/config/protectedIds';
+import { createApp } from '../src/app';
+import { signAccessToken } from '../src/modules/auth/tokens';
+import { saveBase64Upload, uploadSignature } from '../src/modules/storage/localStorage';
+
+const db = prisma as unknown as Record<string, any>;
+const app = createApp();
+const adminId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const sellerId = '33333333-3333-4333-8333-333333333333';
+const sellerUserId = '11111111-1111-4111-8111-111111111111';
+const protectedCustomerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const productId = '44444444-4444-4444-8444-444444444444';
+const orderId = '55555555-5555-4555-8555-555555555555';
+const itemId = '66666666-6666-4666-8666-666666666666';
+const caseId = '77777777-7777-4777-8777-777777777777';
+
+function token(overrides: Partial<Parameters<typeof signAccessToken>[0]> = {}) {
+  return `Bearer ${signAccessToken({
+    userId: adminId,
+    sessionId: 'admin-session',
+    roles: ['ADMIN'],
+    aal: 'aal2',
+    mfaVerified: true,
+    ...overrides,
+  })}`;
+}
+
+const models = [
+  'user', 'userRole', 'sellerProfile', 'product', 'productMedia', 'productVariant',
+  'inventory', 'inventoryMovement', 'category', 'homepageHero', 'promotion',
+  'productCampaign', 'productCampaignItem', 'review', 'productDeletionRequest',
+  'order', 'orderItem', 'paymentTransaction', 'adminOrderNote', 'orderCancellationRequest',
+  'vendorPickup', 'deliveryBatch', 'deliveryBatchOrder', 'driverApplication',
+  'driverAssignment', 'driverEvent', 'customerDriverAccess', 'deliveryOtpSecret',
+  'case', 'refundRecord', 'settlementBatch', 'settlementItem', 'supportTicket',
+  'supportMessage', 'notification', 'pushToken', 'notificationOutbox', 'auditLog',
+  'storageObject', 'appSetting',
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  db.$transaction.mockImplementation(async (input: unknown) =>
+    typeof input === 'function' ? input(db) : Promise.all(input as unknown[]),
+  );
+  for (const name of models) {
+    db[name].findMany.mockResolvedValue([]);
+    db[name].count.mockResolvedValue(0);
+    db[name].findUnique.mockResolvedValue(null);
+    db[name].findFirst.mockResolvedValue(null);
+    db[name].create.mockResolvedValue({ id: `${name}-1` });
+    db[name].update.mockResolvedValue({ id: `${name}-1` });
+    db[name].updateMany.mockResolvedValue({ count: 1 });
+    db[name].upsert.mockResolvedValue({ id: `${name}-1` });
+    db[name].delete.mockResolvedValue({ id: `${name}-1` });
+    db[name].createMany.mockResolvedValue({ count: 1 });
+    db[name].aggregate.mockResolvedValue({ _sum: {} });
+    db[name].groupBy.mockResolvedValue([]);
+  }
+  db.user.findUnique.mockResolvedValue({ status: 'ACTIVE' });
+  db.user.findMany.mockResolvedValue([]);
+  db.refreshToken.findFirst.mockResolvedValue({
+    aal: 'aal2',
+    mfaVerified: true,
+    expiresAt: new Date(Date.now() + 3_600_000),
+    user: { status: 'ACTIVE' },
+  });
+  db.sellerProfile.findUnique.mockResolvedValue({
+    id: sellerId,
+    userId: sellerUserId,
+    shopName: 'Test Shop',
+    status: 'APPROVED',
+    commissionEnabled: true,
+  });
+  db.orderItem.findMany.mockResolvedValue([]);
+  db.deliveryOtpSecret.upsert.mockResolvedValue({ id: 'otp-1' });
+  (saveBase64Upload as ReturnType<typeof vi.fn>).mockResolvedValue({
+    bucket: 'public-media', key: `${adminId}/a.png`, url: `/files/public-media/${adminId}/a.png`,
+  });
+  (uploadSignature as ReturnType<typeof vi.fn>).mockReturnValue('checksum');
+});
+
+describe('Admin API authorization', () => {
+  it('requires a bearer token', async () => {
+    const response = await request(app).get('/api/v1/admin/overview');
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('rejects a non-admin role', async () => {
+    const response = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', token({ roles: ['CUSTOMER'] }));
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('FORBIDDEN');
+  });
+
+  it('rejects an aal1 session', async () => {
+    db.refreshToken.findFirst.mockResolvedValue({
+      aal: 'aal1',
+      mfaVerified: false,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      user: { status: 'ACTIVE' },
+    });
+    const response = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', token({ aal: 'aal1' }));
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('STEP_UP_REQUIRED');
+  });
+
+  it('rejects an aal2 session without stored MFA verification', async () => {
+    db.refreshToken.findFirst.mockResolvedValue({
+      aal: 'aal2',
+      mfaVerified: false,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      user: { status: 'ACTIVE' },
+    });
+    const response = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', token({ mfaVerified: false }));
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('MFA_REQUIRED');
+  });
+
+  it('rejects an inactive admin account', async () => {
+    db.refreshToken.findFirst.mockResolvedValue({
+      aal: 'aal2',
+      mfaVerified: true,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      user: { status: 'SUSPENDED' },
+    });
+    const response = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', token());
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('ACCOUNT_NOT_ACTIVE');
+  });
+
+  it('returns dashboard counters for a fully authorized admin', async () => {
+    const response = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      total_orders: 0,
+      total_products: 0,
+      total_customers: 0,
+      revenue: 0,
+    });
+  });
+});
+
+describe('Admin catalogue and merchandising', () => {
+  it('validates product input and audits a created product', async () => {
+    const invalid = await request(app)
+      .post('/api/v1/admin/products')
+      .set('Authorization', token())
+      .send({ name: '' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+
+    db.product.create.mockResolvedValue({ id: productId, name: 'Test product' });
+    const created = await request(app)
+      .post('/api/v1/admin/products')
+      .set('Authorization', token())
+      .send({ name: 'Test product', slug: 'test-product', price: 100 });
+    expect(created.status).toBe(201);
+    expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('limits bulk hot-deal discounts to platform products', async () => {
+    const response = await request(app)
+      .patch('/api/v1/admin/products/hot-deal')
+      .set('Authorization', token())
+      .send({ product_ids: [productId], discount_percent: 10 });
+    expect(response.status).toBe(200);
+    expect(db.product.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [productId] }, sellerId: null },
+      data: { discountPercent: 10 },
+    });
+  });
+
+  it('validates promotion date order and records reviewer metadata', async () => {
+    const invalid = await request(app)
+      .post('/api/v1/admin/promotions')
+      .set('Authorization', token())
+      .send({
+        title: 'Campaign',
+        start_date: '2026-02-02T00:00:00.000Z',
+        end_date: '2026-02-01T00:00:00.000Z',
+      });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.message).toContain('end date must be after');
+
+    const reviewed = await request(app)
+      .post(`/api/v1/admin/promotions/${productId}/review`)
+      .set('Authorization', token())
+      .send({ status: 'rejected', rejection_reason: 'Wrong placement' });
+    expect(reviewed.status).toBe(200);
+    expect(db.promotion.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ reviewedById: adminId, rejectionReason: 'Wrong placement' }),
+    }));
+  });
+});
+
+describe('Admin seller, customer and case controls', () => {
+  it('calls the protected-account guard before suspending a seller', async () => {
+    const response = await request(app)
+      .patch(`/api/v1/admin/sellers/${sellerId}/review`)
+      .set('Authorization', token())
+      .send({ status: 'suspended', reason: 'Policy breach' });
+    expect(response.status).toBe(200);
+    expect(assertNotProtected).toHaveBeenCalledWith(sellerUserId);
+  });
+
+  it('calls the protected-account guard before suspending a customer', async () => {
+    const response = await request(app)
+      .patch(`/api/v1/admin/customers/${protectedCustomerId}/suspension`)
+      .set('Authorization', token())
+      .send({ suspended: true, reason: 'Fraud' });
+    expect(response.status).toBe(200);
+    expect(assertNotProtected).toHaveBeenCalledWith(protectedCustomerId);
+  });
+
+  it('rejects an approved return case without delivered evidence', async () => {
+    db.case.findUnique.mockResolvedValue({
+      id: caseId,
+      buyerId: protectedCustomerId,
+      orderId: orderId,
+      caseKind: 'RETURN',
+      status: 'OPEN',
+      evidence: [],
+      orderItem: { id: itemId, deliveryStatus: 'PENDING' },
+    });
+    const response = await request(app)
+      .patch(`/api/v1/admin/cases/${caseId}/decision`)
+      .set('Authorization', token())
+      .send({ decision: 'approved', admin_decision: 'Approved after review' });
+    expect(response.status).toBe(400);
+    expect(response.body.error.message).toBe('Returns must reference a delivered order item and include required evidence.');
+  });
+
+  it('rejects a refund above the delivered item value', async () => {
+    db.case.findUnique.mockResolvedValue({
+      id: caseId,
+      buyerId: protectedCustomerId,
+      orderId: orderId,
+      caseKind: 'REFUND',
+      status: 'APPROVED',
+      evidence: [{ path: `${adminId}/proof.png` }],
+      orderItem: { id: itemId, deliveryStatus: 'DELIVERED', lineTotal: 100 },
+      refunds: [],
+    });
+    const response = await request(app)
+      .post('/api/v1/admin/refunds')
+      .set('Authorization', token())
+      .send({ case_id: caseId, amount: 500, method: 'cash', note: 'Refund approved' });
+    expect(response.status).toBe(400);
+    expect(response.body.error.message).toContain('exceeds the delivered item value');
+  });
+});
+
+describe('Admin orders, documents and settings', () => {
+  it('keeps delivery OTP availability tied to a picked-up driver assignment', async () => {
+    const response = await request(app)
+      .get(`/api/v1/admin/manual-orders/${orderId}/otp`)
+      .set('Authorization', token());
+    expect(response.status).toBe(400);
+    expect(response.body.error.message).toBe(
+      'There is no active picked-up delivery for this order. OTP becomes available after the assigned driver picks up the parcel.',
+    );
+  });
+
+  it('only returns delivered, unsettled seller items as settlement candidates', async () => {
+    const response = await request(app)
+      .get('/api/v1/admin/settlements/candidates')
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(db.orderItem.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        deliveryStatus: 'DELIVERED',
+        settlements: { none: {} },
+      }),
+    }));
+  });
+
+  it('rejects unsupported store setting keys', async () => {
+    const response = await request(app)
+      .patch('/api/v1/admin/store-settings')
+      .set('Authorization', token())
+      .send({ values: { 'secret.admin_password': 'x' } });
+    expect(response.status).toBe(400);
+    expect(response.body.error.message).toContain('not editable');
+  });
+
+  it('creates a signed file URL through the local storage boundary', async () => {
+    const response = await request(app)
+      .get(`/api/v1/admin/file-url?bucket=public-media&path=${adminId}/a.png`)
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body.url).toContain('/files/signed?bucket=public-media');
+    expect(response.body.url).toContain('token=');
+  });
+
+  it('returns a bounded, filterable audit log', async () => {
+    const response = await request(app)
+      .get('/api/v1/admin/audit-log?entity=Product&page=0&page_size=10')
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ page: 0, page_size: 10, count: 0 });
+    expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 10 }));
+  });
+});
+
+describe('Admin catalogue and merchandising contract details', () => {
+  it('rejects a category that is its own parent and audits a valid create', async () => {
+    const invalid = await request(app)
+      .patch(`/api/v1/admin/categories/${productId}`)
+      .set('Authorization', token())
+      .send({ name: 'Invalid', parent_id: productId });
+    expect(invalid.status).toBe(400);
+
+    const created = await request(app)
+      .post('/api/v1/admin/categories')
+      .set('Authorization', token())
+      .send({ name: 'Electronics', slug: 'electronics', is_active: true, sort_order: 2 });
+    expect(created.status).toBe(201);
+    expect(db.category.create).toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('requires a hero image and audits a delete', async () => {
+    const invalid = await request(app)
+      .post('/api/v1/admin/heroes')
+      .set('Authorization', token())
+      .send({ title: 'No image' });
+    expect(invalid.status).toBe(400);
+
+    const response = await request(app)
+      .delete(`/api/v1/admin/heroes/${productId}`)
+      .set('Authorization', token());
+    expect(response.status).toBe(204);
+    expect(db.homepageHero.delete).toHaveBeenCalledWith({ where: { id: productId } });
+    expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('reorders product images with an audit record', async () => {
+    db.productMedia.findMany.mockResolvedValue([{ id: productId }]);
+    const response = await request(app)
+      .patch('/api/v1/admin/products/images/sort')
+      .set('Authorization', token())
+      .send({ ids: [productId] });
+    expect(response.status).toBe(200);
+    expect(db.productMedia.update).toHaveBeenCalledWith({ where: { id: productId }, data: { sortOrder: 0, isPrimary: true } });
+    expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('creates campaign items transactionally and changes status', async () => {
+    const created = await request(app)
+      .post('/api/v1/admin/campaigns')
+      .set('Authorization', token())
+      .send({
+        name: 'Eid sale', campaign_type: 'flash_sale', display_title: 'Eid deals',
+        discount_percent: 15, product_ids: [productId],
+      });
+    expect(created.status).toBe(201);
+    expect(db.productCampaignItem.createMany).toHaveBeenCalled();
+
+    const status = await request(app)
+      .patch(`/api/v1/admin/campaigns/${productId}/status`)
+      .set('Authorization', token())
+      .send({ status: 'paused' });
+    expect(status.status).toBe(200);
+    expect(db.productCampaign.update).toHaveBeenCalledWith({ where: { id: productId }, data: { status: 'PAUSED' } });
+  });
+});
+
+describe('Admin operations contract details', () => {
+  it('records an inventory movement with a non-negative stock adjustment', async () => {
+    const invalid = await request(app)
+      .post(`/api/v1/admin/products/${productId}/inventory`)
+      .set('Authorization', token())
+      .send({ quantity: -1 });
+    expect(invalid.status).toBe(400);
+
+    const response = await request(app)
+      .post(`/api/v1/admin/products/${productId}/inventory`)
+      .set('Authorization', token())
+      .send({ quantity: 25, note: 'Stock count' });
+    expect(response.status).toBe(200);
+    expect(db.inventoryMovement.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ quantityDelta: 25, movementType: 'ADJUSTMENT' }),
+    }));
+  });
+
+  it('suspends the linked user when a driver application is rejected', async () => {
+    db.driverApplication.update.mockResolvedValue({ id: productId, userId: protectedCustomerId, status: 'REJECTED' });
+    const response = await request(app)
+      .patch(`/api/v1/admin/drivers/applications/${productId}/review`)
+      .set('Authorization', token())
+      .send({ status: 'rejected', note: 'Documents not valid' });
+    expect(response.status).toBe(200);
+    expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: protectedCustomerId },
+      data: expect.objectContaining({ status: 'SUSPENDED' }),
+    }));
+  });
+
+  it('enqueues an email reply when an admin answers a support ticket', async () => {
+    db.supportTicket.findUnique.mockResolvedValue({
+      requesterId: protectedCustomerId,
+      requesterEmail: 'customer@example.test',
+      subject: 'Delivery question',
+    });
+    db.supportMessage.create.mockResolvedValue({ id: itemId, ticketId: productId, message: 'We are checking this.' });
+    const response = await request(app)
+      .post(`/api/v1/admin/support/tickets/${productId}/messages`)
+      .set('Authorization', token())
+      .send({ message: 'We are checking this.' });
+    expect(response.status).toBe(201);
+    expect(db.notificationOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ channel: 'EMAIL', recipientEmail: 'customer@example.test' }),
+    }));
+  });
+
+  it('issues a signed case-evidence URL only for a listed path', async () => {
+    db.case.findUnique.mockResolvedValue({ id: caseId, evidence: [`${adminId}/proof.jpg`] });
+    const missing = await request(app)
+      .get(`/api/v1/admin/cases/${caseId}/evidence-url?path=other.jpg`)
+      .set('Authorization', token());
+    expect(missing.status).toBe(404);
+
+    const found = await request(app)
+      .get(`/api/v1/admin/cases/${caseId}/evidence-url?path=${adminId}/proof.jpg`)
+      .set('Authorization', token());
+    expect(found.status).toBe(200);
+    expect(found.body.url).toContain('/files/signed?bucket=complaint-evidence');
+  });
+
+  it('uploads through the local storage boundary and records a storage object', async () => {
+    const response = await request(app)
+      .post('/api/v1/admin/uploads')
+      .set('Authorization', token())
+      .send({
+        bucket: 'public-media', file_name: 'banner.png', mime_type: 'image/png',
+        base64: Buffer.from('image').toString('base64'), owner_type: 'admin',
+      });
+    expect(response.status).toBe(201);
+    expect(response.body.url).toContain('/files/public-media/');
+    expect(db.storageObject.create).toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('applies bounded filters to lists without trusting unknown query keys', async () => {
+    db.auditLog.findMany.mockResolvedValue([]);
+    const response = await request(app)
+      .get('/api/v1/admin/audit-log?page=2&page_size=5&action=REFUND&entity=RefundRecord')
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 5 }));
+    expect(db.auditLog.count).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ action: 'REFUND', entity: expect.anything() }),
+    }));
+  });
+});
