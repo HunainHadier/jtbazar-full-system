@@ -1,5 +1,5 @@
 import { getAdminClient } from '../../lib/adminClient'
-import { apiDelete, apiPatch, apiPost } from '../../lib/apiClient'
+import { API_ORIGIN, ApiRequestError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../lib/apiClient'
 import { compressImageForUpload } from '../../utils/compressImage'
 import { isMissingRpcError, reconciledRpcsEnabled } from '../../utils/reconciledRpcs'
 import type { Database, Json } from '../../types/database'
@@ -103,15 +103,88 @@ async function fileToBase64(file: File | Blob): Promise<string> {
   return btoa(binary)
 }
 
-function getProductImageBucket(storagePath: string, productId: string): 'product-images' | 'product-drafts' {
-  // Vendor uploads may use either <user-id>/<product-id>/<file> (legacy)
-  // or <product-id>/<user-id>/<file> (current vendor flow). Admin drafts
-  // use <product-id>/<file>. Detect both vendor layouts before assuming draft.
-  const segments = storagePath.split('/').filter(Boolean)
-  return (segments[0] === productId && segments.length >= 3)
-    || segments[1] === productId
-    ? 'product-images'
-    : 'product-drafts'
+type ApiPaged<T> = { page: number; page_size: number; count: number; items: T[] }
+type CentralRow = Record<string, any>
+
+function adminQuery(params: Record<string, string | number | boolean | null | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    search.set(key, String(value))
+  }
+  const encoded = search.toString()
+  return encoded ? `?${encoded}` : ''
+}
+
+async function listAllAdminPages<T>(path: string, params: Record<string, string | number | boolean | null | undefined> = {}): Promise<T[]> {
+  const items: T[] = []
+  const pageSize = 100
+  for (let page = 0; page < 1000; page += 1) {
+    const result = await apiGet<ApiPaged<T>>(`${path}${adminQuery({ ...params, page, page_size: pageSize })}`)
+    items.push(...(result.items ?? []))
+    if (items.length >= result.count || (result.items ?? []).length < pageSize) break
+  }
+  return items
+}
+
+function lowerEnum(value: unknown): unknown {
+  return typeof value === 'string' ? value.toLowerCase() : value
+}
+
+function absoluteMediaUrl(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  const text = String(value)
+  return text.startsWith('/') ? `${API_ORIGIN}${text}` : text
+}
+
+function normalizeProduct<T extends CentralRow>(row: T): T {
+  return {
+    ...row,
+    publication_status: lowerEnum(row.publication_status),
+    moderation_status: lowerEnum(row.moderation_status),
+    daily_status: lowerEnum(row.daily_status),
+    stock_verification_status: lowerEnum(row.stock_verification_status),
+  } as T
+}
+
+function mapProductMedia(row: CentralRow, productId: string): CentralRow {
+  const imageUrl = absoluteMediaUrl(row.url ?? row.image_url)
+  return {
+    ...row,
+    product_id: row.product_id ?? productId,
+    image_url: imageUrl,
+    storage_path: row.storage_key ?? row.storage_path ?? null,
+    display_url: imageUrl,
+  }
+}
+
+function mapAdminProduct(row: CentralRow): AdminProduct {
+  const images = Array.isArray(row.media) ? row.media : []
+  const primary = images.find((image: CentralRow) => image.is_primary) ?? images[0]
+  const inventories = Array.isArray(row.inventories) ? row.inventories : []
+  return normalizeProduct({
+    ...row,
+    category: row.category ? { name: row.category.name } : null,
+    seller_name: row.seller?.shop_name ?? null,
+    inventory: inventories.reduce((sum: number, item: CentralRow) => sum + Number(item.quantity ?? 0), 0),
+    image_url: absoluteMediaUrl(primary?.url ?? primary?.image_url),
+  }) as unknown as AdminProduct
+}
+
+async function getCentralProduct(productId: string): Promise<CentralRow | null> {
+  try {
+    return normalizeProduct(await apiGet<CentralRow>(`/admin/products/${productId}`))
+  } catch (cause) {
+    if (cause instanceof ApiRequestError && cause.status === 404) return null
+    throw cause
+  }
+}
+
+async function getCentralProductImages(productId: string): Promise<CentralRow[]> {
+  const product = await getCentralProduct(productId)
+  if (!product) throw new Error('Product not found. Refresh the list and try again.')
+  const media = Array.isArray(product.media) ? product.media : []
+  return media.filter((row: CentralRow) => String(row.kind ?? 'IMAGE').toUpperCase() === 'IMAGE').map((row: CentralRow) => mapProductMedia(row, productId))
 }
 
 export async function getAdminSummary() {
@@ -158,122 +231,73 @@ export async function listAdminVendorDirectoryPage(search = '', page = 0, pageSi
 }
 
 export async function listAdminProductsPage(search = '', page = 0, pageSize = 12, sellerId: string | null = null, moderationStatus: string | null = null, platformOnly = false, categoryId: string | null = null): Promise<{ items: AdminProduct[]; count: number }> {
-  const client = getAdminClient()
-  const [{ data, error }, countResult] = await Promise.all([
-    client.rpc('admin_list_products_page', { p_search: search.trim(), p_seller_id: sellerId, p_moderation_status: moderationStatus, p_page: page, p_page_size: pageSize, p_platform_only: platformOnly, p_category_id: categoryId }),
-    client.rpc('admin_count_products_page', { p_search: search.trim(), p_seller_id: sellerId, p_moderation_status: moderationStatus, p_platform_only: platformOnly, p_category_id: categoryId }),
-  ])
-  assertError(error); assertError(countResult.error)
-  const rows = (data ?? []) as Database['public']['Tables']['products']['Row'][]
-  if (rows.length === 0) return { items: [], count: Number(countResult.data ?? 0) }
-
-  const productIds = rows.map((row) => row.id)
-  const categoryIds = [...new Set(rows.map((row) => row.category_id).filter((id): id is string => Boolean(id)))]
-  const sellerIds = [...new Set(rows.map((row) => row.seller_id).filter((id): id is string => Boolean(id)))]
-  const [categoriesResult, inventoryResult, imagesResult, sellersResult] = await Promise.all([
-    categoryIds.length ? client.from('categories').select('id, name').in('id', categoryIds) : Promise.resolve({ data: [], error: null }),
-    client.from('product_inventory').select('product_id, quantity').in('product_id', productIds).limit(1000),
-    client.from('product_images').select('product_id, image_url, storage_path, is_primary, sort_order').in('product_id', productIds).order('sort_order').limit(1000),
-    sellerIds.length ? client.from('seller_profiles').select('id, shop_name').in('id', sellerIds) : Promise.resolve({ data: [], error: null }),
-  ])
-  assertError(categoriesResult.error); assertError(inventoryResult.error); assertError(imagesResult.error); assertError(sellersResult.error)
-
-  const categoryNames = new Map((categoriesResult.data ?? []).map((category) => [category.id, category.name]))
-  const sellerNames = new Map((sellersResult.data ?? []).map((seller) => [seller.id, seller.shop_name]))
-  const inventoryTotals = new Map<string, number>()
-  for (const row of inventoryResult.data ?? []) inventoryTotals.set(row.product_id, (inventoryTotals.get(row.product_id) ?? 0) + (row.quantity ?? 0))
-  const imagesByProduct = new Map<string, { image_url: string | null; storage_path: string | null; is_primary: boolean | null }[]>()
-  for (const image of imagesResult.data ?? []) {
-    const list = imagesByProduct.get(image.product_id) ?? []
-    list.push(image)
-    imagesByProduct.set(image.product_id, list)
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/products${adminQuery({
+    search: search.trim(), seller_id: sellerId, moderation_status: moderationStatus,
+    platform_only: platformOnly, category_id: categoryId, page, page_size: pageSize,
+  })}`)
+  return {
+    items: (result.items ?? []).map(mapAdminProduct),
+    count: Number(result.count ?? 0),
   }
-  const items = await Promise.all(rows.map(async (row) => {
-    const images = imagesByProduct.get(row.id) ?? []
-    const primary = images.find((image) => image.is_primary) ?? images[0]
-    let imageUrl = primary?.image_url ?? null
-    if (!imageUrl && primary?.storage_path) {
-      const bucket = getProductImageBucket(primary.storage_path, row.id)
-      if (bucket === 'product-images') imageUrl = client.storage.from(bucket).getPublicUrl(primary.storage_path).data.publicUrl
-      else {
-        const signed = await client.storage.from(bucket).createSignedUrl(primary.storage_path, 600)
-        imageUrl = signed.data?.signedUrl ?? null
-      }
-    }
-    return { ...row, category: row.category_id ? { name: categoryNames.get(row.category_id) ?? 'Unassigned' } : null, inventory: inventoryTotals.get(row.id) ?? 0, image_url: imageUrl, seller_name: row.seller_id ? sellerNames.get(row.seller_id) ?? null : null }
-  }))
-  return { items, count: Number(countResult.data ?? 0) }
 }
 
 export async function listAdminCategories(): Promise<AdminCategory[]> {
-  const { data, error } = await getAdminClient().from('categories').select('id, parent_id, name, slug, description, eyebrow, image_url, is_active, is_coming_soon, is_food_category, sort_order, seo_title, seo_description, created_at, updated_at').order('sort_order').order('name').limit(200)
-  assertError(error)
-  return (data ?? []) as AdminCategory[]
+  return (await listAllAdminPages<CentralRow>('/admin/categories')) as AdminCategory[]
 }
 
 export async function saveCategory(input: Database['public']['Tables']['categories']['Insert'], id?: string) {
-  const client = getAdminClient()
-  const result = id ? await client.from('categories').update(input).eq('id', id).select().single() : await client.from('categories').insert(input).select().single()
-  assertError(result.error)
-  return result.data
+  return id
+    ? await apiPatch<CentralRow>(`/admin/categories/${id}`, input)
+    : await apiPost<CentralRow>('/admin/categories', input)
 }
 
 export async function saveProduct(input: Database['public']['Tables']['products']['Insert'], id?: string) {
-  const client = getAdminClient()
-  // The shared project deliberately removes table-level SELECT from products.
-  // Do not ask PostgREST to return the mutated row; that requires SELECT grants
-  // for the representation and fails even when the admin UPDATE/INSERT is valid.
-  const productId = id ?? crypto.randomUUID()
-  const result = id
-    ? await client.from('products').update(input).eq('id', id)
-    : await client.from('products').insert({ ...input, id: productId })
-  assertError(result.error)
-  // Verify the exact record instead of searching the capped admin_list_products
-  // RPC; a slug collision or a full 200-row page must never hide the result.
-  const savedProducts = await client.rpc('admin_get_product_by_id', { p_product_id: productId })
-  assertError(savedProducts.error)
-  const saved = (savedProducts.data ?? []).find((row) => row.id === productId)
-  if (!saved) throw new Error('Product changes could not be verified after saving.')
-  return { id: saved.id, publication_status: saved.publication_status }
+  const saved = id
+    ? await apiPatch<CentralRow>(`/admin/products/${id}`, input)
+    : await apiPost<CentralRow>('/admin/products', input)
+  const product = normalizeProduct(saved)
+  if (!product?.id) throw new Error('Product changes could not be verified after saving.')
+  return { id: String(product.id), publication_status: lowerEnum(product.publication_status) as Database['public']['Tables']['products']['Row']['publication_status'] }
 }
 
 export async function getAdminProductEditor(id: string) {
-  const client = getAdminClient()
-  const [products, variants, images, inventory] = await Promise.all([
-    client.rpc('admin_get_product_by_id', { p_product_id: id }),
-    client.from('product_variants').select('id, product_id, option_label, option_value, sku, price_override, attributes, image_url, is_active, sort_order, created_at, updated_at').eq('product_id', id).order('sort_order').limit(100),
-    client.from('product_images').select('id, product_id, image_url, storage_path, alt_text, sort_order, is_primary, created_at').eq('product_id', id).order('sort_order').limit(100),
-    client.from('product_inventory').select('id, variant_id, quantity, low_stock_threshold, updated_at').eq('product_id', id).limit(200),
-  ])
-  assertError(products.error); assertError(variants.error); assertError(images.error); assertError(inventory.error)
-  const productRow = (products.data ?? []).find((row) => row.id === id)
-  if (!productRow) return null
-  const [seller, category] = await Promise.all([
-    productRow.seller_id ? client.from('seller_profiles').select('id, shop_name, slug, status, user_id').eq('id', productRow.seller_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
-    productRow.category_id ? client.from('categories').select('id, name, slug').eq('id', productRow.category_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
-  ])
-  assertError(seller.error); assertError(category.error)
-  const mappedImages = await Promise.all((images.data ?? []).map(async (image) => {
-    if (image.image_url) return { ...image, display_url: image.image_url }
-    if (!image.storage_path) return { ...image, display_url: null }
-    const bucket = getProductImageBucket(image.storage_path, id)
-    if (bucket === 'product-images') return { ...image, display_url: client.storage.from(bucket).getPublicUrl(image.storage_path).data.publicUrl }
-    const signed = await client.storage.from(bucket).createSignedUrl(image.storage_path, 600)
-    return { ...image, display_url: signed.data?.signedUrl ?? null }
-  }))
-  return { product: productRow, variants: (variants.data ?? []) as AdminVariant[], images: mappedImages, inventory: inventory.data ?? [], seller: seller.data, category: category.data }
+  const product = await getCentralProduct(id)
+  if (!product) return null
+  const variants = (Array.isArray(product.variants) ? product.variants : [])
+    .map((row: CentralRow) => ({ ...row, image_url: absoluteMediaUrl(row.image_url) }))
+  const media = Array.isArray(product.media) ? product.media : []
+  const images = media
+    .filter((row: CentralRow) => String(row.kind ?? 'IMAGE').toUpperCase() === 'IMAGE')
+    .map((row: CentralRow) => mapProductMedia(row, id))
+  return {
+    product,
+    variants: variants as AdminVariant[],
+    images,
+    inventory: Array.isArray(product.inventories) ? product.inventories : [],
+    seller: product.seller ?? null,
+    category: product.category ?? null,
+  }
 }
 
 export async function saveProductVariant(input: Database['public']['Tables']['product_variants']['Insert'], id?: string) {
-  const client = getAdminClient()
-  const result = id ? await client.from('product_variants').update(input).eq('id', id).select().single() : await client.from('product_variants').insert(input).select().single()
-  assertError(result.error)
-  return result.data
+  const productId = String(input.product_id ?? '')
+  if (!productId) throw new Error('A product is required before saving a variant.')
+  const product = await getCentralProduct(productId)
+  if (!product) throw new Error('Product not found. Refresh the list and try again.')
+  const variantId = id ?? crypto.randomUUID()
+  const incoming = { ...input, id: variantId }
+  const variants = [
+    ...(Array.isArray(product.variants) ? product.variants : []).filter((row: CentralRow) => row.id !== variantId),
+    incoming,
+  ]
+  const saved = await apiPut<CentralRow[]>(`/admin/products/${productId}/variants`, { variants })
+  const row = saved.find((item) => item.id === variantId)
+  if (!row) throw new Error(`Variant ${incoming.option_label}: ${incoming.option_value} could not be verified after saving.`)
+  return row
 }
 
-export async function deleteProductVariant(id: string) {
-  const { error } = await getAdminClient().from('product_variants').delete().eq('id', id)
-  assertError(error)
+export async function deleteProductVariant(id: string, productId: string) {
+  await apiDelete(`/admin/products/variants/${id}`, { product_id: productId })
 }
 
 export async function updateProductsHotDeal(productIds: string[], discountPercent: number) {
@@ -286,21 +310,17 @@ export async function updateProductsHotDeal(productIds: string[], discountPercen
   })
   if (!result?.updated) throw new Error('No eligible products were updated. Refresh the list before retrying.')
   const verified = await Promise.all(ids.map(async (productId) => {
-    const { data, error: verifyError } = await getAdminClient().rpc('admin_get_product_by_id', { p_product_id: productId })
-    assertError(verifyError)
-    return (data ?? []).some((row) => row.id === productId && Number(row.discount_percent) === discountPercent) ? productId : null
+    const product = await getCentralProduct(productId)
+    return product && Number(product.discount_percent) === discountPercent ? productId : null
   }))
   if (verified.filter(Boolean).length !== ids.length) throw new Error('The deal update could not be verified for every selected product. Refresh the list before retrying.')
 }
 
 
 export async function setAdminProductFeatured(productId: string, featured: boolean): Promise<void> {
-  const { error } = await getAdminClient().from('products').update({ is_featured: featured }).eq('id', productId)
-  assertError(error)
-  const { data, error: verifyError } = await getAdminClient().rpc('admin_get_product_by_id', { p_product_id: productId })
-  assertError(verifyError)
-  const row = (data ?? []).find((item) => item.id === productId)
-  if (!row || Boolean(row.is_featured) !== featured) throw new Error('Featured status could not be verified. Refresh and check the product.')
+  await apiPatch(`/admin/products/${productId}`, { is_featured: featured })
+  const product = await getCentralProduct(productId)
+  if (!product || Boolean(product.is_featured) !== featured) throw new Error('Featured status could not be verified. Refresh and check the product.')
 }
 
 export async function updateProductStatus(id: string, publication_status: Database['public']['Tables']['products']['Row']['publication_status']) {
@@ -310,35 +330,93 @@ export async function updateProductStatus(id: string, publication_status: Databa
 }
 
 export async function moderateProduct(id: string, status: Database['public']['Tables']['products']['Row']['moderation_status'], reason?: string) {
-  const { error } = await getAdminClient().rpc('admin_moderate_product', { p_product_id: id, p_status: status, p_reason: reason ?? null })
-  assertError(error)
+  await apiPatch(`/admin/products/${id}/moderation`, { moderation_status: status, reason: reason ?? null })
 }
 
 export async function listAdminProductDeletionRequests(): Promise<AdminProductDeletionRequest[]> {
-  const { data, error } = await getAdminClient().rpc('admin_list_product_deletion_requests')
-  assertError(error)
-  return data ?? []
+  const rows = await listAllAdminPages<CentralRow>('/admin/product-deletion-requests')
+  return rows.map((row) => ({
+    id: String(row.id),
+    product_id: String(row.product_id),
+    product_name: String(row.product?.name ?? 'Unknown product'),
+    product_image_url: absoluteMediaUrl(row.product?.media?.[0]?.url),
+    seller_id: String(row.seller_id),
+    shop_name: String(row.seller?.shop_name ?? 'Unknown seller'),
+    reason: String(row.reason ?? ''),
+    status: String(row.status ?? 'pending').toLowerCase() as AdminProductDeletionRequest['status'],
+    admin_note: row.admin_note ?? null,
+    created_at: String(row.created_at ?? ''),
+  }))
 }
 
 export async function deleteAdminProductPermanently(productId: string): Promise<void> {
-  // Database DELETE cascades through product_images, variants and videos.
-  // Storage cleanup triggers enqueue every linked object; the scheduled worker
-  // removes the files with retries so DB deletion never leaves orphaned media.
-  const { error } = await getAdminClient().rpc('admin_delete_product', { p_product_id: productId })
-  assertError(error)
+  await apiDelete(`/admin/products/${productId}`)
 }
 
 export async function deleteAdminProductDeletionRequest(requestId: string): Promise<void> {
-  const { error } = await (getAdminClient() as any).from('product_deletion_requests').delete().eq('id', requestId)
-  assertError(error)
+  await apiDelete(`/admin/product-deletion-requests/${requestId}`)
 }
 
 export async function reviewAdminProductDeletion(requestId: string, approve: boolean, note?: string): Promise<void> {
   if (!approve && (note ?? '').trim().length < 3) throw new Error('A reason is required when declining a deletion request.')
-  const { error } = await getAdminClient().rpc('admin_review_product_deletion', {
-    p_request_id: requestId, p_approve: approve, p_admin_note: note?.trim() || null,
+  await apiPatch(`/admin/product-deletion-requests/${requestId}/review`, {
+    approve, note: note?.trim() || null,
   })
-  assertError(error)
+}
+
+export type AdminProductCampaign = {
+  id: string
+  name: string
+  campaign_type: 'flash_sale' | 'bogo' | 'bundle' | 'seasonal' | 'custom'
+  status: 'draft' | 'active' | 'paused' | 'archived'
+  display_title: string
+  description: string | null
+  discount_percent: number
+  buy_quantity: number
+  get_quantity: number
+  bundle_price: number | null
+  starts_at: string | null
+  ends_at: string | null
+  product_campaign_items: { product_id: string }[]
+}
+
+function mapCampaign(row: CentralRow): AdminProductCampaign {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    campaign_type: lowerEnum(row.campaign_type) as AdminProductCampaign['campaign_type'],
+    status: lowerEnum(row.status) as AdminProductCampaign['status'],
+    display_title: String(row.display_title ?? ''),
+    description: row.description ?? null,
+    discount_percent: Number(row.discount_percent ?? 0),
+    buy_quantity: Number(row.buy_quantity ?? 1),
+    get_quantity: Number(row.get_quantity ?? 1),
+    bundle_price: row.bundle_price == null ? null : Number(row.bundle_price),
+    starts_at: row.starts_at ?? null,
+    ends_at: row.ends_at ?? null,
+    product_campaign_items: (Array.isArray(row.items) ? row.items : Array.isArray(row.product_campaign_items) ? row.product_campaign_items : [])
+      .map((item: CentralRow) => ({ product_id: String(item.product_id ?? '') }))
+      .filter((item: { product_id: string }) => Boolean(item.product_id)),
+  }
+}
+
+export async function listAdminProductCampaigns(): Promise<AdminProductCampaign[]> {
+  return (await listAllAdminPages<CentralRow>('/admin/campaigns')).map(mapCampaign)
+}
+
+export async function saveAdminProductCampaign(input: Record<string, unknown>, id?: string): Promise<AdminProductCampaign> {
+  const saved = id
+    ? await apiPatch<CentralRow>(`/admin/campaigns/${id}`, input)
+    : await apiPost<CentralRow>('/admin/campaigns', input)
+  return mapCampaign(saved)
+}
+
+export async function updateAdminProductCampaignStatus(id: string, status: AdminProductCampaign['status']): Promise<void> {
+  await apiPatch(`/admin/campaigns/${id}/status`, { status })
+}
+
+export async function deleteAdminProductCampaign(id: string): Promise<void> {
+  await apiDelete(`/admin/campaigns/${id}`)
 }
 
 async function uploadCentralProductImage(productId: string, file: File, isPrimary: boolean) {
@@ -359,50 +437,33 @@ async function uploadCentralProductImage(productId: string, file: File, isPrimar
 export async function uploadProductImage(productId: string, file: File, draft = true, previousDraft = draft) {
   void draft
   void previousDraft
-  const client = getAdminClient()
-  const { data: currentImages, error: currentImagesError } = await client.from('product_images')
-    .select('id, is_primary')
-    .eq('product_id', productId)
-    .order('sort_order', { ascending: true })
-    .limit(100)
-  assertError(currentImagesError)
-  const previousPrimary = currentImages?.find((image) => image.is_primary)
+  const images = await getCentralProductImages(productId)
+  const previousPrimary = images.find((image) => image.is_primary)
   await uploadCentralProductImage(productId, file, true)
   if (previousPrimary) await apiDelete(`/admin/products/images/${previousPrimary.id}`)
 }
 
 export async function deleteAdminProductImage(imageId: string, productId: string) {
-  const client = getAdminClient()
-  const { data: image, error: readError } = await client
-    .from('product_images')
-    .select('id, product_id, is_primary')
-    .eq('id', imageId)
-    .eq('product_id', productId)
-    .maybeSingle()
-  assertError(readError)
+  const images = await getCentralProductImages(productId)
+  const image = images.find((row) => row.id === imageId)
   if (!image) throw new Error('This product image no longer exists. Refresh and try again.')
 
   await apiDelete(`/admin/products/images/${imageId}`)
 
-  const { data: remaining, error: remainingError } = await client
-    .from('product_images')
-    .select('id, is_primary')
-    .eq('product_id', productId)
-    .order('sort_order', { ascending: true })
-    .limit(20)
-  assertError(remainingError)
-  if (remaining?.length && !remaining.some((row) => row.is_primary)) {
-    await apiPatch('/admin/products/images/sort', { ids: remaining.map((row) => row.id) })
+  const remaining = images.filter((row) => row.id !== imageId)
+  if (remaining.length && !remaining.some((row) => row.is_primary)) {
+    await apiPatch('/admin/products/images/sort', {
+      product_id: productId,
+      ids: remaining.slice(0, 20).map((row) => row.id),
+    })
   }
 }
 
 export async function uploadAdditionalProductImage(productId: string, file: File, draft = true) {
   void draft
   if (file.size > 10 * 1024 * 1024) throw new Error('Product images must be 10 MB or smaller.')
-  const client = getAdminClient()
-  const { data: images, error: imagesError } = await client.from('product_images').select('id, is_primary').eq('product_id', productId).order('sort_order', { ascending: false }).limit(100)
-  assertError(imagesError)
-  await uploadCentralProductImage(productId, file, !images?.length)
+  const images = await getCentralProductImages(productId)
+  await uploadCentralProductImage(productId, file, images.length === 0)
 }
 
 /** The shell only needs a recent preview; the badge shows 25+ when this fills. */
@@ -641,20 +702,21 @@ export async function addOrderNote(order_id: string, note: string) {
   assertError(error)
 }
 
+function mapAdminInventory(row: CentralRow): AdminInventory {
+  const product = row.product ?? {}
+  const variant = row.variant ?? {}
+  const variantName = variant.option_label ? `${variant.option_label}: ${variant.option_value ?? ''}` : null
+  return { ...row, product_name: product.name ?? 'Unknown product', variant_name: variantName } as unknown as AdminInventory
+}
+
 export async function listAdminInventory(): Promise<AdminInventory[]> {
-  const { data, error } = await getAdminClient().from('product_inventory').select('id, product_id, variant_id, quantity, low_stock_threshold, updated_at, products(name), product_variants(option_label, option_value)').order('updated_at', { ascending: false }).limit(100)
-  assertError(error)
-  return (data ?? []).map((row) => {
-    const product = Array.isArray(row.products) ? row.products[0] : row.products
-    const variant = Array.isArray(row.product_variants) ? row.product_variants[0] : row.product_variants
-    return { ...row, product_name: product?.name ?? 'Unknown product', variant_name: variant ? `${variant.option_label}: ${variant.option_value}` : null } as unknown as AdminInventory
-  })
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/inventory${adminQuery({ page: 0, page_size: 100 })}`)
+  return (result.items ?? []).map(mapAdminInventory)
 }
 
 export async function adjustInventory(id: string, quantity: number, note: string) {
   if (!Number.isInteger(quantity) || quantity < 0) throw new Error('Quantity must be a whole number of zero or more.')
-  const { error } = await getAdminClient().rpc('admin_adjust_inventory', { p_inventory_id: id, p_new_quantity: quantity, p_note: note })
-  assertError(error)
+  await apiPost('/admin/inventory/adjust', { inventory_id: id, quantity, note })
 }
 
 export async function adjustInventoryBatch(changes: Array<{ inventoryId: string; quantity: number }>, note: string) {
@@ -667,69 +729,26 @@ export async function adjustInventoryBatch(changes: Array<{ inventoryId: string;
     throw new Error('Duplicate stock records are not allowed in one adjustment.')
   }
 
-  const payload = changes.map((change) => ({ inventory_id: change.inventoryId, quantity: change.quantity }))
-  const normalizedNote = note.trim()
-
-  // The batch RPC stays dormant until the migration is confirmed and enabled.
-  if (!reconciledRpcsEnabled()) {
-    for (const change of payload) await adjustInventory(change.inventory_id, change.quantity, normalizedNote)
-    return
-  }
-
-  const { data, error } = await (getAdminClient() as any).rpc('admin_adjust_inventory_batch', {
-    p_changes: payload as unknown as Json,
-    p_note: normalizedNote,
+  const result = await apiPost<{ updated?: number }>('/admin/inventory/bulk', {
+    adjustments: changes.map((change) => ({ inventory_id: change.inventoryId, quantity: change.quantity, note: note.trim() })),
   })
-  if (error) {
-    if (isMissingRpcError(error)) {
-      for (const change of payload) await adjustInventory(change.inventory_id, change.quantity, normalizedNote)
-      return
-    }
-    throw error
-  }
-  const affectedCount = Number(data?.[0]?.affected_count ?? 0)
-  if (affectedCount !== payload.length) throw new Error('The stock adjustment was not fully confirmed. Refresh inventory before retrying.')
+  if (Number(result?.updated ?? 0) !== changes.length) throw new Error('The stock adjustment was not fully confirmed. Refresh inventory before retrying.')
 }
 
 
 export async function saveAdminProductInventory(productId: string, variantId: string | null, quantity: number, note = 'Product editor stock update') {
   if (!Number.isInteger(quantity) || quantity < 0) throw new Error('Stock must be a whole number of zero or more.')
-  const client = getAdminClient()
-  const { error: trackingError } = await client.from('products').update({ track_inventory: true }).eq('id', productId)
-  assertError(trackingError)
-  let query = client.from('product_inventory').select('id').eq('product_id', productId)
-  query = variantId ? query.eq('variant_id', variantId) : query.is('variant_id', null)
-  const { data: existing, error: lookupError } = await query.maybeSingle()
-  assertError(lookupError)
+  await apiPatch(`/admin/products/${productId}/track-inventory`, { track_inventory: true })
+  const product = await getCentralProduct(productId)
+  if (!product) throw new Error('Product not found. Refresh the list and try again.')
   const reason = note.trim() || 'Admin stock update'
+  const inventories = Array.isArray(product.inventories) ? product.inventories : []
+  const existing = inventories.find((row: CentralRow) => (row.variant_id ?? null) === (variantId ?? null))
   if (existing?.id) {
-    const { error } = await client.rpc('admin_adjust_inventory', { p_inventory_id: existing.id, p_new_quantity: quantity, p_note: reason })
-    assertError(error)
+    await apiPost('/admin/inventory/adjust', { inventory_id: existing.id, quantity, note: reason })
     return
   }
-  if (reconciledRpcsEnabled()) {
-    const { error: createError } = await (client as any).rpc('admin_create_inventory_with_note', {
-      p_product_id: productId,
-      p_variant_id: variantId,
-      p_quantity: quantity,
-      p_note: reason,
-      p_low_stock_threshold: 5,
-    })
-    if (!createError) return
-    if (!isMissingRpcError(createError)) throw createError
-  }
-
-  // Create the record at zero first, then apply the quantity through the RPC.
-  // The inventory trigger reads the RPC's reason; a direct insert with the final
-  // quantity would silently discard the admin's note.
-  const created = await client.from('product_inventory').insert({ product_id: productId, variant_id: variantId, quantity: 0, low_stock_threshold: 5 }).select('id').maybeSingle()
-  assertError(created.error)
-  if (!created.data?.id) throw new Error('The new stock record could not be confirmed.')
-  const { error: adjustError } = await client.rpc('admin_adjust_inventory', { p_inventory_id: created.data.id, p_new_quantity: quantity, p_note: reason })
-  if (adjustError) {
-    await client.from('product_inventory').delete().eq('id', created.data.id)
-    throw new Error(adjustError.message)
-  }
+  await apiPost(`/admin/products/${productId}/inventory`, { product_id: productId, variant_id: variantId, quantity, note: reason })
 }
 
 export async function listAdminCustomers(): Promise<AdminCustomer[]> {
@@ -1152,14 +1171,16 @@ export async function deleteAdminPromotion(id: string) {
 export async function uploadPublicMedia(file: File, folder = "categories"): Promise<string> {
   if (file.size > 8 * 1024 * 1024) throw new Error("Images must be 8 MB or smaller.")
   if (!["image/jpeg", "image/png", "image/webp", "image/avif"].includes(file.type)) throw new Error("Choose a JPG, PNG, WebP or AVIF image.")
-  const client = getAdminClient()
   const optimizedFile = await compressImageForUpload(file, { maxDimension: 1920, quality: 0.84 })
   const ext = (optimizedFile.name.split(".").pop() || "webp").toLowerCase().replace(/[^a-z0-9]/g, "")
-  const path = `${folder}/${crypto.randomUUID()}.${ext}`
-  const upload = await client.storage.from("product-images").upload(path, optimizedFile, { upsert: false, contentType: optimizedFile.type, cacheControl: '31536000' })
-  assertError(upload.error)
-  const { data } = client.storage.from("product-images").getPublicUrl(path)
-  return data.publicUrl
+  const uploaded = await apiPost<{ url: string }>('/admin/uploads', {
+    bucket: 'product-images',
+    file_name: `${folder}/${crypto.randomUUID()}.${ext}`,
+    mime_type: optimizedFile.type,
+    base64: await fileToBase64(optimizedFile),
+    owner_type: 'admin',
+  })
+  return uploaded.url.startsWith('/') ? `${API_ORIGIN}${uploaded.url}` : uploaded.url
 }
 
 
@@ -1281,15 +1302,22 @@ export type AdminProductVideo = {
 }
 
 export async function listAdminProductVideos(page = 0, pageSize = 12): Promise<{ items: AdminProductVideo[]; count: number }> {
-  const client = getAdminClient() as any
-  const from = Math.max(0, page) * pageSize
-  const { data, error, count } = await client.from('product_videos')
-    .select('id,product_id,video_url,storage_path,duration_seconds,file_size_bytes,mime_type,is_active,created_at,products(name)', { count: 'exact' })
-    .order('created_at', { ascending: false }).range(from, from + pageSize - 1)
-  assertError(error)
-  // Reuse the exact count returned with the paged rows instead of issuing a
-  // second identical head query on every page load.
-  return { items: (data ?? []).map((row: any) => ({ ...row, product_name: row.products?.name ?? 'Product unavailable' })), count: count ?? 0 }
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/product-videos${adminQuery({ page: Math.max(0, page), page_size: pageSize })}`)
+  return {
+    items: (result.items ?? []).map((row) => ({
+      id: String(row.id),
+      product_id: String(row.product_id),
+      video_url: absoluteMediaUrl(row.url ?? row.video_url) ?? '',
+      storage_path: row.storage_key ?? row.storage_path ?? '',
+      duration_seconds: Number(row.duration_seconds ?? 0),
+      file_size_bytes: Number(row.file_size_bytes ?? 0),
+      mime_type: String(row.mime_type ?? ''),
+      is_active: row.is_active ?? true,
+      created_at: String(row.created_at ?? ''),
+      product_name: row.product?.name ?? 'Product unavailable',
+    })),
+    count: Number(result.count ?? 0),
+  }
 }
 
 export async function uploadAdminProductVideo(file: File, productId: string, durationSeconds: number): Promise<void> {
@@ -1315,27 +1343,16 @@ export type AdminPageResult<T> = { items: T[]; count: number }
 const ADMIN_PAGE_SIZE = 12
 
 export async function listAdminCategoriesPage(search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminCategory>> {
-  let query = getAdminClient().from('categories').select('id, parent_id, name, slug, description, eyebrow, image_url, is_active, is_coming_soon, is_food_category, sort_order, seo_title, seo_description, created_at, updated_at', { count: 'exact' })
-    .order('sort_order').order('name').range(page * pageSize, page * pageSize + pageSize - 1)
-  if (search.trim()) query = query.or(`name.ilike.%${search.trim().replace(/[,%()]/g, ' ')}%,slug.ilike.%${search.trim().replace(/[,%()]/g, ' ')}%`)
-  const { data, error, count } = await query
-  assertError(error)
-  return { items: (data ?? []) as AdminCategory[], count: count ?? 0 }
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/categories${adminQuery({ search: search.trim(), page, page_size: pageSize })}`)
+  return { items: (result.items ?? []) as AdminCategory[], count: Number(result.count ?? 0) }
 }
 
 export async function listAdminInventoryPage(search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminInventory>> {
-  let query = getAdminClient().from('product_inventory')
-    .select('id, product_id, variant_id, quantity, low_stock_threshold, updated_at, products!inner(name), product_variants(option_label, option_value)', { count: 'exact' })
-    .order('updated_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  if (search.trim()) query = query.ilike('products.name', `%${search.trim()}%`)
-  const { data, error, count } = await query
-  assertError(error)
-  const items = (data ?? []).map((row: any) => {
-    const product = Array.isArray(row.products) ? row.products[0] : row.products
-    const variant = Array.isArray(row.product_variants) ? row.product_variants[0] : row.product_variants
-    return { ...row, product_name: product?.name ?? 'Unknown product', variant_name: variant ? `${variant.option_label}: ${variant.option_value}` : null } as AdminInventory
-  })
-  return { items, count: count ?? 0 }
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/inventory${adminQuery({ search: search.trim(), page, page_size: pageSize })}`)
+  return {
+    items: (result.items ?? []).map(mapAdminInventory),
+    count: Number(result.count ?? 0),
+  }
 }
 
 export async function listSellerApplicationsPage(status = 'all', search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminSeller>> {

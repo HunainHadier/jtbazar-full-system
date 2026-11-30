@@ -318,10 +318,21 @@ const productInputSchema = z.object({
     daily_status: z.enum(['available', 'not_today', 'coming_soon']).optional(),
     food_selling_unit: z.string().max(20).nullable().optional(),
     food_unit_price: z.coerce.number().min(0).nullable().optional(),
+    food_quantity_increment: z.coerce.number().int().nullable().optional(),
+    food_minimum_quantity: z.coerce.number().int().nullable().optional(),
     food_product_type: z.string().max(80).nullable().optional(),
+    daily_minimum_quantity: z.coerce.number().int().optional(),
+    daily_available_on: z.string().nullable().optional(),
+    weight_grams: z.coerce.number().int().nullable().optional(),
+    vendor_hidden: z.boolean().optional(),
+    stock_verification_status: z.enum(['unverified', 'verified', 'stale', 'paused']).optional(),
     seo_title: z.string().max(200).nullable().optional(),
     seo_description: z.string().max(500).nullable().optional(),
   }).passthrough(),
+}).passthrough();
+
+const productPatchSchema = z.object({
+  body: productInputSchema.shape.body.partial().passthrough(),
 }).passthrough();
 
 function productData(b: any): Record<string, any> {
@@ -341,7 +352,9 @@ function productData(b: any): Record<string, any> {
     price: 'price', vendor_base_price: 'vendorBasePrice', commission_percent: 'commissionPercent',
     discount_percent: 'discountPercent', supplier_cost: 'supplierCost',
     fulfillment_expense: 'fulfillmentExpense', minimum_profit: 'minimumProfit',
-    daily_available_quantity: 'dailyAvailableQuantity', food_unit_price: 'foodUnitPrice',
+    daily_available_quantity: 'dailyAvailableQuantity', daily_minimum_quantity: 'dailyMinimumQuantity',
+    food_unit_price: 'foodUnitPrice', food_quantity_increment: 'foodQuantityIncrement',
+    food_minimum_quantity: 'foodMinimumQuantity', weight_grams: 'weightGrams',
   };
   for (const [key, target] of Object.entries(numberFields)) {
     if (b[key] !== undefined) data[target] = b[key];
@@ -351,12 +364,17 @@ function productData(b: any): Record<string, any> {
     publication_status: ['publicationStatus', 'PublicationStatus'],
     moderation_status: ['moderationStatus', 'ModerationStatus'],
     daily_status: ['dailyStatus', 'DailyStatus'],
+    stock_verification_status: ['stockVerificationStatus', 'StockVerificationStatus'],
   };
   for (const [key, [target]] of Object.entries(enumFields)) {
     if (b[key] !== undefined) data[target] = upper(b[key]);
   }
+  if (b.daily_available_on !== undefined) {
+    data.dailyAvailableOn = b.daily_available_on ? new Date(b.daily_available_on) : null;
+  }
   const boolFields: Record<string, string> = {
     is_featured: 'isFeatured', track_inventory: 'trackInventory', is_daily_item: 'isDailyItem',
+    vendor_hidden: 'vendorHidden',
   };
   for (const [key, target] of Object.entries(boolFields)) {
     if (b[key] !== undefined) data[target] = b[key] === true;
@@ -420,7 +438,7 @@ router.get(
       include: {
         category: { select: { name: true } },
         seller: { select: { shopName: true } },
-        inventories: { take: 1 },
+        inventories: { select: { quantity: true } },
         media: { where: { kind: 'IMAGE' }, orderBy: { sortOrder: 'asc' }, take: 1 },
       },
       orderBy: { createdAt: 'desc' },
@@ -459,11 +477,15 @@ router.post(
 
 router.patch(
   '/products/:id',
-  validate(productInputSchema),
+  validate(productPatchSchema),
   asyncHandler(async (req, res) => {
     const id = idParam(req);
-    const existing = await prisma.product.findUnique({ where: { id }, select: { id: true } });
+    const existing = await prisma.product.findUnique({ where: { id }, select: { id: true, sellerId: true } });
     if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+    const submittedSellerId = body(req)?.seller_id;
+    if (submittedSellerId !== undefined && submittedSellerId !== existing.sellerId) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Product seller ownership cannot be changed here.');
+    }
     const product = await prisma.$transaction(async (tx) => {
       const updated = await tx.product.update({ where: { id }, data: productData(body(req)) as Prisma.ProductUpdateInput });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Product', entityId: id, details: { name: updated.name } } });
@@ -536,6 +558,14 @@ router.put(
   asyncHandler(async (req, res) => {
     const id = idParam(req);
     const variants = body(req).variants as Record<string, any>[];
+    const submittedIds = variants.map((item) => String(item.id ?? '')).filter((item) => item !== '');
+    if (submittedIds.length) {
+      const foreignVariant = await prisma.productVariant.findFirst({
+        where: { id: { in: submittedIds }, productId: { not: id } },
+        select: { id: true },
+      });
+      if (foreignVariant) throw new ApiError(400, 'VALIDATION_ERROR', 'A variant belongs to a different product.');
+    }
     const saved = await prisma.$transaction(async (tx) => {
       await tx.productVariant.deleteMany({ where: { productId: id, id: { notIn: variants.map((item) => String(item.id ?? '')).filter((item) => item !== '') } } });
       const rows: any[] = [];
@@ -565,8 +595,12 @@ router.put(
 
 router.delete(
   '/products/variants/:id',
+  validate(z.object({ body: z.object({ product_id: z.string().uuid() }).passthrough() }).passthrough()),
   asyncHandler(async (req, res) => {
     const id = idParam(req);
+    const productId = String(body(req).product_id);
+    const variant = await prisma.productVariant.findFirst({ where: { id, productId }, select: { id: true } });
+    if (!variant) throw new ApiError(404, 'NOT_FOUND', 'Variant not found for this product.');
     await prisma.$transaction(async (tx) => {
       await tx.productVariant.delete({ where: { id } });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductVariant', entityId: id } });
@@ -630,11 +664,16 @@ router.delete(
 
 router.patch(
   '/products/images/sort',
-  validate(z.object({ body: z.object({ ids: z.array(z.string().uuid()).min(1).max(20) }) }).passthrough()),
+  validate(z.object({ body: z.object({
+    product_id: z.string().uuid(), ids: z.array(z.string().uuid()).min(1).max(20),
+  }) }).passthrough()),
   asyncHandler(async (req, res) => {
     const ids = body(req).ids as string[];
-    const rows = await prisma.productMedia.findMany({ where: { id: { in: ids } }, select: { id: true } });
-    if (rows.length !== ids.length) throw new ApiError(404, 'NOT_FOUND', 'One or more images could not be found.');
+    const productId = String(body(req).product_id);
+    const rows = await prisma.productMedia.findMany({ where: { id: { in: ids } }, select: { id: true, productId: true } });
+    if (rows.length !== ids.length || rows.some((row) => row.productId !== productId)) {
+      throw new ApiError(404, 'NOT_FOUND', 'One or more images could not be found for this product.');
+    }
     await prisma.$transaction([
       ...ids.map((id, index) => prisma.productMedia.update({
         where: { id },
@@ -714,6 +753,20 @@ router.patch(
       return row;
     });
     res.json(serialize(updated));
+  }),
+);
+
+router.delete(
+  '/product-deletion-requests/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req);
+    const request = await prisma.productDeletionRequest.findUnique({ where: { id }, select: { id: true } });
+    if (!request) throw new ApiError(404, 'NOT_FOUND', 'Deletion request not found.');
+    await prisma.$transaction(async (tx) => {
+      await tx.productDeletionRequest.delete({ where: { id } });
+      await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.DELETE, entity: 'ProductDeletionRequest', entityId: id } });
+    });
+    res.status(204).send();
   }),
 );
 
@@ -1732,18 +1785,27 @@ router.get('/manual-orders/:id', asyncHandler(async (req, res) => {
 
 async function adjustInventory(
   tx: any,
-  input: { product_id: string; variant_id?: string | null; quantity: number; note?: string | null; actorId: string },
+  input: { product_id?: string; inventory_id?: string; variant_id?: string | null; quantity: number; note?: string | null; actorId: string },
 ) {
-  const current = await tx.inventory.findFirst({
-    where: { productId: input.product_id, variantId: input.variant_id ?? null },
-  });
+  let productId = input.product_id;
+  let variantId = input.variant_id ?? null;
+  let current = null as any;
+  if (input.inventory_id) {
+    current = await tx.inventory.findUnique({ where: { id: input.inventory_id } });
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Inventory record not found.');
+    productId = current.productId;
+    variantId = current.variantId;
+  } else if (productId) {
+    current = await tx.inventory.findFirst({ where: { productId, variantId } });
+  }
+  if (!productId) throw new ApiError(400, 'VALIDATION_ERROR', 'A product or inventory record is required.');
   const inventory = current
     ? await tx.inventory.update({ where: { id: current.id }, data: { quantity: input.quantity } })
-    : await tx.inventory.create({ data: { productId: input.product_id, variantId: input.variant_id ?? null, quantity: input.quantity } });
+    : await tx.inventory.create({ data: { productId, variantId, quantity: input.quantity } });
   await tx.inventoryMovement.create({
     data: {
-      productId: input.product_id,
-      variantId: input.variant_id ?? null,
+      productId,
+      variantId,
       quantityDelta: input.quantity - (current?.quantity ?? 0),
       movementType: InventoryMovementType.ADJUSTMENT,
       referenceId: inventory.id,
@@ -1768,7 +1830,8 @@ router.get('/inventory', validate(genericListSchema), asyncHandler(async (req, r
 }));
 
 router.post('/inventory/adjust', validate(z.object({ body: z.object({
-  product_id: z.string().uuid(), variant_id: z.string().uuid().nullable().optional(),
+  product_id: z.string().uuid().optional(), inventory_id: z.string().uuid().optional(),
+  variant_id: z.string().uuid().nullable().optional(),
   quantity: z.coerce.number().int().min(0), note: z.string().max(1000).optional(),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
@@ -1782,7 +1845,8 @@ router.post('/inventory/adjust', validate(z.object({ body: z.object({
 
 router.post('/inventory/bulk', validate(z.object({ body: z.object({
   adjustments: z.array(z.object({
-    product_id: z.string().uuid(), variant_id: z.string().uuid().nullable().optional(),
+    product_id: z.string().uuid().optional(), inventory_id: z.string().uuid().optional(),
+    variant_id: z.string().uuid().nullable().optional(),
     quantity: z.coerce.number().int().min(0), note: z.string().max(1000).optional(),
   })).min(1).max(200),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {

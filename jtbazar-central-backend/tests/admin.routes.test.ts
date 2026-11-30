@@ -89,6 +89,8 @@ const productId = '44444444-4444-4444-8444-444444444444';
 const orderId = '55555555-5555-4555-8555-555555555555';
 const itemId = '66666666-6666-4666-8666-666666666666';
 const caseId = '77777777-7777-4777-8777-777777777777';
+const otherProductId = '88888888-8888-4888-8888-888888888888';
+const inventoryId = '99999999-9999-4999-8999-999999999999';
 
 function token(overrides: Partial<Parameters<typeof signAccessToken>[0]> = {}) {
   return `Bearer ${signAccessToken({
@@ -421,14 +423,86 @@ describe('Admin catalogue and merchandising contract details', () => {
   });
 
   it('reorders product images with an audit record', async () => {
-    db.productMedia.findMany.mockResolvedValue([{ id: productId }]);
+    db.productMedia.findMany.mockResolvedValue([{ id: productId, productId }]);
     const response = await request(app)
       .patch('/api/v1/admin/products/images/sort')
       .set('Authorization', token())
-      .send({ ids: [productId] });
+      .send({ product_id: productId, ids: [productId] });
     expect(response.status).toBe(200);
     expect(db.productMedia.update).toHaveBeenCalledWith({ where: { id: productId }, data: { sortOrder: 0, isPrimary: true } });
     expect(db.auditLog.create).toHaveBeenCalled();
+  });
+
+  it('rejects image sort requests that cross product boundaries', async () => {
+    db.productMedia.findMany.mockResolvedValue([{ id: productId, productId: otherProductId }]);
+    const response = await request(app)
+      .patch('/api/v1/admin/products/images/sort')
+      .set('Authorization', token())
+      .send({ product_id: productId, ids: [productId] });
+    expect(response.status).toBe(404);
+    expect(db.productMedia.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps product seller ownership unchanged on admin edits', async () => {
+    db.product.findUnique.mockResolvedValue({ id: productId, sellerId });
+    const response = await request(app)
+      .patch(`/api/v1/admin/products/${productId}`)
+      .set('Authorization', token())
+      .send({ name: 'Changed', seller_id: otherProductId });
+    expect(response.status).toBe(400);
+    expect(db.product.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects variant writes that target another product', async () => {
+    db.productVariant.findFirst.mockResolvedValue({ id: otherProductId });
+    const response = await request(app)
+      .put(`/api/v1/admin/products/${productId}/variants`)
+      .set('Authorization', token())
+      .send({ variants: [{ id: otherProductId, option_label: 'Size', option_value: 'Large' }] });
+    expect(response.status).toBe(400);
+    expect(db.productVariant.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('requires product context before deleting a variant', async () => {
+    const response = await request(app)
+      .delete(`/api/v1/admin/products/variants/${otherProductId}`)
+      .set('Authorization', token())
+      .send({ product_id: productId });
+    expect(response.status).toBe(404);
+    expect(db.productVariant.delete).not.toHaveBeenCalled();
+  });
+
+  it('accepts inventory-scoped stock adjustments', async () => {
+    db.inventory.findUnique.mockResolvedValue({ id: inventoryId, productId, variantId: null, quantity: 5 });
+    db.inventory.update.mockResolvedValue({ id: inventoryId, productId, variantId: null, quantity: 10 });
+    const response = await request(app)
+      .post('/api/v1/admin/inventory/adjust')
+      .set('Authorization', token())
+      .send({ inventory_id: inventoryId, quantity: 10, note: 'Stock count' });
+    expect(response.status).toBe(200);
+    expect(db.inventory.update).toHaveBeenCalledWith({ where: { id: inventoryId }, data: { quantity: 10 } });
+    expect(db.inventoryMovement.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ productId, quantityDelta: 5 }),
+    }));
+  });
+
+  it('persists the product editor fields through the central product contract', async () => {
+    db.product.create.mockResolvedValue({ id: productId, name: 'Editor product' });
+    const response = await request(app)
+      .post('/api/v1/admin/products')
+      .set('Authorization', token())
+      .send({
+        name: 'Editor product', slug: 'editor-product', price: 100,
+        food_quantity_increment: 250, food_minimum_quantity: 2, daily_minimum_quantity: 3,
+        daily_available_on: '2026-11-30T00:00:00.000Z', weight_grams: 500,
+        vendor_hidden: true, stock_verification_status: 'verified',
+      });
+    expect(response.status).toBe(201);
+    expect(db.product.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      foodQuantityIncrement: 250, foodMinimumQuantity: 2, dailyMinimumQuantity: 3,
+      dailyAvailableOn: new Date('2026-11-30T00:00:00.000Z'), weightGrams: 500,
+      vendorHidden: true, stockVerificationStatus: 'VERIFIED',
+    }) });
   });
 
   it('creates campaign items transactionally and changes status', async () => {
