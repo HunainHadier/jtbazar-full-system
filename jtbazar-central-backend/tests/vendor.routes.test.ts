@@ -11,18 +11,21 @@ vi.mock('../src/config/database', () => ({
     sellerProfile: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     mfaFactor: { findUnique: vi.fn() },
     product: { count: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-    inventory: { count: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    inventory: { count: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
     inventoryMovement: { findMany: vi.fn(), create: vi.fn() },
     orderItem: { count: vi.fn(), groupBy: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     case: { count: vi.fn(), findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     category: { findMany: vi.fn(), findUnique: vi.fn() },
     appSetting: { findMany: vi.fn() },
     auditLog: { create: vi.fn() },
-    productVariant: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    productVariant: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn() },
     productMedia: { findMany: vi.fn(), count: vi.fn(), create: vi.fn(), delete: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
-    storageObject: { create: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
+    storageObject: { create: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn() },
     vendorPickup: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     promotion: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    vendorBannerRequest: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    vendorBannerRequestEvent: { create: vi.fn() },
+    productCampaign: { findUnique: vi.fn() },
     review: { findMany: vi.fn() },
     supportTicket: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     supportMessage: { findMany: vi.fn(), create: vi.fn() },
@@ -62,7 +65,7 @@ vi.mock('../src/modules/storage/localStorage', () => ({
 
 import { prisma } from '../src/config/database';
 import * as authService from '../src/modules/auth/service';
-import { saveBase64Upload, uploadSignature } from '../src/modules/storage/localStorage';
+import { readUpload, saveBase64Upload, uploadSignature } from '../src/modules/storage/localStorage';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/modules/auth/tokens';
 
@@ -70,6 +73,7 @@ const db = prisma as unknown as Record<string, any>;
 const auth = authService as unknown as Record<string, ReturnType<typeof vi.fn>>;
 const storage = {
   saveBase64Upload: saveBase64Upload as ReturnType<typeof vi.fn>,
+  readUpload: readUpload as ReturnType<typeof vi.fn>,
   uploadSignature: uploadSignature as ReturnType<typeof vi.fn>,
 };
 const app = createApp();
@@ -156,7 +160,9 @@ beforeEach(() => {
   db.inventoryMovement.findMany.mockResolvedValue([]);
   db.productVariant.findMany.mockResolvedValue([]);
   db.productVariant.findFirst.mockResolvedValue(null);
-  db.productVariant.create.mockResolvedValue({ id: 'variant-1', optionLabel: 'Size', optionValue: 'Small', sortOrder: 0 });
+  db.productVariant.count.mockResolvedValue(0);
+  db.productVariant.findUnique.mockResolvedValue({ id: 'variant-1', updatedAt: new Date('2026-01-01T00:00:00.000Z') });
+  db.productVariant.create.mockResolvedValue({ id: 'variant-1', optionLabel: 'Size', optionValue: 'Small', sortOrder: 0, updatedAt: new Date('2026-01-01T00:00:00.000Z') });
   db.productVariant.update.mockResolvedValue({ id: 'variant-1' });
   db.productVariant.updateMany.mockResolvedValue({ count: 0 });
   db.productMedia.findMany.mockResolvedValue([]);
@@ -293,30 +299,67 @@ describe('Vendor API contracts', () => {
     expect(db.promotion.delete).not.toHaveBeenCalled();
   });
 
-  it('rejects duplicate variant SKUs and saves stock changes in a transaction', async () => {
+  it('rejects a duplicate variant SKU and saves stock changes on the granular endpoint', async () => {
+    db.productVariant.findFirst.mockResolvedValueOnce({ id: 'existing-variant' });
     const duplicate = await request(app)
-      .put('/api/v1/vendor/products/' + productId + '/variants')
+      .post('/api/v1/vendor/products/' + productId + '/variants')
       .set('Authorization', accessToken())
-      .send({ variants: [
-        { option_label: 'Size', option_value: 'Small', sku: 'SAME', price_override: 10, quantity: 1 },
-        { option_label: 'Size', option_value: 'Large', sku: 'SAME', price_override: 12, quantity: 2 },
-      ] });
+      .send({ option_label: 'Size', option_value: 'Large', sku: 'SAME', price_override: 12, quantity: 1 });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.error.code).toBe('SKU_IN_USE');
+    expect(db.productVariant.create).not.toHaveBeenCalled();
 
     const saved = await request(app)
-      .put('/api/v1/vendor/products/' + productId + '/variants')
+      .post('/api/v1/vendor/products/' + productId + '/variants')
       .set('Authorization', accessToken())
-      .send({ variants: [
-        { id: null, option_label: 'Size', option_value: 'Small', sku: 'SMALL', price_override: 10, quantity: 2 },
-      ] });
-    expect(saved.status).toBe(200);
+      .send({ option_label: 'Size', option_value: 'Small', sku: 'SMALL', price_override: 10, quantity: 2 });
+    expect(saved.status).toBe(201);
     expect(db.inventory.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ productId, variantId: 'variant-1', quantity: 2 }),
     }));
     expect(db.inventoryMovement.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ quantityDelta: 2, movementType: 'ADJUSTMENT' }),
     }));
+  });
+
+  it('rejects a vendor variant update for another seller product and reports stale edits', async () => {
+    db.product.findFirst.mockResolvedValueOnce(null);
+    const foreign = await request(app)
+      .patch('/api/v1/vendor/products/variants/variant-1')
+      .set('Authorization', accessToken())
+      .send({ product_id: productId, option_label: 'Size', option_value: 'Large', price_override: null, quantity: 1 });
+    expect(foreign.status).toBe(404);
+    expect(db.productVariant.updateMany).not.toHaveBeenCalled();
+
+    db.productVariant.findFirst.mockResolvedValueOnce({ id: 'variant-1' });
+    db.productVariant.updateMany.mockResolvedValueOnce({ count: 0 });
+    db.productVariant.findFirst.mockResolvedValueOnce({
+      id: 'variant-1', productId, isActive: true, updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+    });
+    const stale = await request(app)
+      .patch('/api/v1/vendor/products/variants/variant-1')
+      .set('Authorization', accessToken())
+      .send({
+        product_id: productId, option_label: 'Size', option_value: 'Large', price_override: null,
+        quantity: 1, expected_updated_at: '2026-01-01T00:00:00.000Z',
+      });
+    expect(stale.status).toBe(409);
+    expect(db.inventory.update).not.toHaveBeenCalled();
+  });
+
+  it('soft-deactivates a vendor variant without deleting inventory history', async () => {
+    db.productVariant.findFirst.mockResolvedValueOnce({ id: 'variant-1' });
+    db.productVariant.updateMany.mockResolvedValueOnce({ count: 1 });
+    const response = await request(app)
+      .patch('/api/v1/vendor/products/variants/variant-1/deactivate')
+      .set('Authorization', accessToken())
+      .send({ product_id: productId });
+    expect(response.status).toBe(204);
+    expect(db.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { isActive: false },
+    }));
+    expect(db.productVariant.delete).not.toHaveBeenCalled();
+    expect(db.inventory.deleteMany).not.toHaveBeenCalled();
   });
 
   it('bounds bulk stock changes to 100 records and records a reason', async () => {
@@ -466,6 +509,59 @@ describe('Vendor API contracts', () => {
         displayPosition: 'SHOP_TOP',
       }),
     }));
+  });
+
+  it('submits homepage requests using the authenticated vendor and local owned artwork', async () => {
+    db.storageObject.findFirst.mockResolvedValue({ id: 'storage-1', mimeType: 'image/png' });
+    storage.readUpload.mockResolvedValue({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), mimeType: 'image/png' });
+    db.vendorBannerRequest.create.mockResolvedValue({
+      id: 'banner-request-1', sellerId, title: 'Summer picks', description: 'A seasonal homepage offer',
+      desktopImageUrl: `/files/shop-images/${userId}/banner.webp`, mobileImageUrl: null,
+      ctaText: 'Shop now', ctaDestination: '/shop/summer', placement: 'HERO_BANNER',
+      startsAt: new Date('2026-12-10T00:00:00.000Z'), endsAt: new Date('2026-12-15T00:00:00.000Z'),
+      campaignId: null, productIds: [], vendorNotes: null, status: 'SUBMITTED', adminFeedback: null,
+      reviewedAt: null, createdAt: new Date(), events: [], resultingPromotion: null,
+    });
+    const response = await request(app).post('/api/v1/vendor/banner-requests')
+      .set('Authorization', accessToken())
+      .send({
+        title: 'Summer picks', description: 'A seasonal homepage offer',
+        desktop_image_url: `/files/shop-images/${userId}/banner.webp`, mobile_image_url: null,
+        cta_text: 'Shop now', cta_destination: '/shop/summer', placement: 'hero_banner',
+        starts_at: '2026-12-10T00:00:00.000Z', ends_at: '2026-12-15T00:00:00.000Z', product_ids: [],
+      });
+    expect(response.status).toBe(201);
+    expect(db.vendorBannerRequest.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ sellerId, createdById: userId, status: 'SUBMITTED' }),
+    }));
+    expect(db.storageObject.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ownerUserId: userId, bucket: 'shop-images' }) }));
+  });
+
+  it('rejects external CTAs for vendor homepage banner requests', async () => {
+    const response = await request(app).post('/api/v1/vendor/banner-requests')
+      .set('Authorization', accessToken())
+      .send({
+        title: 'Summer picks', description: 'Offer', desktop_image_url: `/files/shop-images/${userId}/banner.webp`,
+        cta_text: 'Visit', cta_destination: 'https://example.com', placement: 'hero_banner',
+        starts_at: '2026-12-10T00:00:00.000Z', ends_at: '2026-12-15T00:00:00.000Z', product_ids: [],
+      });
+    expect(response.status).toBe(400);
+    expect(db.vendorBannerRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects banner uploads whose stored bytes do not match their declared image MIME type', async () => {
+    db.storageObject.findFirst.mockResolvedValue({ id: 'storage-1', mimeType: 'image/png' });
+    storage.readUpload.mockResolvedValue({ buffer: Buffer.from('not a PNG'), mimeType: 'image/png' });
+    const response = await request(app).post('/api/v1/vendor/banner-requests')
+      .set('Authorization', accessToken())
+      .send({
+        title: 'Summer picks', description: 'Offer', desktop_image_url: `/files/shop-images/${userId}/banner.webp`,
+        cta_text: 'Shop now', cta_destination: '/shop', placement: 'hero_banner',
+        starts_at: '2026-12-10T00:00:00.000Z', ends_at: '2026-12-15T00:00:00.000Z', product_ids: [],
+      });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('INVALID_FILE_TYPE');
+    expect(db.vendorBannerRequest.create).not.toHaveBeenCalled();
   });
 
   it('queues a seller support email through the transactional outbox', async () => {

@@ -18,5 +18,7 @@ export async function addWishlistProduct(productId: string, variantId?: string):
 }
 
 export async function removeWishlistProduct(productId: string, variantId?: string): Promise<void> {
-  await apiDelete('/customer/wishlist', { body: { productId, variantId: variantId ?? null } })
+  const body: { productId: string; variantId?: string | null } = { productId }
+  if (variantId !== undefined) body.variantId = variantId
+  await apiDelete('/customer/wishlist', { body })
 }

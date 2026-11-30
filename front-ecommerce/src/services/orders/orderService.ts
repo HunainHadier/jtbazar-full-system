@@ -3,11 +3,22 @@ import { requireUserId } from '../../lib/authSession'
 import { publicFileUrl, uploadImage } from '../../lib/upload'
 import { isValidPakistaniMobile, normalizePakistaniMobile } from '../../utils/contactValidation'
 import type {
+  CancelOrderInput,
+  CancelOrderResponse,
+  CancellationRequestInput,
+  CancellationRequestResponse,
+  CheckoutBreakdown,
   MarketplaceCaseRecord,
   OrderItemRecord,
+  OrderManagementDetail,
   OrderRecord,
   PlaceOrderInput,
   PlacedOrder,
+  PlatformTakeoverDecisionInput,
+  PlatformTakeoverDecisionResponse,
+  ReplacementQuote,
+  StockReportDecisionInput,
+  StockReportDecisionResponse,
 } from '../../types/order'
 
 export async function placeOrder(input: PlaceOrderInput): Promise<PlacedOrder> {
@@ -16,33 +27,49 @@ export async function placeOrder(input: PlaceOrderInput): Promise<PlacedOrder> {
     orderId: string
     orderNumber: string
     subtotal: number
+    discountAmount: number
     deliveryFee: number
     total: number
     isNewOrder: boolean
+    breakdown?: CheckoutBreakdown
   }>('/orders', {
     customer_name: input.customerName,
     customer_phone: normalizePakistaniMobile(input.customerPhone),
     customer_email: input.customerEmail,
     shipping_address: input.shippingAddress as object,
+    ...(input.addressId ? { address_id: input.addressId } : {}),
     items: input.items.map((item) => ({
       product_id: item.product_id,
       variant_id: item.variant_id ?? null,
       quantity: item.quantity,
     })),
+    ...(input.expectedLines?.length
+      ? {
+          expected_lines: input.expectedLines.map((line) => ({
+            product_id: line.product_id,
+            variant_id: line.variant_id ?? null,
+            quantity: line.quantity,
+            ...(line.unit_price != null ? { unit_price: line.unit_price } : {}),
+          })),
+        }
+      : {}),
     idempotency_key: input.idempotencyKey,
     customer_note: input.customerNote,
     delivery_lat: input.deliveryLat,
     delivery_lng: input.deliveryLng,
     delivery_location_name: input.deliveryLocationName,
     delivery_location_captured_at: input.deliveryLocationCapturedAt,
+    ...(input.deliveryQuoteToken ? { delivery_quote_token: input.deliveryQuoteToken } : {}),
   })
   return {
     orderId: response.orderId,
     orderNumber: response.orderNumber,
     subtotal: Number(response.subtotal),
+    discountAmount: Number(response.discountAmount ?? 0),
     deliveryFee: Number(response.deliveryFee),
     total: Number(response.total),
     isNewOrder: response.isNewOrder,
+    breakdown: response.breakdown,
   }
 }
 
@@ -151,4 +178,57 @@ export async function generateCustomerDeliveryOtp(orderId: string): Promise<void
   if (!orderId) throw new Error('Select a valid order before requesting the delivery code.')
   const response = await apiPost<{ accepted: boolean }>(`/orders/${encodeURIComponent(orderId)}/delivery-otp/request`)
   if (!response.accepted) throw new Error('The delivery code email could not be sent. Please try again.')
+}
+
+function idempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+export async function getOrderManagementDetail(orderId: string): Promise<OrderManagementDetail> {
+  if (!orderId) throw new Error('Select a valid order before loading its details.')
+  return apiGet<OrderManagementDetail>(`/orders/${encodeURIComponent(orderId)}/management`)
+}
+
+export async function cancelCustomerOrderItems(orderId: string, input: CancelOrderInput = {}): Promise<CancelOrderResponse> {
+  if (!orderId) throw new Error('Select a valid order before cancelling.')
+  return apiPost<CancelOrderResponse>(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+    ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+    ...(input.items?.length ? { items: input.items } : {}),
+    idempotency_key: input.idempotency_key ?? idempotencyKey(),
+  })
+}
+
+export async function createOrderCancellationRequest(orderId: string, input: CancellationRequestInput): Promise<CancellationRequestResponse> {
+  if (!orderId) throw new Error('Select a valid order before requesting a cancellation.')
+  const reason = input.reason.trim()
+  if (reason.length < 3) throw new Error('Enter a reason of at least 3 characters.')
+  return apiPost<CancellationRequestResponse>(`/orders/${encodeURIComponent(orderId)}/cancellation-requests`, {
+    reason,
+    ...(input.items?.length ? { items: input.items.slice(0, 1) } : {}),
+    idempotency_key: input.idempotency_key ?? idempotencyKey(),
+  })
+}
+
+export async function getReplacementQuote(reportId: string, productId: string, variantId: string | null): Promise<ReplacementQuote> {
+  if (!reportId || !productId) throw new Error('Choose a replacement product before requesting a price.')
+  const query = new URLSearchParams({ product_id: productId, variant_id: variantId ?? '' })
+  return apiGet<ReplacementQuote>(`/orders/stock-reports/${encodeURIComponent(reportId)}/replacement-quote?${query.toString()}`)
+}
+
+export async function submitStockReportDecision(reportId: string, input: StockReportDecisionInput): Promise<StockReportDecisionResponse> {
+  if (!reportId) throw new Error('Select a valid stock report before responding.')
+  return apiPost<StockReportDecisionResponse>(`/orders/stock-reports/${encodeURIComponent(reportId)}/decision`, {
+    ...input,
+    idempotency_key: input.idempotency_key ?? idempotencyKey(),
+  })
+}
+
+export async function decidePlatformTakeover(takeoverId: string, input: PlatformTakeoverDecisionInput): Promise<PlatformTakeoverDecisionResponse> {
+  if (!takeoverId) throw new Error('Select a valid platform takeover before responding.')
+  return apiPost<PlatformTakeoverDecisionResponse>(`/orders/takeovers/${encodeURIComponent(takeoverId)}/decision`, {
+    decision: input.decision,
+    ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+    idempotency_key: input.idempotency_key ?? idempotencyKey(),
+  })
 }

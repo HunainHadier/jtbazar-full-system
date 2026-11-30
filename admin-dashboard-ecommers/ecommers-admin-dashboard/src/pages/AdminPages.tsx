@@ -1,18 +1,20 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { Archive, ArrowLeft, BarChart3, Bell, Boxes, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Edit2, Film, FolderTree, Eye, EyeOff, Image as ImageIcon, Info, LayoutDashboard, LoaderCircle, LogOut, MapPin, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, MessageSquare, Package, PackageCheck, Plus, Printer, RefreshCw, Search, Send, Settings, ShieldAlert, Star, Store, Tag, Trash2, Truck, Users, Volume2, VolumeX, Wallet, X } from 'lucide-react'
+import { Archive, ArrowLeft, BarChart3, Bell, Boxes, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Edit2, Film, FolderTree, Eye, EyeOff, Image as ImageIcon, Info, LayoutDashboard, LoaderCircle, LogOut, MapPin, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, MessageSquare, Package, PackageCheck, Plus, Printer, RefreshCw, Search, Send, Settings, ShieldAlert, Star, Store, Tag, Trash2, Truck, Users, Volume2, VolumeX, Wallet, X, Megaphone } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { adjustInventory, adjustInventoryBatch, decideMarketplaceCase, deleteAdminHero, deleteAdminPromotion, deleteProductVariant, getAdminOrderDetail, getAdminProductEditor, getAdminStoreSettings, getAdminFoodDeliverySettings, getAdminCommissionSettings, getAdminSummary, getVendorDocumentSignedUrl, listAdminCategories, listAdminAuditLogsPage, listAdminPromotionsPage, listAdminHeroesPage, listSellerApplicationsPage, listAdminCategoriesPage, listAdminAccountSuspensions, listAdminCustomers, listAdminInventory, listAdminNotifications, listAdminOrders, listAdminOrderVendors, listAdminVendorPickups, markAdminVendorPickedUp, listAdminProducts, listAdminProductsPage, listAdminVendorDirectoryPage, listAdminCustomerReviews, setAdminCustomerReviewStatus, listAdminSupportTickets, listAdminSellerSupportMessages, sendAdminSellerSupportMessage, listAdminCustomerSupportMessages, sendAdminCustomerSupportMessage, listMarketplaceCases, listAdminRefundRecordsPage, listAdminVendorSettlementBalances, listAdminVendorSettlementCandidates, listAdminVendorSettlementBatchesPage, listAdminVendorSettlementItemsPage, recordAdminCaseRefund, updateAdminRefundStatus, createAdminVendorSettlement, countAdminUnreadNotifications, markAdminNotificationRead, markAllAdminNotificationsRead, sendAdminPushTest, sendAdminManualNotification, sendAdminProductBroadcast, listAdminPushRecipients, moderateProduct, deleteAdminProductImage, deleteAdminProductPermanently, deleteAdminProductDeletionRequest, listAdminProductDeletionRequests, reviewAdminProductDeletion, reviewSellerApplication, setAdminVendorLock, setAdminVendorCommissionEnabled, setAdminVendorProductPublishingPermission, setAdminSupportTicketStatus, saveAdminHero, saveAdminPromotion, reviewAdminPromotion, saveCategory, saveProduct, saveProductVariant, saveAdminProductInventory, setAdminAccountSuspension, updateAdminStoreSettings, updateAdminFoodDeliverySettings, updateAdminCommissionSettings, getAdminDeliveryPricingSettings, updateAdminDeliveryPricingSettings, updateAdminSupportTicket, saveDeliveryCollection, addOrderNote, rejectAdminOrder, findCustomerDeliveryOrders, confirmOrdersWithDeliveryBatch, createFollowupDeliveryBatch, listOrderDeliveryBatches, setAdminRefundMethod, updateProductStatus, updateProductsHotDeal, setAdminProductFeatured, uploadAdditionalProductImage, uploadPublicMedia, type AdminCaseDetail, type AdminCategory, type AdminCustomerReview, type AdminAccountSuspension, type AdminCustomer, type AdminHero, type AdminInventory, type AdminNotification, type AdminOrder, type AdminOrderVendor, type AdminProduct, type AdminProductDeletionRequest, type AdminPromotion, type AdminSeller, type AdminStoreSettings, type AdminFoodDeliverySettings, type AdminCommissionSettings, type AdminDeliveryPricingSettings, type AdminSummary, type AdminSupportInboxTicket, type AdminSupportChatMessage, type AdminVariant, type AdminRefundRecord, type AdminSettlementBalance, type AdminSettlementCandidate, type AdminSettlementBatch, type AdminSettlementLedgerItem } from '../services/admin/adminService'
 import type { Database } from '../types/database'
-import { countAdminOrdersByWorkflow } from '../services/admin/adminService'
+import { countAdminOrdersByWorkflow, getAdminMarketingOverview, listAdminVendorBannerRequests, reviewAdminVendorBannerRequest, type AdminVendorBannerRequest } from '../services/admin/adminService'
+import { acceptAdminPlatformSuborder, allowedOrderTransitions, allowedSuborderTransitions, cancelAdminOrderItem, clearAdminOrderItemStockUnavailable, closeAdminStockReport, consolidateAdminOrder, createAdminIdempotencyKey, createAdminPlatformTakeover, declineAdminPlatformSuborder, getAdminOrderManagement, getAdminTakeoverQuote, markAdminOrderItemStockUnavailable, normalizeOrderStatus, recordAdminCustomerConfirmation, reviewAdminCancellationRequest, transitionAdminOrder, transitionAdminSuborder, type AdminOrderManagement } from '../services/admin/adminService'
 import { deleteAdminProductCampaign, listAdminProductCampaigns, saveAdminProductCampaign, updateAdminProductCampaignStatus, type AdminProductCampaign } from '../services/admin/adminService'
 import { getAdminClient } from '../lib/adminClient'
+import { API_BASE_URL } from '../lib/apiClient'
 import { reconciledRpcsEnabled } from '../utils/reconciledRpcs'
 import { isValidEmail, isValidPakistaniMobile, normalizePakistaniMobile } from '../utils/contactValidation'
 import { DriverManagement } from './DriverManagement'
-import { ManualOrderFulfillment } from '../components/manual-orders/ManualOrderFulfillment'
+import { ManualOrderCreate } from '../components/manual-orders/ManualOrderCreate'
 import { ProductVideos } from './ProductVideos'
 import '../admin.css'
 
@@ -20,10 +22,8 @@ const nav = [
   { section: 'Dashboard', to: '/admin', label: 'Overview', icon: LayoutDashboard },
   { section: 'Product catalogue & merchandising', to: '/admin/products', label: 'Products', icon: Package },
   { section: 'Product catalogue & merchandising', to: '/admin/categories', label: 'Categories', icon: FolderTree },
-  { section: 'Product catalogue & merchandising', to: '/admin/heroes', label: 'Heroes', icon: ImageIcon },
-  { section: 'Product catalogue & merchandising', to: '/admin/promotions', label: 'Banners & Ads', icon: Tag },
+  { section: 'Product catalogue & merchandising', to: '/admin/marketing', label: 'Promotions & Marketing', icon: Megaphone },
   { section: 'Product catalogue & merchandising', to: '/admin/product-videos', label: 'Product Videos', icon: Film },
-  { section: 'Product catalogue & merchandising', to: '/admin/hot-deals', label: 'Campaign Manager', icon: Tag },
   { section: 'Product catalogue & merchandising', to: '/admin/reviews', label: 'Customer reviews', icon: Star },
   { section: 'Vendor marketplace', to: '/admin/vendor-products', label: 'Vendor Products', icon: Store },
   { section: 'Vendor marketplace', to: '/admin/sellers', label: 'Sellers', icon: Store },
@@ -116,6 +116,9 @@ function statusLabel(value: string | null | undefined): string {
     collected: 'Collected', awaiting_driver: 'Awaiting driver', cash_pending: 'Cash pending',
     reconciled: 'Reconciled', low_stock: 'Low stock',
     not_ready: 'Not collected', not_required: 'Not required', in_transit: 'In transit',
+    pending_confirmation: 'Pending confirmation', ready_for_dispatch: 'Ready for dispatch',
+    out_for_delivery: 'Out for delivery', partially_cancelled: 'Partially cancelled',
+    admin: 'Admin', vendor: 'Vendor', customer: 'Customer', driver: 'Driver', system: 'System',
     partially_delivered: 'Partially delivered', partially_refunded: 'Partially refunded',
     seller_responded: 'Seller responded', under_review: 'Under review', pending_review: 'Pending review',
     view_vendor_document: 'Viewed vendor document', individual_seller: 'Individual seller',
@@ -380,6 +383,7 @@ function AdminShell({ children }: { children: ReactNode }) {
 function AdminContent({ path }: { path: string }) {
   if (path === '/admin/finance') return <Finance />
   if (path === '/admin') return <Overview />
+  if (path === '/admin/marketing') return <MarketingManager />
   if (path === '/admin/heroes') return <Heroes />
   if (path === '/admin/promotions') return <Promotions />
   if (path === '/admin/products') return <Products />
@@ -391,8 +395,8 @@ function AdminContent({ path }: { path: string }) {
   if (path === '/admin/orders') return <Orders />
   if (path === '/admin/vendor-pickups') return <VendorPickupQueue />
   if (path === '/admin/reviews') return <CustomerReviews />
-  if (path === '/admin/manual-orders') return <ManualOrders />
-  if (/^\/admin\/manual-orders\/[^/]+$/.test(path)) return <ManualOrderDetailPage orderId={path.split('/').pop()!} />
+  if (path === '/admin/manual-orders') return <ManualOrderCreate />
+  if (/^\/admin\/manual-orders\/[^/]+$/.test(path)) return <OrderDetailPage orderId={path.split('/').pop()!} />
   if (/^\/admin\/orders\/[^/]+$/.test(path)) return <OrderDetailPage orderId={path.split('/').pop()!} />
   if (path === '/admin/inventory') return <Inventory />
   if (path === '/admin/sellers') return <Sellers />
@@ -854,7 +858,7 @@ function productCodeFromName(value: string) {
 
 function ProductEditor({ product, onSaved, onCancel }: { product?: AdminProduct; onSaved: () => void; onCancel: () => void }) {
   const { push } = useToast(); const formRef = useRef<HTMLFormElement>(null); const draftIdRef = useRef<string | null>(null); if (!draftIdRef.current) draftIdRef.current = product?.id ?? `new-${crypto.randomUUID()}`; const draftKey = `jtbazar:product-editor-draft:${draftIdRef.current}`; const [draftReady, setDraftReady] = useState(false); const [draftRestored, setDraftRestored] = useState(false); const [categories, setCategories] = useState<AdminCategory[]>([]); const [selectedCategoryId, setSelectedCategoryId] = useState(product?.category_id ?? ''); const [foodSellingUnit, setFoodSellingUnit] = useState(product?.food_selling_unit ?? 'kg'); const [foodQuantityIncrement, setFoodQuantityIncrement] = useState(String(product?.food_quantity_increment ?? 250)); const [foodMinimumQuantity, setFoodMinimumQuantity] = useState(String(product?.food_minimum_quantity ?? 1)); const [productPrice, setProductPrice] = useState(String(product?.food_unit_price ?? product?.price ?? '')); const [discountValue, setDiscountValue] = useState(String(product?.discount_percent ?? 0)); const [supplierCostValue, setSupplierCostValue] = useState(String(product?.supplier_cost ?? '')); const [fulfillmentValue, setFulfillmentValue] = useState(String(product?.fulfillment_expense ?? 0)); const [minimumProfitValue, setMinimumProfitValue] = useState(String(product?.minimum_profit ?? 0)); const [foodDailyItem, setFoodDailyItem] = useState(product?.is_daily_item ?? false); const [foodDailyStatus, setFoodDailyStatus] = useState(product?.daily_status ?? 'not_today'); const [foodDailyQuantity, setFoodDailyQuantity] = useState(String(product?.daily_available_quantity ?? 0)); const [detail, setDetail] = useState<Awaited<ReturnType<typeof getAdminProductEditor>> | null>(null); const [detailError, setDetailError] = useState<string | null>(null); const [saving, setSaving] = useState(false); const [images, setImages] = useState<File[]>([]); const [variantRows, setVariantRows] = useState<AdminVariant[]>([]); const [variantImageFiles, setVariantImageFiles] = useState<Record<string, File>>({}); const [stockQuantity, setStockQuantity] = useState('0'); const [variantStock, setVariantStock] = useState<Record<string, string>>({}); const [variantDeleteTarget, setVariantDeleteTarget] = useState<AdminVariant | null>(null); const [variantDeleteSaving, setVariantDeleteSaving] = useState(false); const [removingImageId, setRemovingImageId] = useState<string | null>(null); const [slugValue, setSlugValue] = useState(product?.slug ?? ''); const [skuValue, setSkuValue] = useState(product?.sku ?? ''); const [slugManuallyEdited, setSlugManuallyEdited] = useState(Boolean(product?.slug)); const [skuManuallyEdited, setSkuManuallyEdited] = useState(Boolean(product?.sku))
-  useEffect(() => { if (product && !detail) return; try { const raw = window.localStorage.getItem(draftKey); if (raw) { setDraftRestored(true); const draft = JSON.parse(raw) as { fields?: Record<string, string | boolean>; variants?: AdminVariant[]; variantStock?: Record<string, string>; stockQuantity?: string; foodDailyItem?: boolean; foodDailyStatus?: string; foodDailyQuantity?: string; foodSellingUnit?: string; foodQuantityIncrement?: string; foodMinimumQuantity?: string }; const form = formRef.current; if (form && draft.fields) { for (const [name, value] of Object.entries(draft.fields)) { const field = form.elements.namedItem(name); if (field instanceof HTMLInputElement && field.type === 'checkbox') field.checked = Boolean(value); else if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) field.value = String(value ?? '') } } const fields = draft.fields ?? {}; if (typeof fields.price === 'string') setProductPrice(fields.price); if (typeof fields.discount_percent === 'string') setDiscountValue(fields.discount_percent); if (typeof fields.supplier_cost === 'string') setSupplierCostValue(fields.supplier_cost); if (typeof fields.fulfillment_expense === 'string') setFulfillmentValue(fields.fulfillment_expense); if (typeof fields.minimum_profit === 'string') setMinimumProfitValue(fields.minimum_profit); if (typeof fields.category_id === 'string') setSelectedCategoryId(fields.category_id); if (typeof fields.slug === 'string') { setSlugValue(fields.slug); setSlugManuallyEdited(true) } if (typeof fields.sku === 'string') { setSkuValue(fields.sku); setSkuManuallyEdited(true) } if (typeof draft.stockQuantity === 'string') setStockQuantity(draft.stockQuantity); if (draft.variants) setVariantRows(draft.variants); if (draft.variantStock) setVariantStock(draft.variantStock); if (draft.foodSellingUnit) setFoodSellingUnit(draft.foodSellingUnit); if (draft.foodQuantityIncrement) setFoodQuantityIncrement(draft.foodQuantityIncrement); if (draft.foodMinimumQuantity) setFoodMinimumQuantity(draft.foodMinimumQuantity); if (typeof draft.foodDailyItem === 'boolean') setFoodDailyItem(draft.foodDailyItem); if (draft.foodDailyStatus) setFoodDailyStatus(draft.foodDailyStatus as typeof foodDailyStatus); if (draft.foodDailyQuantity) setFoodDailyQuantity(draft.foodDailyQuantity) } } catch { /* Ignore an unreadable local draft; never block product entry. */ } setDraftReady(true) }, [draftKey, product, detail]);
+  useEffect(() => { if (product && !detail) return; try { const raw = window.localStorage.getItem(draftKey); if (raw) { setDraftRestored(true); const draft = JSON.parse(raw) as { fields?: Record<string, string | boolean>; variants?: AdminVariant[]; variantStock?: Record<string, string>; stockQuantity?: string; foodDailyItem?: boolean; foodDailyStatus?: string; foodDailyQuantity?: string; foodSellingUnit?: string; foodQuantityIncrement?: string; foodMinimumQuantity?: string }; const form = formRef.current; if (form && draft.fields) { for (const [name, value] of Object.entries(draft.fields)) { const field = form.elements.namedItem(name); if (field instanceof HTMLInputElement && field.type === 'checkbox') field.checked = Boolean(value); else if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) field.value = String(value ?? '') } } const fields = draft.fields ?? {}; if (typeof fields.price === 'string') setProductPrice(fields.price); if (typeof fields.discount_percent === 'string') setDiscountValue(fields.discount_percent); if (typeof fields.supplier_cost === 'string') setSupplierCostValue(fields.supplier_cost); if (typeof fields.fulfillment_expense === 'string') setFulfillmentValue(fields.fulfillment_expense); if (typeof fields.minimum_profit === 'string') setMinimumProfitValue(fields.minimum_profit); if (typeof fields.category_id === 'string') setSelectedCategoryId(fields.category_id); if (typeof fields.slug === 'string') { setSlugValue(fields.slug); setSlugManuallyEdited(true) } if (typeof fields.sku === 'string') { setSkuValue(fields.sku); setSkuManuallyEdited(true) } if (typeof draft.stockQuantity === 'string') setStockQuantity(draft.stockQuantity); if (!detail && draft.variants) setVariantRows(draft.variants); if (!detail && draft.variantStock) setVariantStock(draft.variantStock); if (draft.foodSellingUnit) setFoodSellingUnit(draft.foodSellingUnit); if (draft.foodQuantityIncrement) setFoodQuantityIncrement(draft.foodQuantityIncrement); if (draft.foodMinimumQuantity) setFoodMinimumQuantity(draft.foodMinimumQuantity); if (typeof draft.foodDailyItem === 'boolean') setFoodDailyItem(draft.foodDailyItem); if (draft.foodDailyStatus) setFoodDailyStatus(draft.foodDailyStatus as typeof foodDailyStatus); if (draft.foodDailyQuantity) setFoodDailyQuantity(draft.foodDailyQuantity) } } catch { /* Ignore an unreadable local draft; never block product entry. */ } setDraftReady(true) }, [draftKey, product, detail]);
   useEffect(() => { void listAdminCategories().then(setCategories).catch(() => undefined); if (product) void getAdminProductEditor(product.id).then((next) => { if (!next) throw new Error('Product not found.'); setDetail(next); setSelectedCategoryId(next.product.category_id ?? ''); setFoodSellingUnit(next.product.food_selling_unit ?? 'kg'); setFoodQuantityIncrement(String(next.product.food_quantity_increment ?? 250)); setFoodMinimumQuantity(String(next.product.food_minimum_quantity ?? 1)); setProductPrice(String(next.product.food_unit_price ?? next.product.price)); setFoodDailyItem(next.product.is_daily_item ?? false); setFoodDailyStatus(next.product.daily_status ?? 'not_today'); setFoodDailyQuantity(String(next.product.daily_available_quantity ?? 0)); setVariantRows(next.variants); setStockQuantity(next.product.track_inventory ? String(next.inventory.find((row) => !row.variant_id)?.quantity ?? 0) : ''); setVariantStock(Object.fromEntries(next.variants.map((row) => [row.id, String(next.inventory.find((entry) => entry.variant_id === row.id)?.quantity ?? 0)]))) }).catch((cause: unknown) => setDetailError(cause instanceof Error ? cause.message : 'Product details could not be loaded.')) }, [product, push])
   function discardDraftAndCancel() { try { window.localStorage.removeItem(draftKey) } catch { /* storage is optional */ } onCancel() }
   function saveLocalDraft() { if (!draftReady || !formRef.current) return; const fields: Record<string, string | boolean> = {}; for (const element of Array.from(formRef.current.elements)) { if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) || !element.name || element.type === 'file') continue; fields[element.name] = element instanceof HTMLInputElement && element.type === 'checkbox' ? element.checked : element.value } try { window.localStorage.setItem(draftKey, JSON.stringify({ fields, variants: variantRows, variantStock, stockQuantity, foodDailyItem, foodDailyStatus, foodDailyQuantity, foodSellingUnit, foodQuantityIncrement, foodMinimumQuantity, savedAt: new Date().toISOString() })) } catch { /* Storage may be unavailable or full; continue editing normally. */ } }
@@ -864,7 +868,7 @@ function ProductEditor({ product, onSaved, onCancel }: { product?: AdminProduct;
   const isFoodCategory = (() => { let currentCategory = selectedCategory; while (currentCategory) { if (currentCategory.is_food_category) return true; currentCategory = currentCategory.parent_id ? categories.find((category) => category.id === currentCategory?.parent_id) : undefined } return Boolean(current?.food_selling_unit || current?.is_daily_item) })(); const isOptionalFoodStock = ['fast-food', 'homemade-food'].includes(selectedCategory?.slug ?? '')
   const liveBasePrice = (() => { const entered = Number(productPrice); if (!Number.isFinite(entered)) return 0; const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const divisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; return foodUnit ? entered * Number(foodQuantityIncrement || 0) / divisor : entered })(); const liveDiscount = Math.min(100, Math.max(0, Number(discountValue) || 0)); const liveCustomerPrice = liveBasePrice * (1 - liveDiscount / 100); const liveCost = (Number(supplierCostValue) || 0) + (Number(fulfillmentValue) || 0); const liveProfit = liveCustomerPrice - liveCost; const liveMargin = liveCustomerPrice > 0 ? liveProfit / liveCustomerPrice * 100 : 0;
   const foodUnitOptions = [{ value: 'kg', label: 'Kilogram (kg)' }, { value: 'g', label: 'Gram (g)' }, { value: 'l', label: 'Litre (L)' }, { value: 'ml', label: 'Millilitre (ml)' }, { value: 'piece', label: 'Piece' }, { value: 'dozen', label: 'Dozen' }, { value: 'pack', label: 'Pack' }]
-  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const currentImageCount = detail?.images.filter((image) => Boolean(image.display_url)).length ?? 0; if (currentImageCount + images.length < 1) { push('Upload at least one product image before saving.', 'error'); return } const data = new FormData(event.currentTarget); const name = String(data.get('name') ?? '').trim(); const slug = String(data.get('slug') ?? '').trim(); const enteredPrice = Number(data.get('price')); const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const foodIncrement = Number(foodQuantityIncrement); const foodMinimum = Number(foodMinimumQuantity); const foodDivisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; const price = foodUnit ? Number((enteredPrice * foodIncrement / foodDivisor).toFixed(2)) : enteredPrice; const discountPercent = Number(data.get('discount_percent') ?? 0); const supplierCost = data.get('supplier_cost') === '' ? null : Number(data.get('supplier_cost')); const fulfillmentExpense = Number(data.get('fulfillment_expense') ?? 0); const minimumProfit = Number(data.get('minimum_profit') ?? 0); const desiredPublicationStatus = String(data.get('publication_status') ?? 'draft') as Database['public']['Tables']['products']['Row']['publication_status']; const savePublicationStatus = desiredPublicationStatus === 'published' && (!current || current.publication_status !== 'published') ? 'draft' : desiredPublicationStatus; if (!name || !slug || !Number.isFinite(enteredPrice) || enteredPrice < 0 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 || (supplierCost !== null && (!Number.isFinite(supplierCost) || supplierCost < 0)) || !Number.isFinite(fulfillmentExpense) || fulfillmentExpense < 0 || !Number.isFinite(minimumProfit) || minimumProfit < 0 || enteredPrice < (supplierCost ?? 0) + fulfillmentExpense + minimumProfit || (isFoodCategory && (!Number.isInteger(foodIncrement) || foodIncrement < 1 || !Number.isInteger(foodMinimum) || foodMinimum < 1))) { push('Enter a valid name, slug, price, and a discount between 0 and 100%.', 'error'); return } const trackInventory = isOptionalFoodStock ? (stockQuantity.trim() !== '' || (variantRows.length > 0 && variantRows.some((row) => (variantStock[row.id] ?? '').trim() !== ''))) : data.get('track_inventory') === 'on'; const stockValues = variantRows.length ? variantRows.map((row) => Number(variantStock[row.id] ?? '0')) : [Number(stockQuantity)]; if (trackInventory && stockValues.some((value) => !Number.isInteger(value) || value < 0)) { push('Every product and variant stock value must be a whole number of zero or more.', 'error'); return } let specifications: unknown = []; let dimensions: unknown = {}; try { specifications = JSON.parse(String(data.get('specifications') || '[]')); dimensions = JSON.parse(String(data.get('dimensions') || '{}')) } catch { push('Specifications and dimensions must be valid JSON.', 'error'); return } if (!Array.isArray(specifications)) { push('Specifications must be a JSON array, for example: [{"name":"Brand","value":"Example"}]. Use [] if there are no specifications.', 'error'); return } setSaving(true); try { const saved = await saveProduct({ name, slug, price, discount_percent: discountPercent, food_unit_price: foodUnit ? enteredPrice : null, food_selling_unit: foodUnit, food_quantity_increment: foodUnit ? foodIncrement : null, food_minimum_quantity: foodUnit ? foodMinimum : null, is_daily_item: Boolean(foodUnit && foodDailyItem), daily_available_quantity: foodUnit && foodDailyItem && foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0, daily_minimum_quantity: foodUnit && foodDailyItem ? foodMinimum : 1, daily_status: foodUnit && foodDailyItem ? foodDailyStatus : 'available', currency: 'PKR', vendor_base_price: price, supplier_cost: supplierCost, fulfillment_expense: fulfillmentExpense, minimum_profit: minimumProfit, short_description: String(data.get('short_description') ?? ''), description: String(data.get('description') ?? ''), publication_status: savePublicationStatus, is_featured: data.get('is_featured') === 'on', track_inventory: trackInventory, category_id: String(data.get('category_id') || '') || null, specifications: specifications as Database['public']['Tables']['products']['Insert']['specifications'], dimensions: dimensions as Database['public']['Tables']['products']['Insert']['dimensions'], sku: String(data.get('sku') ?? '') || null, weight_grams: data.get('weight_grams') ? Number(data.get('weight_grams')) : null, seo_title: String(data.get('seo_title') ?? '') || null, seo_description: String(data.get('seo_description') ?? '') || null }, current?.id); if (!saved) throw new Error('The product was not returned after saving.'); for (const image of images) await uploadAdditionalProductImage(saved.id, image, saved.publication_status !== 'published'); for (const row of variantRows) { const uploadedVariantImage = variantImageFiles[row.id] ? await uploadPublicMedia(variantImageFiles[row.id], `variant-images/${saved.id}`) : null; const savedVariant = await saveProductVariant({ product_id: saved.id, option_label: row.option_label, option_value: row.option_value, sku: row.sku, price_override: row.price_override, attributes: row.attributes, image_url: uploadedVariantImage ?? row.image_url ?? null, is_active: row.is_active, sort_order: row.sort_order }, row.id.startsWith('new-') ? undefined : row.id); if (!savedVariant) throw new Error(`Variant ${row.option_label}: ${row.option_value} could not be saved.`); if (data.get('track_inventory') === 'on') await saveAdminProductInventory(saved.id, savedVariant.id, Number(variantStock[row.id] ?? '0')) } const isDailyDish = Boolean(foodUnit && foodDailyItem); if (variantRows.length === 0 && (data.get('track_inventory') === 'on' || isDailyDish)) await saveAdminProductInventory(saved.id, null, isDailyDish ? (foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0) : Number(stockQuantity)); if (desiredPublicationStatus === 'published' && saved.publication_status !== 'published') await updateProductStatus(saved.id, 'published'); window.localStorage.removeItem(draftKey); push(current ? 'Product changes saved.' : 'Draft product created.'); onSaved() } catch (cause) { push(cause instanceof Error ? cause.message : 'Product could not be saved.', 'error') } finally { setSaving(false) } }
+  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const currentImageCount = detail?.images.filter((image) => Boolean(image.display_url)).length ?? 0; if (currentImageCount + images.length < 1) { push('Upload at least one product image before saving.', 'error'); return } const data = new FormData(event.currentTarget); const name = String(data.get('name') ?? '').trim(); const slug = String(data.get('slug') ?? '').trim(); const enteredPrice = Number(data.get('price')); const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const foodIncrement = Number(foodQuantityIncrement); const foodMinimum = Number(foodMinimumQuantity); const foodDivisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; const price = foodUnit ? Number((enteredPrice * foodIncrement / foodDivisor).toFixed(2)) : enteredPrice; const discountPercent = Number(data.get('discount_percent') ?? 0); const supplierCost = data.get('supplier_cost') === '' ? null : Number(data.get('supplier_cost')); const fulfillmentExpense = Number(data.get('fulfillment_expense') ?? 0); const minimumProfit = Number(data.get('minimum_profit') ?? 0); const desiredPublicationStatus = String(data.get('publication_status') ?? 'draft') as Database['public']['Tables']['products']['Row']['publication_status']; const savePublicationStatus = desiredPublicationStatus === 'published' && (!current || current.publication_status !== 'published') ? 'draft' : desiredPublicationStatus; if (!name || !slug || !Number.isFinite(enteredPrice) || enteredPrice < 0 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 || (supplierCost !== null && (!Number.isFinite(supplierCost) || supplierCost < 0)) || !Number.isFinite(fulfillmentExpense) || fulfillmentExpense < 0 || !Number.isFinite(minimumProfit) || minimumProfit < 0 || enteredPrice < (supplierCost ?? 0) + fulfillmentExpense + minimumProfit || (isFoodCategory && (!Number.isInteger(foodIncrement) || foodIncrement < 1 || !Number.isInteger(foodMinimum) || foodMinimum < 1))) { push('Enter a valid name, slug, price, and a discount between 0 and 100%.', 'error'); return } const trackInventory = isOptionalFoodStock ? (stockQuantity.trim() !== '' || (variantRows.length > 0 && variantRows.some((row) => (variantStock[row.id] ?? '').trim() !== ''))) : data.get('track_inventory') === 'on'; const stockValues = variantRows.length ? variantRows.map((row) => Number(variantStock[row.id] ?? '0')) : [Number(stockQuantity)]; if (trackInventory && stockValues.some((value) => !Number.isInteger(value) || value < 0)) { push('Every product and variant stock value must be a whole number of zero or more.', 'error'); return } let specifications: unknown = []; let dimensions: unknown = {}; try { specifications = JSON.parse(String(data.get('specifications') || '[]')); dimensions = JSON.parse(String(data.get('dimensions') || '{}')) } catch { push('Specifications and dimensions must be valid JSON.', 'error'); return } if (!Array.isArray(specifications)) { push('Specifications must be a JSON array, for example: [{"name":"Brand","value":"Example"}]. Use [] if there are no specifications.', 'error'); return } setSaving(true); try { const saved = await saveProduct({ name, slug, price, discount_percent: discountPercent, food_unit_price: foodUnit ? enteredPrice : null, food_selling_unit: foodUnit, food_quantity_increment: foodUnit ? foodIncrement : null, food_minimum_quantity: foodUnit ? foodMinimum : null, is_daily_item: Boolean(foodUnit && foodDailyItem), daily_available_quantity: foodUnit && foodDailyItem && foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0, daily_minimum_quantity: foodUnit && foodDailyItem ? foodMinimum : 1, daily_status: foodUnit && foodDailyItem ? foodDailyStatus : 'available', currency: 'PKR', vendor_base_price: price, supplier_cost: supplierCost, fulfillment_expense: fulfillmentExpense, minimum_profit: minimumProfit, short_description: String(data.get('short_description') ?? ''), description: String(data.get('description') ?? ''), publication_status: savePublicationStatus, is_featured: data.get('is_featured') === 'on', track_inventory: trackInventory, category_id: String(data.get('category_id') || '') || null, specifications: specifications as Database['public']['Tables']['products']['Insert']['specifications'], dimensions: dimensions as Database['public']['Tables']['products']['Insert']['dimensions'], sku: String(data.get('sku') ?? '') || null, weight_grams: data.get('weight_grams') ? Number(data.get('weight_grams')) : null, seo_title: String(data.get('seo_title') ?? '') || null, seo_description: String(data.get('seo_description') ?? '') || null }, current?.id); if (!saved) throw new Error('The product was not returned after saving.'); for (const image of images) await uploadAdditionalProductImage(saved.id, image, saved.publication_status !== 'published'); for (const row of variantRows) { const uploadedVariantImage = variantImageFiles[row.id] ? await uploadPublicMedia(variantImageFiles[row.id], `variant-images/${saved.id}`) : null; const savedVariant = await saveProductVariant({ product_id: saved.id, option_label: row.option_label, option_value: row.option_value, sku: row.sku, price_override: row.price_override, attributes: row.attributes, image_url: uploadedVariantImage ?? row.image_url ?? null, is_active: row.is_active, sort_order: row.sort_order }, row.id.startsWith('new-') ? undefined : row.id, row.updated_at); if (!savedVariant) throw new Error(`Variant ${row.option_label}: ${row.option_value} could not be saved.`); if (data.get('track_inventory') === 'on') await saveAdminProductInventory(saved.id, savedVariant.id, Number(variantStock[row.id] ?? '0')) } const isDailyDish = Boolean(foodUnit && foodDailyItem); if (variantRows.length === 0 && (data.get('track_inventory') === 'on' || isDailyDish)) await saveAdminProductInventory(saved.id, null, isDailyDish ? (foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0) : Number(stockQuantity)); if (desiredPublicationStatus === 'published' && saved.publication_status !== 'published') await updateProductStatus(saved.id, 'published'); window.localStorage.removeItem(draftKey); push(current ? 'Product changes saved.' : 'Draft product created.'); onSaved() } catch (cause) { push(cause instanceof Error ? cause.message : 'Product could not be saved.', 'error') } finally { setSaving(false) } }
   async function removeCurrentImage(image: NonNullable<typeof detail>['images'][number]) {
     if (!current?.id || removingImageId) return
     if (!window.confirm('Remove this image from the product? This cannot be undone.')) return
@@ -883,10 +887,90 @@ function ProductEditor({ product, onSaved, onCancel }: { product?: AdminProduct;
   function updateVariant(id: string, patch: Partial<AdminVariant>) { setVariantRows((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row)) }
   async function removeVariant(row: AdminVariant) { if (row.id.startsWith('new-')) { setVariantRows((rows) => rows.filter((item) => item.id !== row.id)); return } setVariantDeleteTarget(row) }
   return <><form ref={formRef} className="admin-form admin-panel" onInput={saveLocalDraft} onChange={saveLocalDraft} onSubmit={(event) => void submit(event)}><div className="admin-panel-heading"><div><p className="admin-kicker">{current ? 'Edit catalog record' : 'Create safely'}</p><h3>{current ? current.name : 'New product draft'}</h3></div><button type="button" className="admin-icon-button" onClick={discardDraftAndCancel} title="Close and discard unsaved changes"><X size={18} /></button></div>{draftRestored && <div className="admin-state admin-state--notice" role="status"><Info size={16} /> Unsaved changes from your last visit were restored. They are only stored in this browser; saving publishes them, closing discards them.</div>}<div className="admin-form-grid"><label>Product name<input name="name" defaultValue={current?.name ?? ''} required onChange={(event) => { const nextName = event.target.value; if (!slugManuallyEdited) setSlugValue(productSlugFromName(nextName)); if (!skuManuallyEdited) setSkuValue(productCodeFromName(nextName)) }} /></label><label>Product URL<input name="slug" value={slugValue} onChange={(event) => { setSlugManuallyEdited(true); setSlugValue(productSlugFromName(event.target.value)) }} placeholder="product-name" required /><small>Created automatically from the product name. You can edit it if needed.</small></label><label>{isFoodCategory ? `Price per ${foodSellingUnit} (PKR)` : 'Price (PKR)'}<input name="price" type="number" min="0" step="0.01" value={productPrice} onChange={(event) => setProductPrice(event.target.value)} required /></label><label>Discount (%)<input name="discount_percent" type="number" min="0" max="100" step="0.01" value={discountValue} onChange={(event) => setDiscountValue(event.target.value)} /><small>Enter 0 for no discount, or 1–100.</small></label><label>Product code<input name="sku" value={skuValue} onChange={(event) => { setSkuManuallyEdited(true); setSkuValue(event.target.value) }} placeholder="JTB-PRODUCT-NAME" /><small>JTBazar creates this code automatically. You do not need to enter one yourself.</small></label><label>Category<select name="category_id" value={selectedCategoryId} onChange={(event) => { const nextId = event.target.value; let nextCategory = categories.find((category) => category.id === nextId); let nextIsFood = false; while (nextCategory) { if (nextCategory.is_food_category) { nextIsFood = true; break } nextCategory = nextCategory.parent_id ? categories.find((category) => category.id === nextCategory?.parent_id) : undefined } setSelectedCategoryId(nextId); const nextSlug = categories.find((category) => category.id === nextId)?.slug; if (['fast-food', 'homemade-food'].includes(nextSlug ?? '')) setStockQuantity(''); else if (['fast-food', 'homemade-food'].includes(selectedCategory?.slug ?? '') && !current?.track_inventory) setStockQuantity('0'); if (!nextIsFood && current?.food_selling_unit) setProductPrice(String(current.price)); else if (nextIsFood && current?.food_unit_price != null) setProductPrice(String(current.food_unit_price)) }}><option value="">Unassigned</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}{category.is_food_category ? ' · Food' : ''}</option>)}</select></label>{isFoodCategory && <section className="admin-form-span admin-panel"><div className="admin-panel-heading"><div><p className="admin-kicker">Food & groceries</p><h4>Food selling unit</h4></div></div><label>Selling unit<select value={foodSellingUnit} onChange={(event) => { const next = event.target.value; setFoodSellingUnit(next); setFoodQuantityIncrement(next === 'kg' || next === 'l' ? '250' : next === 'g' || next === 'ml' ? '100' : '1') }}>{foodUnitOptions.map((unit) => <option key={unit.value} value={unit.value}>{unit.label}</option>)}</select></label><label>Customer quantity step<input type="number" min="1" step="1" value={foodQuantityIncrement} onChange={(event) => setFoodQuantityIncrement(event.target.value)} /><small>For kg/litre the step is grams/ml; for dozen, piece and pack it is units.</small></label><label>Minimum purchase steps<input type="number" min="1" step="1" value={foodMinimumQuantity} onChange={(event) => setFoodMinimumQuantity(event.target.value)} /></label><label className="admin-check"><input name="is_daily_item" type="checkbox" checked={foodDailyItem} onChange={(event) => setFoodDailyItem(event.target.checked)} /> Manage as a daily dish / daily food item</label>{(foodDailyItem || isFoodCategory) && <><label>Daily availability status<select name="daily_status" value={foodDailyStatus} onChange={(event) => setFoodDailyStatus(event.target.value as typeof foodDailyStatus)}><option value="available">Available today</option><option value="not_today">Not for today</option><option value="coming_soon">Coming soon</option></select></label><label>Today’s available quantity<input name="daily_available_quantity" type="number" min="0" step="1" value={foodDailyQuantity} onChange={(event) => setFoodDailyQuantity(event.target.value)} /></label></>}</section>}<label>Publication<select name="publication_status" defaultValue={current?.publication_status ?? 'draft'}><option value="draft">Draft</option><option value="published">Published</option><option value="archived">Archived</option></select></label><label className="admin-form-span"><span>Short description</span><input name="short_description" defaultValue={current?.short_description ?? ''} /></label><label className="admin-form-span"><span>Description</span><textarea name="description" rows={5} defaultValue={current?.description ?? ''} /></label><label>Weight (grams)<input name="weight_grams" type="number" min="0" defaultValue={current?.weight_grams ?? ''} /></label><label>Supplier cost (private)<input name="supplier_cost" type="number" min="0" step="0.01" value={supplierCostValue} onChange={(event) => setSupplierCostValue(event.target.value)} /></label><label>Fulfilment expense<input name="fulfillment_expense" type="number" min="0" step="0.01" value={fulfillmentValue} onChange={(event) => setFulfillmentValue(event.target.value)} /></label><label>Minimum profit<input name="minimum_profit" type="number" min="0" step="0.01" value={minimumProfitValue} onChange={(event) => setMinimumProfitValue(event.target.value)} /></label><label className="admin-form-span"><span>Specifications JSON (must be an array)</span><textarea name="specifications" rows={3} defaultValue={JSON.stringify(current?.specifications ?? [], null, 2)} /></label><label className="admin-form-span"><span>Dimensions JSON</span><textarea name="dimensions" rows={3} defaultValue={JSON.stringify(current?.dimensions ?? {}, null, 2)} /></label><label>SEO title<input name="seo_title" defaultValue={current?.seo_title ?? ''} /></label><label>SEO description<input name="seo_description" defaultValue={current?.seo_description ?? ''} /></label>{detail?.images.length ? <div className="admin-form-span"><span>Current images</span><div className="admin-product-image-previews">{detail.images.map((image) => image.display_url ? <div className="admin-product-image-preview" key={image.id}><img src={image.display_url} alt={image.alt_text || current?.name || 'Product image'} /><button type="button" className="admin-icon-button admin-product-image-remove" aria-label="Remove product image" title="Remove image" disabled={removingImageId !== null} onClick={() => void removeCurrentImage(image)}><X size={14} /></button>{image.is_primary && <small>Primary</small>}</div> : null)}</div></div> : null}<label className="admin-form-span"><span>Product images * (up to 8 total; JPG, PNG, WebP or AVIF, max 10 MB each)</span><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/avif" onChange={(event) => { const selected = Array.from(event.target.files ?? []); const existingCount = detail?.images.length ?? 0; const remaining = Math.max(0, 8 - existingCount - images.length); const valid = selected.filter((file) => file.size <= 10 * 1024 * 1024 && ['image/jpeg','image/png','image/webp','image/avif'].includes(file.type)); if (valid.length !== selected.length) push('Only JPG, PNG, WebP or AVIF images up to 10 MB each are allowed.', 'error'); if (selected.length > remaining) push('You can add up to 8 product images in total.', 'error'); setImages((current) => [...current, ...valid.slice(0, remaining)]); event.target.value = '' }} />{images.length > 0 && <div className="admin-product-image-previews">{images.map((file, index) => <div key={`${file.name}-${index}`}><span>{file.name}</span><button type="button" className="admin-icon-button" aria-label={`Remove ${file.name}`} onClick={() => setImages((current) => current.filter((_, fileIndex) => fileIndex !== index))}><X size={14} /></button></div>)}</div>}{images.length > 0 && <small>{images.length} new image{images.length === 1 ? '' : 's'} selected.</small>}<small>Required: keep or upload at least one product image before saving.</small></label><label className="admin-check"><input name="is_featured" type="checkbox" defaultChecked={current?.is_featured ?? false} /> Featured</label>{!isOptionalFoodStock && <label className="admin-check"><input name="track_inventory" type="checkbox" defaultChecked={current?.track_inventory ?? true} /> Track inventory <small>When enabled, stock is checked at checkout.</small></label>}{variantRows.length === 0 && <label>{isOptionalFoodStock ? 'Available stock (optional)' : 'Available stock'}<input name="initial_stock" type="number" min="0" step="1" value={stockQuantity} onChange={(event) => setStockQuantity(event.target.value)} placeholder={isOptionalFoodStock ? 'Leave blank to keep In Stock without quantity' : '0'} /><small>{isOptionalFoodStock ? 'Blank = always shown In Stock; enter a quantity only when you want the customer to see stock count and checkout stock limits.' : 'Base product quantity.'}</small></label>}</div><div className="admin-variants"><div className="admin-panel-heading"><div><p className="admin-kicker">Optional product choices</p><h4>Variants</h4></div><button type="button" className="admin-small-button" onClick={addVariant}><Plus size={13} /> Add variant</button></div>{variantRows.length === 0 ? <p className="admin-copy">No variants configured. Leave this empty for a single-SKU product.</p> : variantRows.map((row) => <div className="admin-variant-row" key={row.id}><input aria-label="Option label" value={row.option_label} onChange={(event) => updateVariant(row.id, { option_label: event.target.value })} placeholder="Size" /><input aria-label="Option value" value={row.option_value} onChange={(event) => updateVariant(row.id, { option_value: event.target.value })} placeholder="A4" /><input aria-label="Variant SKU" value={row.sku ?? ''} onChange={(event) => updateVariant(row.id, { sku: event.target.value || null })} placeholder="SKU" /><input aria-label="Variant price override" type="number" min="0" step="0.01" value={row.price_override ?? ''} onChange={(event) => updateVariant(row.id, { price_override: event.target.value ? Number(event.target.value) : null })} placeholder="Price override" /><input aria-label={`Stock for ${row.option_label} ${row.option_value}`} type="number" min="0" step="1" value={variantStock[row.id] ?? '0'} onChange={(event) => setVariantStock((stock) => ({ ...stock, [row.id]: event.target.value }))} placeholder="Stock" /><label className="admin-variant-image-field">{row.image_url && <img src={row.image_url} alt="" width="44" height="44" style={{ objectFit: 'cover', borderRadius: 6 }} />}<input aria-label={`Image for ${row.option_label} ${row.option_value}`} type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={(event) => { const file = event.target.files?.[0]; if (file && file.size <= 8 * 1024 * 1024) setVariantImageFiles((files) => ({ ...files, [row.id]: file })); else if (file) push('Variant images must be 8 MB or smaller.', 'error'); event.target.value = '' }} />{variantImageFiles[row.id] && <small>{variantImageFiles[row.id].name}</small>}{row.image_url && <button type="button" className="admin-icon-button" aria-label="Remove variant image" onClick={() => updateVariant(row.id, { image_url: null })}><X size={13}/></button>}</label><button type="button" className="admin-icon-button" onClick={() => void removeVariant(row)}><X size={15} /></button></div>)}</div><section className="admin-panel admin-form-span" style={{ marginTop: 16, padding: 16 }}><div className="admin-panel-heading"><div><p className="admin-kicker">Live pricing</p><h4>Real-time profit calculation</h4></div><span className="admin-status">Updates automatically</span></div><div className="admin-form-grid"><div><small>Base selling price</small><strong>{formatMoney(liveBasePrice)}</strong></div><div><small>Customer price after discount</small><strong>{formatMoney(liveCustomerPrice)}</strong></div><div><small>Total supplier + fulfilment cost</small><strong>{formatMoney(liveCost)}</strong></div><div><small>Estimated profit after discount</small><strong style={{ color: liveProfit >= Number(minimumProfitValue || 0) ? 'var(--admin-success, #16834a)' : 'var(--admin-danger, #c43d3d)' }}>{formatMoney(liveProfit)}</strong></div><div><small>Profit margin</small><strong>{liveMargin.toFixed(1)}%</strong></div><div><small>Minimum profit target</small><strong>{formatMoney(Number(minimumProfitValue) || 0)}</strong></div></div>{liveProfit < Number(minimumProfitValue || 0) && <p className="admin-copy" style={{ color: 'var(--admin-danger, #c43d3d)' }}>Warning: estimated profit is below your minimum profit target.</p>}</section><div className="admin-form-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => { if (window.confirm('Discard this product form and its locally saved draft?')) { window.localStorage.removeItem(draftKey); onCancel() } }}>Cancel</button><button className="admin-button" disabled={saving}>{saving ? 'Saving…' : current ? 'Save product' : 'Create draft'}</button></div></form>
-  {variantDeleteTarget && <div className="admin-modal-backdrop" role="presentation" onMouseDown={(event)=>{if(event.target===event.currentTarget&&!variantDeleteSaving)setVariantDeleteTarget(null)}}><section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="variant-delete-title"><div className="admin-panel-heading"><div><p className="admin-kicker">Product option</p><h3 id="variant-delete-title">Delete this variant?</h3></div><button type="button" className="admin-icon-button" onClick={()=>setVariantDeleteTarget(null)} disabled={variantDeleteSaving}><X size={18}/></button></div><p className="admin-copy">{variantDeleteTarget.option_label}: {variantDeleteTarget.option_value} will be removed from this product.</p><div className="admin-form-actions"><button type="button" className="admin-button admin-button--outline" onClick={()=>setVariantDeleteTarget(null)} disabled={variantDeleteSaving}>Cancel</button><button type="button" className="admin-button admin-button--danger" disabled={variantDeleteSaving} onClick={async()=>{setVariantDeleteSaving(true);try{await deleteProductVariant(variantDeleteTarget.id, variantDeleteTarget.product_id);setVariantRows((rows)=>rows.filter((item)=>item.id!==variantDeleteTarget.id));setVariantDeleteTarget(null);push('Variant deleted.','success')}catch(cause){push(cause instanceof Error?cause.message:'Variant could not be deleted.','error')}finally{setVariantDeleteSaving(false)}}}>{variantDeleteSaving?'Deleting…':'Delete variant'}</button></div></section></div>}</>
+  {variantDeleteTarget && <div className="admin-modal-backdrop" role="presentation" onMouseDown={(event)=>{if(event.target===event.currentTarget&&!variantDeleteSaving)setVariantDeleteTarget(null)}}><section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="variant-delete-title"><div className="admin-panel-heading"><div><p className="admin-kicker">Product option</p><h3 id="variant-delete-title">Deactivate this variant?</h3></div><button type="button" className="admin-icon-button" onClick={()=>setVariantDeleteTarget(null)} disabled={variantDeleteSaving}><X size={18}/></button></div><p className="admin-copy">{variantDeleteTarget.option_label}: {variantDeleteTarget.option_value} will be hidden from customers; inventory history is preserved.</p><div className="admin-form-actions"><button type="button" className="admin-button admin-button--outline" onClick={()=>setVariantDeleteTarget(null)} disabled={variantDeleteSaving}>Cancel</button><button type="button" className="admin-button admin-button--danger" disabled={variantDeleteSaving} onClick={async()=>{setVariantDeleteSaving(true);try{await deleteProductVariant(variantDeleteTarget.id, variantDeleteTarget.product_id, variantDeleteTarget.updated_at);setVariantRows((rows)=>rows.filter((item)=>item.id!==variantDeleteTarget.id));setVariantDeleteTarget(null);push('Variant deactivated.','success')}catch(cause){push(cause instanceof Error?cause.message:'Variant could not be deleted.','error')}finally{setVariantDeleteSaving(false)}}}>{variantDeleteSaving?'Deactivating…':'Deactivate variant'}</button></div></section></div>}</>
 }
 
 type ProductCampaignAdminRow = AdminProductCampaign
+
+function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}>{children}</div>
+}
+function Button({ children, onClick, disabled, variant = 'secondary', size }: { children: ReactNode; onClick?: () => void; disabled?: boolean; variant?: 'primary' | 'secondary'; size?: 'sm' }) {
+  return <button onClick={onClick} disabled={disabled} className={`rounded-lg font-semibold disabled:opacity-50 ${size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-3 py-2 text-sm'} ${variant === 'primary' ? 'bg-emerald-700 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}>{children}</button>
+}
+
+function MarketingManager() {
+  const [tab, setTab] = useState<'overview' | 'heroes' | 'campaigns' | 'banners' | 'schedule'>('overview')
+  const tabs = [
+    ['overview', 'Overview'], ['heroes', 'Heroes'], ['campaigns', 'Campaigns'], ['banners', 'Banners & Ads'], ['schedule', 'Schedule'],
+  ] as const
+  return <div className="space-y-4">
+    <div><p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">Marketing workspace</p><h1 className="mt-1 text-2xl font-bold text-slate-900">Promotions &amp; Marketing</h1><p className="mt-1 text-sm text-slate-500">Heroes, offers, banners and vendor requests managed from the live marketplace records.</p></div>
+    <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{tabs.map(([key, label]) => <button key={key} onClick={() => setTab(key)} className={`rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}>{label}</button>)}</div>
+    {tab === 'overview' ? <MarketingOverview onOpen={setTab} /> : null}
+    {tab === 'heroes' ? <Heroes /> : null}
+    {tab === 'campaigns' ? <HotDeals /> : null}
+    {tab === 'banners' ? <><Promotions /><VendorBannerRequests /></> : null}
+    {tab === 'schedule' ? <MarketingSchedule onOpen={setTab} /> : null}
+  </div>
+}
+
+function MarketingOverview({ onOpen }: { onOpen: (tab: 'overview' | 'heroes' | 'campaigns' | 'banners' | 'schedule') => void }) {
+  const [stats, setStats] = useState<Array<{ label: string; value: number }>>([])
+  const [error, setError] = useState('')
+  useEffect(() => { void getAdminMarketingOverview().then((summary) => setStats([
+    { label: 'Active campaigns', value: Number(summary.active_campaigns) }, { label: 'Scheduled campaigns', value: Number(summary.scheduled_campaigns) },
+    { label: 'Expired campaigns', value: Number(summary.expired_campaigns) }, { label: 'Draft campaigns', value: Number(summary.draft_campaigns) },
+    { label: 'Active homepage heroes', value: Number(summary.active_heroes) }, { label: 'Scheduled heroes', value: Number(summary.scheduled_heroes) },
+    { label: 'Published banners', value: Number(summary.published_banners) }, { label: 'Scheduled banners', value: Number(summary.scheduled_banners) },
+    { label: 'Pending vendor requests', value: Number(summary.pending_vendor_requests) }, { label: 'Returned requests', value: Number(summary.returned_vendor_requests) },
+  ])).catch((cause) => setError(cause instanceof Error ? cause.message : 'Live marketing summary could not be loaded.')) }, [])
+  return <div className="space-y-4">{error ? <Card className="p-4 text-sm text-red-700">{error}</Card> : null}<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stats.map((item) => <Card key={item.label} className="p-4"><p className="text-xs text-slate-500">{item.label}</p><p className="mt-2 text-2xl font-bold text-slate-900">{item.value}</p></Card>)}</div><div className="flex flex-wrap gap-2">{tabsMarketingLinks.map((item) => <Button key={item.key} variant="secondary" onClick={() => onOpen(item.key)}>{item.label}</Button>)}</div><Card className="p-4 text-sm text-slate-600">No impression, click or conversion metrics are shown because this installation does not currently collect those events.</Card></div>
+}
+
+const tabsMarketingLinks = [{ key: 'heroes' as const, label: 'Manage heroes' }, { key: 'campaigns' as const, label: 'Manage campaigns' }, { key: 'banners' as const, label: 'Manage banners & vendor requests' }, { key: 'schedule' as const, label: 'View schedule' }]
+
+function MarketingSchedule({ onOpen }: { onOpen: (tab: 'overview' | 'heroes' | 'campaigns' | 'banners' | 'schedule') => void }) {
+  const [rows, setRows] = useState<Array<{ type: string; title: string; status: string; starts: string; ends: string }>>([])
+  const [error, setError] = useState('')
+  const [filterType, setFilterType] = useState('all')
+  const [filterStatus, setFilterStatus] = useState('all')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  useEffect(() => { void Promise.all([listAdminProductCampaigns(), listAdminHeroesPage('', 0, 100), listAdminPromotionsPage('', 0, 100)]).then(([campaigns, heroes, promotions]) => {
+    const scheduled = [
+      ...campaigns.map((x: any) => ({ type: 'Campaign', title: x.display_title ?? x.name, status: x.status, starts: x.starts_at ?? '', ends: x.ends_at ?? '' })),
+      ...heroes.items.map((x: any) => ({ type: 'Hero', title: x.title, status: x.status, starts: x.start_date ?? '', ends: x.end_date ?? '' })),
+      ...promotions.items.map((x: any) => ({ type: 'Banner', title: x.title, status: x.status, starts: x.starts_at ?? x.start_date ?? '', ends: x.ends_at ?? x.end_date ?? '' })),
+    ].filter((x) => x.starts || x.ends).sort((a, b) => (a.starts || a.ends).localeCompare(b.starts || b.ends))
+    setRows(scheduled)
+  }).catch((cause) => setError(cause instanceof Error ? cause.message : 'Schedule could not be loaded.')) }, [])
+  const filtered = rows.filter((row) => {
+    const dateValue = row.starts || row.ends
+    const time = dateValue ? new Date(dateValue).getTime() : 0
+    return (filterType === 'all' || row.type.toLowerCase() === filterType)
+      && (filterStatus === 'all' || row.status === filterStatus)
+      && (!dateFrom || time >= new Date(`${dateFrom}T00:00:00`).getTime())
+      && (!dateTo || time <= new Date(`${dateTo}T23:59:59`).getTime())
+  })
+  return <Card className="overflow-x-auto p-4">{error ? <p className="text-sm text-red-700">{error}</p> : <><div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"><label className="text-xs text-slate-500">Type<select className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" value={filterType} onChange={(event) => setFilterType(event.target.value)}><option value="all">All types</option><option value="hero">Heroes</option><option value="banner">Banners</option><option value="campaign">Campaigns</option></select></label><label className="text-xs text-slate-500">Status<select className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)}><option value="all">All statuses</option>{[...new Set(rows.map((row) => row.status))].map((status) => <option key={status} value={status}>{status}</option>)}</select></label><label className="text-xs text-slate-500">From<input className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label><label className="text-xs text-slate-500">To<input className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label></div><table className="w-full text-left text-sm"><thead><tr className="text-xs text-slate-500"><th className="p-2">Type</th><th className="p-2">Name</th><th className="p-2">Status</th><th className="p-2">Starts</th><th className="p-2">Ends</th><th className="p-2">Manage</th></tr></thead><tbody>{filtered.map((row, i) => <tr key={`${row.type}-${i}`} className="border-t border-slate-100"><td className="p-2">{row.type}</td><td className="p-2 font-medium">{row.title}</td><td className="p-2">{row.status}</td><td className="p-2">{row.starts ? new Date(row.starts).toLocaleString() : '—'}</td><td className="p-2">{row.ends ? new Date(row.ends).toLocaleString() : '—'}</td><td className="p-2"><button className="text-xs font-semibold text-emerald-800 underline" onClick={() => onOpen(row.type === 'Hero' ? 'heroes' : row.type === 'Campaign' ? 'campaigns' : 'banners')}>Open manager</button></td></tr>)}{!filtered.length ? <tr><td colSpan={6} className="p-6 text-center text-slate-500">No marketing content matches these filters.</td></tr> : null}</tbody></table></>}</Card>
+}
+
+function VendorBannerRequests() {
+  const [rows, setRows] = useState<AdminVendorBannerRequest[]>([])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const load = async () => { try { setRows(await listAdminVendorBannerRequests()); setError('') } catch (cause) { setError(cause instanceof Error ? cause.message : 'Vendor requests could not be loaded.') } }
+  useEffect(() => { void load() }, [])
+  const decide = async (row: AdminVendorBannerRequest, status: 'under_review' | 'approved' | 'rejected' | 'changes_requested') => {
+    const reason = ['rejected', 'changes_requested'].includes(status) ? window.prompt(status === 'rejected' ? 'Reason for rejection (required)' : 'Changes requested (required)') : undefined
+    if (['rejected', 'changes_requested'].includes(status) && !reason?.trim()) return
+    setBusy(row.id); try { await reviewAdminVendorBannerRequest(row.id, status, reason ?? undefined); await load() } catch (cause) { setError(cause instanceof Error ? cause.message : 'Request review failed.') } finally { setBusy(null) }
+  }
+  const backendOrigin = API_BASE_URL.replace(/\/api\/v1$/, '')
+  const imageUrl = (value: string) => value.startsWith('/files/') ? `${backendOrigin}${value}` : value
+  return <section className="space-y-3"><div><h2 className="text-lg font-bold">Vendor homepage banner requests</h2><p className="text-sm text-slate-500">Approval converts the reviewed submission into a scheduled Promotion record.</p></div>{error ? <Card className="p-3 text-sm text-red-700">{error}</Card> : null}{rows.map((row) => <Card key={row.id} className="grid gap-4 p-4 lg:grid-cols-[180px_1fr]">{row.desktop_image_url ? <img src={imageUrl(row.desktop_image_url)} alt="Vendor proposed banner" className="h-28 w-full rounded-lg object-cover" /> : null}<div><div className="flex flex-wrap justify-between gap-2"><div><h3 className="font-semibold">{row.title} · {row.seller?.shopName ?? 'Vendor'}</h3><p className="text-xs text-slate-500">{row.status} · {row.placement} · {new Date(row.starts_at).toLocaleString()} – {new Date(row.ends_at).toLocaleString()}</p></div><span className="text-xs text-slate-600">{row.cta_text} → {row.cta_destination}</span></div><p className="mt-2 text-sm">{row.description}</p>{row.admin_feedback ? <p className="mt-2 text-sm text-amber-700">Feedback: {row.admin_feedback}</p> : null}<div className="mt-3 flex flex-wrap gap-2">{row.status === 'submitted' ? <Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'under_review')}>Start review</Button> : null}{['submitted', 'under_review'].includes(row.status) ? <><Button size="sm" variant="primary" disabled={busy === row.id} onClick={() => void decide(row, 'approved')}>Approve &amp; schedule</Button><Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'changes_requested')}>Request changes</Button><Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'rejected')}>Reject</Button></> : null}</div><details className="mt-2 text-xs"><summary className="cursor-pointer">Submission history</summary><ul className="mt-2 space-y-1">{(row.history ?? []).map((event: any, i: number) => <li key={i}>{event.action} · {event.created_at} {event.reason ? `· ${event.reason}` : ''}</li>)}</ul></details></div></Card>)}{!rows.length && !error ? <Card className="p-6 text-center text-sm text-slate-500">No vendor homepage banner requests.</Card> : null}</section>
+}
 
 function HotDeals() {
   const { push } = useToast()
@@ -973,7 +1057,6 @@ function HotDeals() {
       const payload = {
         name: campaignName.trim(),
         campaign_type: campaignType,
-        status: 'active',
         display_title: campaignTitle.trim(),
         description: campaignDescription.trim() || null,
         discount_percent: ['flash_sale','seasonal','custom'].includes(campaignType) ? Number(campaignDiscount) : 0,
@@ -1209,6 +1292,307 @@ function Pagination({ page, pageSize, total, onPage, onPageSize }: { page: numbe
   return <div className="admin-pagination"><span>{total ? `${page * pageSize + 1}–${Math.min(total, (page + 1) * pageSize)} of ${total}` : '0 results'}</span><label>Rows <select value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))}><option value={10}>10</option><option value={12}>12</option></select></label><button className="admin-icon-button" aria-label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)}><ChevronLeft size={15} /></button><span>Page {page + 1} / {pages}</span><button className="admin-icon-button" aria-label="Next page" disabled={page + 1 >= pages} onClick={() => onPage(page + 1)}><ChevronRight size={15} /></button></div>
 }
 
+type LifecycleDialog = {
+  kind: 'transition_order' | 'transition_suborder' | 'customer_confirmation' | 'platform_acceptance' | 'platform_decline' | 'takeover' | 'review' | 'close_stock' | 'consolidate' | 'stock_unavailable' | 'stock_available'
+  label: string
+  targets?: string[]
+  suborderId?: string
+  requestId?: string
+  reportId?: string
+  itemId?: string
+  approve?: boolean
+}
+
+function OrderLifecyclePanel({ orderId, management, pickups, batches, onChanged }: {
+  orderId: string
+  management: AdminOrderManagement | null
+  pickups: any[]
+  batches: any[]
+  onChanged: () => void
+}) {
+  const { push } = useToast()
+  const [dialog, setDialog] = useState<LifecycleDialog | null>(null)
+  const [reason, setReason] = useState('')
+  const [target, setTarget] = useState('')
+  const [idempotencyKey, setIdempotencyKey] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [confirmationOutcome, setConfirmationOutcome] = useState<'confirmed' | 'declined' | 'not_reachable'>('confirmed')
+  const [takeoverItemId, setTakeoverItemId] = useState('')
+  const [takeoverQuantity, setTakeoverQuantity] = useState('1')
+  const [sourceProductId, setSourceProductId] = useState('')
+  const [sourceVariantId, setSourceVariantId] = useState('')
+  const [sourceReference, setSourceReference] = useState('')
+  const [sourcingCost, setSourcingCost] = useState('')
+  const [sellingPrice, setSellingPrice] = useState('')
+  const [takeoverQuote, setTakeoverQuote] = useState<any>(null)
+  const [quoteBusy, setQuoteBusy] = useState(false)
+
+  function openDialog(next: LifecycleDialog) {
+    if (next.kind === 'transition_order' || next.kind === 'transition_suborder') {
+      if (!next.targets?.length) { push('This status has no further transitions.', 'error'); return }
+    }
+    setDialog(next)
+    setReason('')
+    setTarget(next.targets?.[0] ?? '')
+    setIdempotencyKey(createAdminIdempotencyKey(next.kind))
+    setConfirmationOutcome('confirmed')
+    setTakeoverItemId(next.itemId ?? '')
+    setTakeoverQuantity('1')
+    setSourceProductId('')
+    setSourceVariantId('')
+    setSourceReference('')
+    setSourcingCost('')
+    setSellingPrice('')
+    setTakeoverQuote(null)
+    setQuoteBusy(false)
+    setError(null)
+  }
+
+  async function loadTakeoverQuote() {
+    if (!sourceProductId.trim() || quoteBusy) return
+    setQuoteBusy(true)
+    setError(null)
+    try {
+      const quote = await getAdminTakeoverQuote(orderId, {
+        productId: sourceProductId.trim(),
+        variantId: sourceVariantId.trim() || undefined,
+      })
+      setTakeoverQuote(quote)
+      if (!sellingPrice.trim()) setSellingPrice(String(quote.unit_price ?? ''))
+    } catch (cause) {
+      setTakeoverQuote(null)
+      setError(cause instanceof Error ? cause.message : 'The takeover price could not be quoted.')
+    } finally { setQuoteBusy(false) }
+  }
+
+  async function submitDialog() {
+    if (!dialog || busy) return
+    const cleanReason = reason.trim()
+    if (cleanReason.length < 3) { setError('Enter a reason of at least 3 characters.'); return }
+    if ((dialog.kind === 'transition_order' || dialog.kind === 'transition_suborder') && !target) { setError('Choose a target status.'); return }
+    const quantity = Number(takeoverQuantity)
+    if (dialog.kind === 'takeover') {
+      if (!takeoverItemId) { setError('Select the item to take over.'); return }
+      if (!Number.isInteger(quantity) || quantity < 1) { setError('Enter a whole takeover quantity of at least 1.'); return }
+      if (!sourceProductId.trim()) { setError('Enter the source product id.'); return }
+      if (sourceReference.trim().length < 3) { setError('Enter the confirmed source reference.'); return }
+      if (!sourcingCost.trim() || !Number.isFinite(Number(sourcingCost)) || Number(sourcingCost) < 0) { setError('Enter a valid sourcing cost.'); return }
+      if (!sellingPrice.trim() || !Number.isFinite(Number(sellingPrice)) || Number(sellingPrice) < 0) { setError('Enter a valid selling price.'); return }
+    }
+    setBusy(dialog.kind)
+    setError(null)
+    try {
+      if (dialog.kind === 'transition_order') await transitionAdminOrder(orderId, { target, reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'transition_suborder' && dialog.suborderId) await transitionAdminSuborder(dialog.suborderId, { target, reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'customer_confirmation') await recordAdminCustomerConfirmation(orderId, { outcome: confirmationOutcome, reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'platform_acceptance' && dialog.suborderId) await acceptAdminPlatformSuborder(dialog.suborderId, { reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'platform_decline' && dialog.suborderId) await declineAdminPlatformSuborder(dialog.suborderId, { reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'takeover') await createAdminPlatformTakeover(orderId, {
+        orderItemId: takeoverItemId,
+        quantity,
+        reason: cleanReason,
+        sourceReference: sourceReference.trim(),
+        sourceProductId: sourceProductId.trim(),
+        sourceVariantId: sourceVariantId.trim() || undefined,
+        sourcingCost: Number(sourcingCost),
+        sellingPrice: Number(sellingPrice),
+        idempotencyKey,
+      })
+      else if (dialog.kind === 'review' && dialog.requestId) await reviewAdminCancellationRequest(dialog.requestId, { approve: dialog.approve === true, reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'close_stock' && dialog.reportId) await closeAdminStockReport(dialog.reportId, { reason: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'consolidate') await consolidateAdminOrder(orderId, { note: cleanReason, idempotencyKey })
+      else if (dialog.kind === 'stock_unavailable' && dialog.itemId) await markAdminOrderItemStockUnavailable(dialog.itemId, cleanReason, idempotencyKey)
+      else if (dialog.kind === 'stock_available' && dialog.itemId) await clearAdminOrderItemStockUnavailable(dialog.itemId, cleanReason, idempotencyKey)
+      else throw new Error('This action is incomplete. Reopen the order and try again.')
+      push('Saved. The order event timeline has been refreshed.', 'success')
+      setDialog(null)
+      onChanged()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The lifecycle action could not be saved.')
+    } finally { setBusy(null) }
+  }
+
+  if (!management) return <div className="orders-workspace-section"><strong>Order lifecycle management</strong><p className="admin-copy">Lifecycle detail is not available for this order yet. Refresh the order workspace to load suborders, events and requests.</p></div>
+
+  const orderStatus = normalizeOrderStatus(management.order_status)
+  const orderTargets = allowedOrderTransitions(orderStatus)
+  const suborders = Array.isArray(management.suborders) ? management.suborders : []
+  const items = Array.isArray(management.items) ? management.items : []
+  const events = Array.isArray(management.timeline) && management.timeline.length ? management.timeline : (Array.isArray(management.events) ? management.events : [])
+  const requests = Array.isArray(management.cancellation_requests) ? management.cancellation_requests : []
+  const reports = Array.isArray(management.stock_reports) ? management.stock_reports : []
+  const payments = Array.isArray(management.payments) ? management.payments : []
+  const confirmation = management.customer_confirmation ?? {}
+  const takeovers = Array.isArray(management.platform_takeovers) ? management.platform_takeovers : []
+  const takeableItems = items.filter((item: any) => Number(item.remaining_quantity ?? item.quantity ?? 0) > 0)
+  const pickupRows = pickups.length ? pickups : (Array.isArray(management.pickups) ? management.pickups : [])
+  const batchRows = batches.length ? batches : (Array.isArray(management.batches) ? management.batches : [])
+  const allPickupsCollected = pickupRows.every((row: any) => ['picked_up', 'collected'].includes(normalizeOrderStatus(row.pickup_status ?? row.status)))
+  const canConsolidate = orderTargets.includes('ready_for_dispatch') && batchRows.length > 0 && allPickupsCollected
+  const isPendingRequest = (value: unknown) => ['pending', 'open', 'submitted', 'awaiting_review'].includes(normalizeOrderStatus(value))
+  const isOpenReport = (value: unknown) => !['closed', 'resolved', 'completed', 'cancelled'].includes(normalizeOrderStatus(value))
+  const isReadyPickup = (value: unknown) => normalizeOrderStatus(value) === 'ready_for_pickup'
+
+  return <>
+    <div className="orders-workspace-section">
+      <strong>Order lifecycle management</strong>
+      <p className="orders-workspace-note">Status changes, reviews and stock reports are recorded in the immutable event timeline below. Reasons are mandatory and every save sends an idempotency key.</p>
+      <div className="orders-workspace-toolbar">
+        <em className={statusClass(orderStatus)}>{statusLabel(orderStatus)}</em>
+        <span className="admin-copy">Customer: <em className={statusClass(normalizeOrderStatus(confirmation.status ?? 'pending'))}>{statusLabel(normalizeOrderStatus(confirmation.status ?? 'pending'))}</em></span>
+        <button type="button" className="admin-button admin-button--outline" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'customer_confirmation', label: `Record customer decision for ${management.order_number}` })}>Record customer decision</button>
+        <button type="button" className="admin-button admin-button--outline" disabled={!orderTargets.length || Boolean(busy)} onClick={() => openDialog({ kind: 'transition_order', label: `Change status for ${management.order_number}`, targets: orderTargets })}>Change order status</button>
+        <button type="button" className="admin-button admin-button--outline" disabled={!canConsolidate || Boolean(busy)} onClick={() => openDialog({ kind: 'consolidate', label: `Consolidate parcels for ${management.order_number}` })}>{busy === 'consolidate' ? 'Consolidating…' : 'Consolidate after pickup'}</button>
+      </div>
+      {confirmation.note && <small className="admin-copy">Customer confirmation note: {String(confirmation.note)}</small>}
+      {!orderTargets.length && <small className="admin-copy">This order is in a terminal status; no further transitions are allowed.</small>}
+      {!canConsolidate && <small className="admin-copy">Consolidation requires a delivery batch, an eligible order status and every vendor pickup collected.</small>}
+
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Suborder</th><th>Fulfilment owner</th><th>Acceptance</th><th>Status</th><th>Items</th><th>Action</th></tr></thead><tbody>
+        {suborders.length === 0 ? <tr><td colSpan={6}>No suborders recorded for this order.</td></tr> : suborders.map((suborder) => {
+          const status = normalizeOrderStatus(suborder.fulfillment_status ?? suborder.status)
+          const acceptance = normalizeOrderStatus(suborder.acceptance_status ?? 'pending')
+          const targets = allowedSuborderTransitions(status)
+          const isPlatform = normalizeOrderStatus(suborder.owner_key ?? suborder.owner_type ?? '') === 'platform'
+          const canPlatformDecide = isPlatform && acceptance === 'pending' && !['cancelled', 'delivered', 'returned', 'failed'].includes(status)
+          const reviewItem = items.find((item: any) => String(item.suborder_id ?? '') === String(suborder.id) && Number(item.remaining_quantity ?? item.quantity ?? 0) > 0)
+          return <tr key={suborder.id}>
+            <td><strong>{suborder.suborder_number ?? suborder.id}</strong></td>
+            <td>{isPlatform ? 'Platform' : suborder.shop_name ?? suborder.seller_name_snapshot ?? suborder.seller_id ?? 'Vendor'}</td>
+            <td><em className={statusClass(acceptance)}>{statusLabel(acceptance)}</em>{suborder.decline_reason ? <><br/><small className="admin-copy">{String(suborder.decline_reason)}</small></> : null}{suborder.accepted_at ? <><br/><small className="admin-copy">{formatDate(String(suborder.accepted_at))}</small></> : null}</td>
+            <td><em className={statusClass(status)}>{statusLabel(status)}</em></td>
+            <td>{(Array.isArray(suborder.items) ? suborder.items : []).length}</td>
+            <td><div className="admin-action-row">
+              {canPlatformDecide ? <>
+                <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'platform_acceptance', label: `Accept platform fulfilment for ${suborder.suborder_number ?? suborder.id}`, suborderId: suborder.id })}>Accept</button>
+                <button type="button" className="admin-small-button admin-small-button--danger" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'platform_decline', label: `Decline platform fulfilment for ${suborder.suborder_number ?? suborder.id}`, suborderId: suborder.id })}>Decline</button>
+              </> : null}
+              {acceptance === 'declined' && reviewItem ? <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'takeover', label: `Review unavailable fulfilment and take over one item`, suborderId: suborder.id, itemId: reviewItem.id })}>Review &amp; take over item</button> : null}
+              <button type="button" className="admin-small-button" disabled={!targets.length || Boolean(busy)} onClick={() => openDialog({ kind: 'transition_suborder', label: `Change suborder ${suborder.suborder_number ?? suborder.id}`, suborderId: suborder.id, targets })}>Change status</button>
+            </div></td>
+          </tr>
+        })}
+      </tbody></table></div>
+      {takeableItems.length > 0 && <div className="orders-workspace-toolbar"><small className="admin-copy">Item-level platform takeover records reason, source, cost, margin and customer approval when price or specification changes.</small><button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'takeover', label: `Take over an item from ${management.order_number}`, itemId: takeableItems[0]?.id })}>Take over item</button></div>}
+    </div>
+
+    <div className="orders-workspace-section">
+      <strong>Platform takeover history</strong>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Item</th><th>Status</th><th>Reason</th><th>Source</th><th>Price</th><th>Approval</th></tr></thead><tbody>
+        {takeovers.length === 0 ? <tr><td colSpan={6}>No platform takeovers recorded for this order.</td></tr> : takeovers.map((takeover: any) => {
+          const item = items.find((row: any) => String(row.id) === String(takeover.order_item_id))
+          const status = normalizeOrderStatus(takeover.status)
+          return <tr key={takeover.id ?? takeover.order_item_id}>
+            <td>{item?.product_name_snapshot ?? takeover.order_item_id ?? '—'}</td>
+            <td><em className={statusClass(status)}>{statusLabel(status)}</em></td>
+            <td>{takeover.reason ?? '—'}</td>
+            <td>{takeover.source_reference ?? '—'}{takeover.source_product_id ? <><br/><small className="admin-copy">{String(takeover.source_product_id)}</small></> : null}</td>
+            <td>{takeover.original_unit_price != null ? String(takeover.original_unit_price) : '—'} → {takeover.approved_unit_price != null ? String(takeover.approved_unit_price) : '—'}{takeover.margin != null ? ` · margin ${String(takeover.margin)}` : ''}</td>
+            <td>{takeover.customer_approval_required ? <><em className={statusClass(normalizeOrderStatus(takeover.status))}>{statusLabel(status)}</em>{takeover.customer_decision_note ? <><br/><small className="admin-copy">{String(takeover.customer_decision_note)}</small></> : null}</> : 'Not required'}</td>
+          </tr>
+        })}
+      </tbody></table></div>
+    </div>
+
+    <div className="orders-workspace-section">
+      <strong>Event timeline</strong>
+      <p className="orders-workspace-note">Read-only audit history. Previous and new values, actor, role, reason and timestamp are shown exactly as recorded.</p>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Previous</th><th>New</th><th>Reason</th></tr></thead><tbody>
+        {events.length === 0 ? <tr><td colSpan={7}>No lifecycle events recorded yet.</td></tr> : events.map((event: any) => {
+          const previous = normalizeOrderStatus(event.previous_status)
+          const next = normalizeOrderStatus(event.new_status)
+          return <tr key={event.id}>
+            <td>{event.created_at ? formatDate(String(event.created_at)) : '—'}</td>
+            <td>{event.actor_name ?? event.actor ?? event.actor_id ?? 'System'}</td>
+            <td>{statusLabel(event.actor_role ?? event.role)}</td>
+            <td>{statusLabel(event.action)}</td>
+            <td><em className={statusClass(previous)}>{statusLabel(previous)}</em></td>
+            <td><em className={statusClass(next)}>{statusLabel(next)}</em></td>
+            <td>{event.reason || '—'}</td>
+          </tr>
+        })}
+      </tbody></table></div>
+    </div>
+
+    <div className="orders-workspace-section">
+      <strong>Cancellation requests</strong>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Request</th><th>Item</th><th>Quantity</th><th>Reason</th><th>Status</th><th>Review</th></tr></thead><tbody>
+        {requests.length === 0 ? <tr><td colSpan={6}>No cancellation requests.</td></tr> : requests.map((request) => {
+          const status = normalizeOrderStatus(request.status)
+          const item = items.find((row: any) => String(row.id) === String(request.order_item_id))
+          return <tr key={request.id}>
+            <td>{request.created_at ? formatDate(String(request.created_at)) : '—'}</td>
+            <td>{item?.product_name_snapshot ?? request.product_name_snapshot ?? request.order_item_id ?? '—'}</td>
+            <td>{request.quantity ?? '—'}</td>
+            <td>{request.reason || '—'}</td>
+            <td><em className={statusClass(status)}>{statusLabel(status)}</em></td>
+            <td>{isPendingRequest(status) ? <div className="admin-action-row"><button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'review', label: `Approve cancellation request ${request.id}`, requestId: request.id, approve: true })}>Approve</button><button type="button" className="admin-small-button admin-small-button--danger" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'review', label: `Reject cancellation request ${request.id}`, requestId: request.id, approve: false })}>Reject</button></div> : '—'}</td>
+          </tr>
+        })}
+      </tbody></table></div>
+    </div>
+
+    <div className="orders-workspace-section">
+      <strong>Stock unavailability reports</strong>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Report</th><th>Product</th><th>Quantity</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        {reports.length === 0 ? <tr><td colSpan={6}>No stock unavailability reports.</td></tr> : reports.map((report) => {
+          const status = normalizeOrderStatus(report.status)
+          const item = items.find((row: any) => String(row.id) === String(report.order_item_id))
+          return <tr key={report.id}>
+            <td>{report.created_at ? formatDate(String(report.created_at)) : '—'}</td>
+            <td>{item?.product_name_snapshot ?? report.product_name_snapshot ?? report.order_item_id ?? '—'}</td>
+            <td>{report.quantity ?? '—'}</td>
+            <td>{report.reason || '—'}</td>
+            <td><em className={statusClass(status)}>{statusLabel(status)}</em></td>
+            <td>{isOpenReport(status) ? <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'close_stock', label: `Close stock report ${report.id}`, reportId: report.id })}>Close with reason</button> : '—'}</td>
+          </tr>
+        })}
+      </tbody></table></div>
+      {items.filter((item: any) => item.seller_id && item.suborder_id).length > 0 && <div className="orders-workspace-toolbar"><small className="admin-copy">Report stock issues against a vendor product; clearing the hold requires a reason too.</small>{items.filter((item: any) => item.seller_id && item.suborder_id).map((item: any) => <div key={item.id} className="admin-action-row"><strong>{item.product_name_snapshot ?? 'Product'}</strong>{item.stock_unavailable_at ? <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'stock_available', label: `Clear stock hold for ${item.product_name_snapshot ?? 'product'}`, itemId: item.id })}>Mark stock arranged</button> : <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => openDialog({ kind: 'stock_unavailable', label: `Report stock unavailable for ${item.product_name_snapshot ?? 'product'}`, itemId: item.id })}>Report out of stock</button>}</div>)}</div>}
+    </div>
+
+    <div className="orders-workspace-section">
+      <strong>Vendor pickups &amp; payments</strong>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Pickup / payment</th><th>Reference</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        {pickupRows.length === 0 && payments.length === 0 ? <tr><td colSpan={4}>No vendor pickups or payments recorded.</td></tr> : <>
+          {pickupRows.map((pickup: any, index: number) => {
+            const status = normalizeOrderStatus(pickup.pickup_status ?? pickup.status)
+            return <tr key={pickup.id ?? `pickup-${index}`}><td>Vendor pickup</td><td>{pickup.shop_name ?? pickup.seller_id ?? pickup.id ?? '—'}</td><td><em className={statusClass(status)}>{statusLabel(status)}</em></td><td>{isReadyPickup(status) ? <button type="button" className="admin-small-button" disabled={Boolean(busy)} onClick={() => void (async () => {
+              setBusy('pickup-' + pickup.id)
+              try { await markAdminVendorPickedUp(String(pickup.id), createAdminIdempotencyKey('vendor-pickup')); push('Vendor pickup marked collected.', 'success'); onChanged() }
+              catch (cause) { push(cause instanceof Error ? cause.message : 'Vendor pickup could not be collected.', 'error') }
+              finally { setBusy(null) }
+            })()}>Confirm collected</button> : '—'}</td></tr>
+          })}
+          {payments.map((payment: any, index: number) => <tr key={payment.id ?? `payment-${index}`}><td>Payment</td><td>{payment.provider ?? payment.method ?? payment.id ?? '—'}</td><td><em className={statusClass(normalizeOrderStatus(payment.status))}>{statusLabel(payment.status)}</em></td><td><small className="admin-copy">Existing record only</small></td></tr>)}
+        </>}
+      </tbody></table></div>
+      {normalizeOrderStatus(management.payment_method) === 'cod' && normalizeOrderStatus(management.payment_status) !== 'paid' && <small className="admin-copy">COD collection updates the existing pending payment from the Orders workspace; no new payment record is created.</small>}
+    </div>
+
+    {dialog && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation"><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-dialog-title"><div className="food-timing-top"><div className="food-timing-icon"><ClipboardList size={22}/></div><button type="button" className="admin-icon-button" aria-label="Close lifecycle dialog" disabled={Boolean(busy)} onClick={() => setDialog(null)}><X size={18}/></button></div><p className="admin-kicker">ORDER LIFECYCLE</p><h3 id="lifecycle-dialog-title">{dialog.label}</h3>
+      {(dialog.kind === 'transition_order' || dialog.kind === 'transition_suborder') && <label className="food-timing-field"><span>Target status <strong>*</strong></span><select value={target} onChange={(event) => setTarget(event.target.value)}>{(dialog.targets ?? []).map((option) => <option key={option} value={option}>{statusLabel(option)}</option>)}</select></label>}
+      {dialog.kind === 'customer_confirmation' && <label className="food-timing-field"><span>Customer outcome <strong>*</strong></span><select value={confirmationOutcome} onChange={(event) => setConfirmationOutcome(event.target.value as typeof confirmationOutcome)}><option value="confirmed">Confirmed</option><option value="declined">Declined</option><option value="not_reachable">Not reachable</option></select></label>}
+      {(dialog.kind === 'platform_acceptance' || dialog.kind === 'platform_decline') && <p className="admin-copy">This decision applies only to this PLATFORM fulfilment group. The customer confirmation and other Suborders remain independent.</p>}
+      {dialog.kind === 'takeover' && <>
+        <label className="food-timing-field"><span>Item to take over <strong>*</strong></span><select value={takeoverItemId} onChange={(event) => setTakeoverItemId(event.target.value)}><option value="">Select an item</option>{takeableItems.map((item: any) => <option key={item.id} value={item.id}>{item.product_name_snapshot ?? 'Product'} · {Number(item.remaining_quantity ?? item.quantity ?? 0)} remaining</option>)}</select></label>
+        <label className="food-timing-field"><span>Quantity <strong>*</strong></span><input type="number" min={1} max={99} value={takeoverQuantity} onChange={(event) => setTakeoverQuantity(event.target.value)} /></label>
+        <label className="food-timing-field"><span>Source reference <strong>*</strong></span><input value={sourceReference} onChange={(event) => setSourceReference(event.target.value)} placeholder="Supplier invoice, warehouse bin or confirmed source" /></label>
+        <label className="food-timing-field"><span>Source product id <strong>*</strong></span><input value={sourceProductId} onChange={(event) => { setSourceProductId(event.target.value); setTakeoverQuote(null) }} placeholder="UUID of the confirmed source product" /></label>
+        <label className="food-timing-field"><span>Source variant id</span><input value={sourceVariantId} onChange={(event) => { setSourceVariantId(event.target.value); setTakeoverQuote(null) }} placeholder="Optional variant UUID" /></label>
+        <button type="button" className="admin-small-button" disabled={!sourceProductId.trim() || quoteBusy} onClick={() => void loadTakeoverQuote()}>{quoteBusy ? 'Quoting…' : 'Load quoted price'}</button>
+        {takeoverQuote && <p className="admin-copy">{String(takeoverQuote.product_name ?? 'Source')} · {String(takeoverQuote.sku ?? '')} · quoted {String(takeoverQuote.unit_price ?? '')} {String(takeoverQuote.currency ?? '')}</p>}
+        <label className="food-timing-field"><span>Sourcing cost <strong>*</strong></span><input type="number" min={0} step="0.01" value={sourcingCost} onChange={(event) => setSourcingCost(event.target.value)} /></label>
+        <label className="food-timing-field"><span>Selling price <strong>*</strong></span><input type="number" min={0} step="0.01" value={sellingPrice} onChange={(event) => setSellingPrice(event.target.value)} /></label>
+      </>}
+      <label className="food-timing-field"><span>{dialog.kind === 'consolidate' ? 'Consolidation note' : dialog.kind === 'customer_confirmation' ? 'Note' : 'Reason'} <strong>*</strong></span><textarea rows={4} minLength={3} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Record why this change is being made" /></label>
+      {error && <p role="alert" className="admin-copy">{error}</p>}
+      <div className="food-timing-actions"><button type="button" className="admin-button admin-button--outline" disabled={Boolean(busy)} onClick={() => setDialog(null)}>Cancel</button><button type="button" className="admin-button food-timing-submit" disabled={Boolean(busy) || reason.trim().length < 3 || (dialog.kind === 'takeover' && (!takeoverItemId || !sourceProductId.trim() || !sourceReference.trim() || !sourcingCost.trim() || !sellingPrice.trim()))} onClick={() => void submitDialog()}>{busy ? 'Saving…' : 'Save change'}</button></div>
+    </section></div>}
+  </>
+}
+
 function Orders() {
   const { push } = useToast(); const navigate = useNavigate(); const [items, setItems] = useState<(AdminOrder & { vendor_names: string[]; has_food_items: boolean })[]>([]); const [confirmationTarget, setConfirmationTarget] = useState<(AdminOrder & { vendor_names: string[]; has_food_items: boolean }) | null>(null); const [deliveryDate, setDeliveryDate] = useState(new Date().toLocaleDateString('en-CA')); const [deliveryStart, setDeliveryStart] = useState(''); const [deliveryEnd, setDeliveryEnd] = useState(''); const [deliveryNote, setDeliveryNote] = useState(''); const [confirmationDetails, setConfirmationDetails] = useState<Awaited<ReturnType<typeof getAdminOrderDetail>>[]>([]); const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]); const [readyItemIds, setReadyItemIds] = useState<string[]>([]); const [defaultDeliveryFee, setDefaultDeliveryFee] = useState(0); const [existingDeliveryBatchOrderIds, setExistingDeliveryBatchOrderIds] = useState<string[]>([]); const [deliveryFeeOverride, setDeliveryFeeOverride] = useState(''); const [feeAdjustmentReason, setFeeAdjustmentReason] = useState(''); const [confirmationLoading, setConfirmationLoading] = useState(false); const [search, setSearch] = useState(''); const [status, setStatus] = useState('all'); const [vendorId, setVendorId] = useState('all'); const [vendors, setVendors] = useState<AdminOrderVendor[]>([]); const [sort, setSort] = useState('created_at.desc'); const [page, setPage] = useState(0); const [pageSize, setPageSize] = useState(12); const [total, setTotal] = useState(0); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(true); const [updatingIds, setUpdatingIds] = useState<string[]>([]); const [deliveryCollectionTarget, setDeliveryCollectionTarget] = useState<(AdminOrder & { vendor_names: string[]; has_food_items: boolean }) | null>(null); const [deliveryCollectionItems, setDeliveryCollectionItems] = useState<{ id: string; name: string; quantity: number; amount: string }[]>([]); const [deliveryCollectionUnpaid, setDeliveryCollectionUnpaid] = useState(false); const [deliveryCollectionReason, setDeliveryCollectionReason] = useState('')
   const [driverAssignments, setDriverAssignments] = useState<Record<string, { driver_name: string; driver_phone: string; assignment_status: string; delivery_batch_number: string | null; products: { name: string; quantity: number }[] }[]>>({})
@@ -1216,7 +1600,7 @@ function Orders() {
   const [driverCashByOrder, setDriverCashByOrder] = useState<Record<string, any>>({})
   const [driverCashLoaded, setDriverCashLoaded] = useState(false)
   const [orderHasReadyBatch, setOrderHasReadyBatch] = useState<Record<string, boolean>>({})
-  const [workflowCounts, setWorkflowCounts] = useState<Record<string, number | null>>({ all: null, pending: null, waiting_vendor: null, ready_for_delivery: null, shipped: null, partially_delivered: null })
+  const [workflowCounts, setWorkflowCounts] = useState<Record<string, number | null>>({ all: null, pending: null, pending_confirmation: null, waiting_vendor: null, ready_for_dispatch: null, ready_for_delivery: null, shipped: null, out_for_delivery: null, partially_delivered: null })
   const [workflowCountsLoading, setWorkflowCountsLoading] = useState(true)
   const [workflowCountRevision, setWorkflowCountRevision] = useState(0)
   const [expandedFulfilmentOrderId, setExpandedFulfilmentOrderId] = useState<string | null>(null)
@@ -1241,6 +1625,7 @@ function Orders() {
   const [overdueVendorRows, setOverdueVendorRows] = useState<any[]>([])
   const [overdueVendorError, setOverdueVendorError] = useState<string | null>(null)
   const [waitedOverdueRows, setWaitedOverdueRows] = useState<string[]>([])
+  const [orderManagementRows, setOrderManagementRows] = useState<Record<string, AdminOrderManagement | null>>({})
   const loadRequestRef = useRef(0)
   const load = (quiet = false) => {
     const requestId = ++loadRequestRef.current
@@ -1321,7 +1706,7 @@ function Orders() {
   useEffect(() => {
     let current = true
     setWorkflowCountsLoading(true)
-    const stages = ['all', 'pending', 'waiting_vendor', 'ready_for_delivery', 'shipped', 'partially_delivered']
+    const stages = ['all', 'pending', 'pending_confirmation', 'waiting_vendor', 'ready_for_dispatch', 'ready_for_delivery', 'shipped', 'out_for_delivery', 'partially_delivered']
     void Promise.all(stages.map(async (stage) => [stage, await countAdminOrdersByWorkflow(stage, vendorId)] as const))
       .then((entries) => { if (current) { setWorkflowCounts(Object.fromEntries(entries)); setWorkflowCountsLoading(false) } })
       .catch(() => { if (current) { setWorkflowCounts({}); setWorkflowCountsLoading(false) } })
@@ -1371,9 +1756,11 @@ function Orders() {
     if (reason.length < 3) { push('Customer ke liye cancellation ki wajah kam az kam 3 characters honi chahiye.', 'error'); return }
     setCancelItemBusy(true)
     try {
-      const { data, error } = await (getAdminClient() as any).rpc('admin_cancel_order_item', { p_item_id: cancelItemTarget.item.id, p_reason: reason })
-      if (error) throw new Error(error.message)
-      setCancelItemResult(data ?? {})
+      const result = await cancelAdminOrderItem(cancelItemTarget.item.id, {
+        reason,
+        idempotencyKey: createAdminIdempotencyKey('item-cancel'),
+      })
+      setCancelItemResult(result ?? {})
       const detail = await getAdminOrderDetail(cancelItemTarget.orderId)
       setOrderDetailRows(current => ({ ...current, [cancelItemTarget.orderId]: detail.items }))
       refreshOrders(true)
@@ -1439,6 +1826,7 @@ function Orders() {
         delivery_note: deliveryNote,
         delivery_fee_override: override,
         fee_adjustment_reason: feeAdjustmentReason.trim() || null,
+        idempotencyKey: createAdminIdempotencyKey('order-confirm-batch'),
       })
       setItems((current) => current.map((row) => selectedOrderIds.includes(row.id) && row.order_status === 'pending' ? { ...row, order_status: 'confirmed' } : row))
       setConfirmationTarget(null)
@@ -1488,15 +1876,23 @@ function Orders() {
     if (isPartialCollection && !deliveryCollectionUnpaid) { push('Tick “Allow unpaid balance” to deliver this order with an outstanding amount.', 'error'); return }
     if (isPartialCollection && !deliveryCollectionReason.trim()) { push('A reason is required when the collected amount is less than the order total.', 'error'); return }
     setUpdatingIds((current) => [...current, order.id])
+    let noteSaved = true
     try {
-      await saveDeliveryCollection(order.id, amounts)
-      if (isPartialCollection) await addOrderNote(order.id, `Partial cash collection: PKR ${collected.toLocaleString('en-PK')} received out of PKR ${orderTotal.toLocaleString('en-PK')}. Outstanding: PKR ${(orderTotal - collected).toLocaleString('en-PK')}. Reason: ${deliveryCollectionReason.trim()}`)
-      const paymentStatus = isPartialCollection ? 'pending' : 'paid'
-      // Delivery/order status and customer notifications are owned by the batch/driver workflow.
-      // Only claim what this action actually persisted.
-      setItems((current: (AdminOrder & { vendor_names: string[]; has_food_items: boolean })[]) => current.map((row) => row.id === order.id ? { ...row, payment_status: paymentStatus } : row))
+      const result = await saveDeliveryCollection(order.id, amounts, createAdminIdempotencyKey('cod-collection'))
+      const persistedStatus = normalizeOrderStatus(result?.order_payment_status)
+      // Reflect only the status returned by the central COD endpoint; never infer
+      // or fabricate a payment locally.
+      if (persistedStatus) setItems((current: (AdminOrder & { vendor_names: string[]; has_food_items: boolean })[]) => current.map((row) => row.id === order.id ? { ...row, payment_status: persistedStatus as AdminOrder['payment_status'] } : row))
+      if (isPartialCollection) {
+        try {
+          await addOrderNote(order.id, `Partial cash collection: PKR ${collected.toLocaleString('en-PK')} received out of PKR ${orderTotal.toLocaleString('en-PK')}. Outstanding: PKR ${(orderTotal - collected).toLocaleString('en-PK')}. Reason: ${deliveryCollectionReason.trim()}`)
+        } catch { noteSaved = false }
+      }
       setDeliveryCollectionTarget(null)
-      push(isPartialCollection ? 'Partial COD collection saved. The remaining balance is still unpaid. Delivery and customer notification are handled by the delivery workflow.' : 'COD collection saved and payment marked paid. Delivery and customer notification are handled by the delivery workflow.', 'success')
+      const replayNote = result?.replayed ? ' This was already recorded; no duplicate payment was created.' : ''
+      const statusNote = persistedStatus ? ` Payment status: ${statusLabel(persistedStatus)}.` : ''
+      const noteWarning = noteSaved ? '' : ' The partial-collection note could not be saved; refresh and add it manually.'
+      push(`COD collection saved.${statusNote}${replayNote}${noteWarning} Delivery and customer notification are handled by the delivery workflow.`, noteSaved ? 'success' : 'error')
     } catch (cause) { push(cause instanceof Error ? cause.message : 'Delivery collection could not be saved.', 'error') }
     finally { setUpdatingIds((current) => current.filter((id) => id !== order.id)) }
   }
@@ -1533,7 +1929,7 @@ function Orders() {
     setItems((current) => status === 'pending' ? current.filter((item) => item.id !== order.id) : current.map((item) => item.id === order.id ? { ...item, order_status: 'cancelled' } : item))
     if (status === 'pending') setTotal((current) => Math.max(0, current - 1))
     try {
-      await rejectAdminOrder(order.id)
+      await rejectAdminOrder(order.id, createAdminIdempotencyKey('order-reject'))
       push('Order rejected. Customer email notification requested.', 'success')
     } catch (cause) {
       setItems((current) => mergeRowsById(current, [{ ...order, order_status: previousStatus }]))
@@ -1545,17 +1941,16 @@ function Orders() {
   }
   async function resolveOverdueOrderId(row: any): Promise<string> { if (row.order_id || row.id) return String(row.order_id ?? row.id); const { data, error } = await (getAdminClient() as any).from('orders').select('id').eq('order_number', row.order_number).maybeSingle(); if (error) throw new Error(error.message); if (!data?.id) throw new Error('Order could not be found for this overdue pickup.'); return String(data.id) }
   async function sendOverdueReadyItems(row: any) { try { const orderId = await resolveOverdueOrderId(row); navigate('/admin/orders/' + orderId) } catch (cause) { push(cause instanceof Error ? cause.message : 'Could not open the follow-up delivery flow.', 'error') } }
-  async function toggleOrderFulfilment(orderId: string) {
-    if (expandedFulfilmentOrderId === orderId) { setExpandedFulfilmentOrderId(null); return }
-    setExpandedFulfilmentOrderId(orderId)
+  async function loadOrderFulfilment(orderId: string, quiet = false) {
     setFulfilmentLoading(current => ({ ...current, [orderId]: true }))
     setOrderPickupErrors(current => { const next = { ...current }; delete next[orderId]; return next })
     try {
-      const [detail, driversResult, deliveryBatches, cashResult] = await Promise.all([
+      const [detail, driversResult, deliveryBatches, cashResult, management] = await Promise.all([
         getAdminOrderDetail(orderId),
         (getAdminClient() as any).rpc('admin_list_approved_drivers'),
         listOrderDeliveryBatches(orderId),
-        (getAdminClient() as any).rpc('admin_list_driver_cash_reconciliation')
+        (getAdminClient() as any).rpc('admin_list_driver_cash_reconciliation'),
+        getAdminOrderManagement(orderId).catch(() => null),
       ])
       if (driversResult.error) throw new Error('Approved drivers could not be loaded: ' + driversResult.error.message)
       // Refresh driver COD at the moment the order workspace opens so cash
@@ -1568,6 +1963,7 @@ function Orders() {
         setDriverCashByOrder(current => ({ ...current, [orderId]: cashByOrder[orderId] ?? [] }))
         setDriverCashLoaded(true)
       }
+      setOrderManagementRows(current => ({ ...current, [orderId]: management }))
       setOrderDetailRows(current => ({ ...current, [orderId]: detail.items }))
       const remainingItemIds = new Set(detail.items.filter((item: any) => !['delivered', 'cancelled'].includes(String(item.delivery_status ?? '').toLowerCase()) && item.vendor_fulfillment_status !== 'cancelled').map((item: any) => String(item.id)))
       setOrderHasReadyBatch(current => ({ ...current, [orderId]: remainingItemIds.size > 0 && deliveryBatches.some((batch: any) => batch.status === 'scheduled' && (batch.delivery_batch_items ?? []).some((batchItem: any) => remainingItemIds.has(String(batchItem.order_item_id)))) }))
@@ -1592,21 +1988,26 @@ function Orders() {
           setCombinedCandidates(current => ({ ...current, [orderId]: candidates.filter((candidate: any) => ['confirmed', 'partially_delivered'].includes(candidate.order_status) && candidate.id !== orderId) }))
           setCombinedSelections(current => ({ ...current, [orderId]: [orderId] }))
         } catch (cause) {
-          push(cause instanceof Error ? 'Other customer orders could not be loaded: ' + cause.message : 'Other customer orders could not be loaded.', 'error')
+          if (!quiet) push(cause instanceof Error ? 'Other customer orders could not be loaded: ' + cause.message : 'Other customer orders could not be loaded.', 'error')
           setCombinedCandidates(current => ({ ...current, [orderId]: [] }))
         }
       }
     } catch (cause) {
-      push(cause instanceof Error ? cause.message : 'Order fulfilment could not be loaded.', 'error')
+      if (!quiet) push(cause instanceof Error ? cause.message : 'Order fulfilment could not be loaded.', 'error')
     } finally {
       setFulfilmentLoading(current => ({ ...current, [orderId]: false }))
     }
+  }
+  async function toggleOrderFulfilment(orderId: string) {
+    if (expandedFulfilmentOrderId === orderId) { setExpandedFulfilmentOrderId(null); return }
+    setExpandedFulfilmentOrderId(orderId)
+    await loadOrderFulfilment(orderId)
   }
   async function collectOrderVendorPickup(orderId: string, pickupId: string) {
     setFulfilmentBusy(pickupId)
     let collectionSaved = false
     try {
-      await markAdminVendorPickedUp(pickupId)
+      await markAdminVendorPickedUp(pickupId, createAdminIdempotencyKey('vendor-pickup'))
       collectionSaved = true
       const selectedPickup = (orderPickupRows[orderId] ?? []).find((pickup: any) => pickup.pickup_id === pickupId)
       const pickedSellerId = selectedPickup?.seller_id ? String(selectedPickup.seller_id) : null
@@ -1644,14 +2045,19 @@ function Orders() {
     } finally { setFulfilmentBusy(null) }
   }
   async function updateOrderItemStockHold(orderId: string, item: any, unavailable: boolean) {
+    const reason = window.prompt(
+      unavailable
+        ? `Why is ${item.product_name_snapshot} unavailable? This reason is recorded in the order timeline.`
+        : `Why is ${item.product_name_snapshot} available again? This reason is recorded in the order timeline.`,
+      unavailable ? 'Out of stock after order confirmation. Arrange within 7 days.' : 'Stock arranged and ready for delivery.'
+    )?.trim()
+    if (!reason || reason.length < 3) { push('Enter a stock reason of at least 3 characters.', 'error'); return }
     setFulfilmentBusy('stock-' + item.id)
     try {
-      const rpc = unavailable ? 'admin_mark_order_item_stock_unavailable' : 'admin_clear_order_item_stock_unavailable'
-      const args = unavailable ? { p_item_id: item.id, p_note: 'Out of stock after order confirmation. Arrange within 7 days.' } : { p_item_id: item.id }
-      const { error: rpcError } = await (getAdminClient() as any).rpc(rpc, args)
-      if (rpcError) throw new Error(rpcError.message)
-      const detail = await getAdminOrderDetail(orderId)
-      setOrderDetailRows(current => ({ ...current, [orderId]: detail.items }))
+      const idempotencyKey = createAdminIdempotencyKey(unavailable ? 'stock-unavailable' : 'stock-available')
+      if (unavailable) await markAdminOrderItemStockUnavailable(item.id, reason, idempotencyKey)
+      else await clearAdminOrderItemStockUnavailable(item.id, reason, idempotencyKey)
+      await loadOrderFulfilment(orderId, true)
       push(unavailable ? 'Stock hold set. Admin can arrange this product for 7 days.' : 'Stock hold cleared. Product can be scheduled when ready.', 'success')
       refreshOrders(true)
     } catch (cause) {
@@ -1738,9 +2144,12 @@ function Orders() {
   const orderWorkflowTabs = [
     { value: 'all', label: 'All orders', detail: 'Complete queue' },
     { value: 'pending', label: 'Pending', detail: 'Needs confirmation' },
+    { value: 'pending_confirmation', label: 'Pending confirmation', detail: 'Awaiting admin confirmation' },
     { value: 'waiting_vendor', label: 'Vendor pickup', detail: 'Vendor prep & collection' },
+    { value: 'ready_for_dispatch', label: 'Ready for dispatch', detail: 'Collected and consolidated' },
     { value: 'ready_for_delivery', label: 'Batch & assign', detail: 'Confirmed / scheduled batch' },
     { value: 'shipped', label: 'In delivery', detail: 'Assigned / on route' },
+    { value: 'out_for_delivery', label: 'Out for delivery', detail: 'With rider' },
     { value: 'partially_delivered', label: 'Partial / follow-up', detail: 'Remaining items' },
   ] as const
   return <section className="admin-content orders-page">
@@ -1776,7 +2185,7 @@ function Orders() {
         <button type="button" className="admin-button admin-button--outline" disabled={!search.trim() && status === 'all' && vendorId === 'all' && sort === 'created_at.desc' && page === 0 && pageSize === 12} onClick={() => { setSearch(''); setStatus('all'); setVendorId('all'); setSort('created_at.desc'); setPage(0); setPageSize(12) }}>Clear filters</button>
       </div>
       <div className="orders-filter-controls" style={{ marginTop: 12 }}>
-          <select aria-label="Filter orders by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(0) }}><option value="all">All order statuses</option><option value="pending">Pending confirmation</option><option value="ready_for_delivery">Ready / confirmed or processing</option><option value="confirmed">Confirmed (exact status)</option><option value="waiting_vendor">Waiting vendor</option><option value="partially_delivered">Partially delivered</option><option value="processing">Ready for delivery</option><option value="shipped">On the way</option><option value="delivered">Delivered</option><option value="cancelled">Cancelled</option></select>
+          <select aria-label="Filter orders by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(0) }}><option value="all">All order statuses</option><option value="pending">Pending</option><option value="pending_confirmation">Pending confirmation</option><option value="confirmed">Confirmed</option><option value="processing">Processing</option><option value="ready_for_dispatch">Ready for dispatch</option><option value="ready_for_delivery">Batch & assign (workflow)</option><option value="waiting_vendor">Waiting vendor (workflow)</option><option value="shipped">Shipped</option><option value="out_for_delivery">Out for delivery</option><option value="partially_delivered">Partially delivered</option><option value="delivered">Delivered</option><option value="failed">Failed</option><option value="returned">Returned</option><option value="cancelled">Cancelled</option><option value="partially_cancelled">Partially cancelled</option></select>
           <select aria-label="Filter orders by vendor" value={vendorId} onChange={(event) => { setVendorId(event.target.value); setPage(0) }}><option value="all">All vendors / platform</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.shop_name}</option>)}</select>
           <select aria-label="Sort orders" value={sort} onChange={(event) => { setSort(event.target.value); setPage(0) }}><option value="created_at.desc">Newest first</option><option value="created_at.asc">Oldest first</option><option value="total.desc">Highest total</option><option value="total.asc">Lowest total</option></select>
         </div>
@@ -1830,6 +2239,7 @@ function Orders() {
                     <li><span>03</span><strong>Assign rider</strong><small>{(driverAssignments[order.id] ?? []).length ? `${driverAssignments[order.id].length} rider assignment(s)` : 'Disabled until a ready batch exists'}</small></li>
                     <li><span>04</span><strong>Cash collection</strong><small>{order.payment_status === 'paid' ? 'Payment complete' : order.order_status !== 'delivered' ? 'Available after delivery' : 'Confirm receipt from the driver'}</small></li>
                   </ol>
+                  <OrderLifecyclePanel orderId={order.id} management={orderManagementRows[order.id] ?? null} pickups={orderPickupRows[order.id] ?? []} batches={[]} onChanged={() => { void loadOrderFulfilment(order.id, true); refreshOrders(true) }} />
                   <div className="orders-workspace-section">
                     <strong>Cash collection · admin only</strong>
                     {(driverAssignments[order.id] ?? []).length ? (driverAssignments[order.id] ?? []).map((row, rowIndex) => <div key={row.delivery_batch_number || rowIndex} className="orders-workspace-row">
@@ -1882,7 +2292,7 @@ function Orders() {
       </div>
       <Pagination page={page} pageSize={pageSize} total={total} onPage={setPage} onPageSize={(size) => { setPage(0); setPageSize(size) }} />
     </>}
-    {cancelItemTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation"><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="cancel-item-title"><div className="food-timing-top"><div className="food-timing-icon"><X size={22}/></div><button type="button" className="admin-icon-button" onClick={() => { setCancelItemTarget(null); setCancelItemResult(null) }} aria-label="Close cancellation dialog"><X size={18}/></button></div><p className="admin-kicker">ITEM CANCELLATION</p><h3 id="cancel-item-title">Cancel {cancelItemTarget.item.product_name_snapshot} after the 7-day stock period?</h3><label className="food-timing-field"><span>Reason shown to the customer <strong>*</strong></span><textarea rows={4} minLength={3} value={cancelItemReason} onChange={event => setCancelItemReason(event.target.value)} placeholder="This item could not be arranged within the 7-day stock availability period." /></label>{cancelItemResult && <div className="food-timing-hint"><strong>Updated order total: {formatMoney(cancelItemResult.total ?? 0)}</strong><small style={{ display: 'block' }}>Amount reduced: {formatMoney(cancelItemResult.amount_reduced ?? 0)}</small>{cancelItemResult.order_cancelled && <p>The remaining order items were also cancelled.</p>}{cancelItemResult.refund_record_id && <p role="alert">Refund record: {cancelItemResult.refund_status} · {formatMoney(cancelItemResult.refund_amount ?? 0)}. Process the money return first, then update it in Refunds & Settlements.</p>}{cancelItemResult.goods_already_picked_up && <p role="alert">Goods are already at JTBazar. Please arrange their return.</p>}</div>}<div className="food-timing-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => setCancelItemTarget(null)}>Close</button><button type="button" className="admin-button food-timing-submit" disabled={cancelItemBusy || cancelItemReason.trim().length < 3} onClick={() => void confirmCancelItem()}>{cancelItemBusy ? 'Cancelling…' : 'Confirm item cancellation'}</button></div></section></div>}{deliveryCollectionTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation"><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="delivery-collection-title"><div className="food-timing-top"><div className="food-timing-icon"><Package size={23}/></div><button type="button" className="admin-icon-button" aria-label="Close delivery collection" onClick={() => setDeliveryCollectionTarget(null)}><X size={18}/></button></div><p className="admin-kicker">CASH COLLECTION · DELIVERY CHECK</p><h3 id="delivery-collection-title">Confirm amount received</h3><p className="food-timing-description">Enter the actual cash received from customer for each product in order <strong>{deliveryCollectionTarget.order_number}</strong>. Order will be marked delivered only when the total matches.</p><div className="food-timing-fields">{deliveryCollectionItems.map((item,index)=><label className="food-timing-field" key={item.id}><span>{item.name} · Qty {item.quantity}</span><input type="number" min="0" step="0.01" value={item.amount} onChange={(event) => setDeliveryCollectionItems((rows) => rows.map((row,i) => i === index ? { ...row, amount: event.target.value } : row))} /></label>)}<div className="food-timing-hint"><span>Order total: PKR {Number(deliveryCollectionTarget.total).toLocaleString('en-PK')} · Entered: PKR {deliveryCollectionTotal.toLocaleString('en-PK')} · Remaining: PKR {Math.max(0, Number(deliveryCollectionTarget.total)-deliveryCollectionTotal).toLocaleString('en-PK')}</span></div><label className="food-timing-unpaid-option"><input type="checkbox" checked={deliveryCollectionUnpaid} onChange={(event) => setDeliveryCollectionUnpaid(event.target.checked)} /><span><strong>Allow unpaid balance</strong><small>Order can be delivered while some cash remains outstanding.</small></span></label>{deliveryCollectionPartial && <label className="food-timing-field"><span>Reason for partial / unpaid collection <strong>*</strong></span><textarea required rows={3} value={deliveryCollectionReason} onChange={(event) => setDeliveryCollectionReason(event.target.value)} placeholder="Explain why the full order amount was not collected" /></label>}</div><div className="food-timing-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => setDeliveryCollectionTarget(null)}>Cancel</button><button type="button" className="admin-button food-timing-submit" disabled={updatingIds.includes(deliveryCollectionTarget.id) || deliveryCollectionItems.some((item) => item.amount.trim() === '') || deliveryCollectionTotal > Number(deliveryCollectionTarget.total) + 0.01 || (deliveryCollectionPartial && (!deliveryCollectionUnpaid || !deliveryCollectionReason.trim()))} onClick={() => void confirmDeliveryCollection()}>{updatingIds.includes(deliveryCollectionTarget.id) ? 'Saving…' : 'Save COD collection'}</button></div></section></div>}{confirmationTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !confirmationLoading) setConfirmationTarget(null) }}><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="delivery-confirm-title"><div className="food-timing-top"><div className="food-timing-icon"><Package size={23}/></div><button type="button" className="admin-icon-button" aria-label="Close delivery confirmation" disabled={confirmationLoading} onClick={() => setConfirmationTarget(null)}><X size={18}/></button></div><p className="admin-kicker">ORDER CONFIRMATION · DELIVERY PLAN</p><h3 id="delivery-confirm-title">Confirm and plan delivery</h3><p className="food-timing-description">Order <strong>{confirmationTarget.order_number}</strong>. Select any other orders belonging to this customer that you want to send in the same delivery. Orders will keep their own order numbers and accounts.</p>
+    {cancelItemTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation"><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="cancel-item-title"><div className="food-timing-top"><div className="food-timing-icon"><X size={22}/></div><button type="button" className="admin-icon-button" onClick={() => { setCancelItemTarget(null); setCancelItemResult(null) }} aria-label="Close cancellation dialog"><X size={18}/></button></div><p className="admin-kicker">ITEM CANCELLATION</p><h3 id="cancel-item-title">Cancel {cancelItemTarget.item.product_name_snapshot} after the 7-day stock period?</h3><label className="food-timing-field"><span>Reason shown to the customer <strong>*</strong></span><textarea rows={4} minLength={3} value={cancelItemReason} onChange={event => setCancelItemReason(event.target.value)} placeholder="This item could not be arranged within the 7-day stock availability period." /></label>{cancelItemResult && <div className="food-timing-hint">{cancelItemResult.replayed && <p>This cancellation was already applied; no duplicate change was created.</p>}<strong>Updated order total: {formatMoney(cancelItemResult.totals?.total ?? 0)}</strong><small style={{ display: 'block' }}>Parent status: {statusLabel(cancelItemResult.parent_status)}</small><small style={{ display: 'block' }}>Cancelled lines: {(Array.isArray(cancelItemResult.cancelled_lines) ? cancelItemResult.cancelled_lines : []).length || '—'}</small>{cancelItemResult.cancellation_request && <small style={{ display: 'block' }}>Cancellation request: {statusLabel(cancelItemResult.cancellation_request.status)} · {cancelItemResult.cancellation_request.reason || 'No reason recorded'}</small>}<small style={{ display: 'block' }}>No refund or payment record is created here. Handle the money return in Refunds &amp; Settlements after the physical return is processed.</small></div>}<div className="food-timing-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => setCancelItemTarget(null)}>Close</button><button type="button" className="admin-button food-timing-submit" disabled={cancelItemBusy || cancelItemReason.trim().length < 3} onClick={() => void confirmCancelItem()}>{cancelItemBusy ? 'Cancelling…' : 'Confirm item cancellation'}</button></div></section></div>}{deliveryCollectionTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation"><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="delivery-collection-title"><div className="food-timing-top"><div className="food-timing-icon"><Package size={23}/></div><button type="button" className="admin-icon-button" aria-label="Close delivery collection" onClick={() => setDeliveryCollectionTarget(null)}><X size={18}/></button></div><p className="admin-kicker">CASH COLLECTION · DELIVERY CHECK</p><h3 id="delivery-collection-title">Confirm amount received</h3><p className="food-timing-description">Enter the actual cash received from customer for each product in order <strong>{deliveryCollectionTarget.order_number}</strong>. Order will be marked delivered only when the total matches.</p><div className="food-timing-fields">{deliveryCollectionItems.map((item,index)=><label className="food-timing-field" key={item.id}><span>{item.name} · Qty {item.quantity}</span><input type="number" min="0" step="0.01" value={item.amount} onChange={(event) => setDeliveryCollectionItems((rows) => rows.map((row,i) => i === index ? { ...row, amount: event.target.value } : row))} /></label>)}<div className="food-timing-hint"><span>Order total: PKR {Number(deliveryCollectionTarget.total).toLocaleString('en-PK')} · Entered: PKR {deliveryCollectionTotal.toLocaleString('en-PK')} · Remaining: PKR {Math.max(0, Number(deliveryCollectionTarget.total)-deliveryCollectionTotal).toLocaleString('en-PK')}</span></div><label className="food-timing-unpaid-option"><input type="checkbox" checked={deliveryCollectionUnpaid} onChange={(event) => setDeliveryCollectionUnpaid(event.target.checked)} /><span><strong>Allow unpaid balance</strong><small>Order can be delivered while some cash remains outstanding.</small></span></label>{deliveryCollectionPartial && <label className="food-timing-field"><span>Reason for partial / unpaid collection <strong>*</strong></span><textarea required rows={3} value={deliveryCollectionReason} onChange={(event) => setDeliveryCollectionReason(event.target.value)} placeholder="Explain why the full order amount was not collected" /></label>}</div><div className="food-timing-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => setDeliveryCollectionTarget(null)}>Cancel</button><button type="button" className="admin-button food-timing-submit" disabled={updatingIds.includes(deliveryCollectionTarget.id) || deliveryCollectionItems.some((item) => item.amount.trim() === '') || deliveryCollectionTotal > Number(deliveryCollectionTarget.total) + 0.01 || (deliveryCollectionPartial && (!deliveryCollectionUnpaid || !deliveryCollectionReason.trim()))} onClick={() => void confirmDeliveryCollection()}>{updatingIds.includes(deliveryCollectionTarget.id) ? 'Saving…' : 'Save COD collection'}</button></div></section></div>}{confirmationTarget && <div className="admin-modal-backdrop food-timing-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !confirmationLoading) setConfirmationTarget(null) }}><section className="admin-modal food-timing-modal" role="dialog" aria-modal="true" aria-labelledby="delivery-confirm-title"><div className="food-timing-top"><div className="food-timing-icon"><Package size={23}/></div><button type="button" className="admin-icon-button" aria-label="Close delivery confirmation" disabled={confirmationLoading} onClick={() => setConfirmationTarget(null)}><X size={18}/></button></div><p className="admin-kicker">ORDER CONFIRMATION · DELIVERY PLAN</p><h3 id="delivery-confirm-title">Confirm and plan delivery</h3><p className="food-timing-description">Order <strong>{confirmationTarget.order_number}</strong>. Select any other orders belonging to this customer that you want to send in the same delivery. Orders will keep their own order numbers and accounts.</p>
       {confirmationLoading && <Loading/>}
       {!confirmationLoading && <><div className="admin-panel" style={{ marginBottom: 14 }}><strong>Other active orders from this customer</strong>{confirmationDetails.filter((detail) => detail.order.id !== confirmationTarget.id).length === 0 ? <p className="admin-copy">No other eligible orders were found.</p> : confirmationDetails.filter((detail) => detail.order.id !== confirmationTarget.id).map((detail) => <label key={detail.order.id} className="admin-check" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0' }}><input type="checkbox" checked={selectedOrderIds.includes(detail.order.id)} onChange={(event) => toggleConfirmationOrder(detail.order.id,event.target.checked)}/><span><strong>{detail.order.order_number}</strong> · {formatMoney(detail.order.total)}<small>{statusLabel(detail.order.order_status)} · {formatDate(detail.order.created_at)}</small></span></label>)}</div>
       <div className="admin-panel" style={{ marginBottom: 14 }}><strong>Products ready for the first delivery</strong><p className="admin-copy">JTBazar-stock products are selected automatically. Vendor products are selected only after the vendor marks them Ready and JTBazar confirms collection. Unticked products stay pending for a later free delivery.</p>{confirmationDetails.filter((detail) => selectedOrderIds.includes(detail.order.id)).flatMap((detail) => detail.items.filter((item: any) => (item.vendor_fulfillment_status as string) !== 'cancelled').map((item) => ({ ...item, orderNumber: detail.order.order_number }))).map((item) => <label key={item.id} className="admin-check" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 0' }}><input type="checkbox" checked={readyItemIds.includes(item.id)} disabled={(item.vendor_fulfillment_status as string) === 'cancelled' || (item.delivery_status as string) === 'cancelled' || item.delivery_status !== 'pending' || (!!item.seller_id && item.vendor_pickup_status !== 'picked_up')} onChange={(event) => toggleReadyItem(item.id,event.target.checked)}/><span>{item.product_name_snapshot}<small>{item.orderNumber} · Qty {item.quantity} · {formatMoney(item.line_total)} · {item.seller_id ? (item.vendor_pickup_status === 'picked_up' ? 'Vendor collected by JTBazar' : item.vendor_pickup_status === 'ready_for_pickup' ? 'Vendor ready — waiting for JTBazar collection' : 'Waiting for vendor') : 'JTBazar stock'} · {statusLabel(item.delivery_status)}</small></span></label>)}</div>
@@ -1920,7 +2330,7 @@ function VendorPickupQueue() {
     const itemSummary = (Array.isArray(row.items) ? row.items : []).map((item: any) => `${item.product_name || 'Product'} × ${item.quantity}`).join(', ') || 'items not available'
     if (!window.confirm(`Confirm JTBazar collected order ${row.order_number || ''} from ${row.shop_name || 'this vendor'}?\n\nItems: ${itemSummary}\n\nThis is vendor pickup collection only. It does not mark the customer delivery as complete.`)) return
     setBusy(row.pickup_id)
-    try { await markAdminVendorPickedUp(row.pickup_id); push('Vendor pickup marked collected. Delivery readiness is now available.', 'success'); await load(true) }
+    try { await markAdminVendorPickedUp(row.pickup_id, createAdminIdempotencyKey('vendor-pickup')); push('Vendor pickup marked collected. Delivery readiness is now available.', 'success'); await load(true) }
     catch (cause) { push(cause instanceof Error ? cause.message : 'Pickup could not be updated.', 'error') }
     finally { setBusy(null) }
   }
@@ -2002,13 +2412,22 @@ function formatVariantSnapshot(snapshot: unknown): string {
 
 function OrderDetailPage({ orderId }: { orderId: string }) {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null)
-  const [detail, setDetail] = useState<Awaited<ReturnType<typeof getAdminOrderDetail>> | null>(null); const [deliveries, setDeliveries] = useState<any[]>([]); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(true)
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof getAdminOrderDetail>> | null>(null)
+  const [management, setManagement] = useState<AdminOrderManagement | null>(null)
+  const [deliveries, setDeliveries] = useState<any[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
   const load = async () => {
     setLoading(true); setError(null)
     try {
-      const [nextDetail, nextDeliveries] = await Promise.all([getAdminOrderDetail(orderId), listOrderDeliveryBatches(orderId)])
+      const [nextDetail, nextDeliveries, nextManagement] = await Promise.all([
+        getAdminOrderDetail(orderId),
+        listOrderDeliveryBatches(orderId),
+        getAdminOrderManagement(orderId).catch(() => null),
+      ])
       setDetail(nextDetail)
       setDeliveries(nextDeliveries)
+      setManagement(nextManagement)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Order details could not be loaded.') }
     finally { setLoading(false) }
   }
@@ -2028,8 +2447,9 @@ function OrderDetailPage({ orderId }: { orderId: string }) {
     else groupedItems.push({ key, productName: String(item.product_name_snapshot ?? 'Unknown product'), rows: [item] })
   }
   return <section className="admin-content">
-    <div className="admin-page-heading no-print"><div><p className="admin-kicker">Orders &amp; fulfilment · Order detail</p><h2>{order.order_number}</h2><p className="admin-copy">Customer, delivery and fulfilment details for this order. Delivery history is read-only here.</p></div><div className="admin-action-row"><Link className="admin-button admin-button--outline" to="/admin/orders"><ArrowLeft size={15} /> All orders</Link><button className="admin-button" onClick={() => window.print()}><Printer size={15} /> Print order slip</button></div></div>
+    <div className="admin-page-heading no-print"><div><p className="admin-kicker">Orders &amp; fulfilment Â· {String((order as any).source ?? '').toLowerCase() === 'manual' ? 'Manual order detail' : 'Order detail'}</p><h2>{order.order_number}</h2><p className="admin-copy">{String((order as any).source ?? '').toLowerCase() === 'manual' ? `Source: ${statusLabel((order as any).manual_channel ?? 'manual')} · Created by: ${(order as any).created_by?.full_name ?? 'Admin'} · ` : ''}Customer, delivery and fulfilment details for this order.</p></div><div className="admin-action-row"><Link className="admin-button admin-button--outline" to={String((order as any).source ?? '').toLowerCase() === 'manual' ? '/admin/manual-orders' : '/admin/orders'}><ArrowLeft size={15} /> All orders</Link><button className="admin-button" onClick={() => window.print()}><Printer size={15} /> Print order slip</button></div></div>
     <div className="admin-grid-2 no-print"><div className="admin-panel"><div className="admin-panel-heading"><div><p className="admin-kicker">Buyer & delivery</p><h3>{order.customer_name}</h3></div><em className={statusClass(order.order_status)}>{statusLabel(order.order_status)}</em></div><p>{order.customer_email ?? 'No email'} · {order.customer_phone}</p><p className="admin-copy">{address}</p>{order.delivery_location_name && <div className="admin-callout"><MapPin size={15} /> Customer-selected map pin: <strong>{order.delivery_location_name}</strong></div>}{order.delivery_lat !== null && order.delivery_lng !== null && <small className="admin-copy">GPS coordinates: {Number(order.delivery_lat).toFixed(6)}, {Number(order.delivery_lng).toFixed(6)}{order.delivery_location_captured_at ? ` · Captured ${formatDate(order.delivery_location_captured_at)}` : ''}</small>}{order.delivery_lat !== null && order.delivery_lng !== null ? <><a className="admin-button admin-button--outline" href={`https://www.google.com/maps?q=${order.delivery_lat},${order.delivery_lng}`} target="_blank" rel="noreferrer">Open exact delivery pin in Maps</a><iframe title="Customer delivery location map" className="admin-order-location-map" loading="lazy" referrerPolicy="no-referrer-when-downgrade" src={`https://maps.google.com/maps?q=${order.delivery_lat},${order.delivery_lng}&z=15&output=embed`} /></> : address !== '—' ? <><a className="admin-button admin-button--outline" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`} target="_blank" rel="noreferrer">Find delivery address on Maps</a><iframe title="Customer delivery address map" className="admin-order-location-map" loading="lazy" referrerPolicy="no-referrer-when-downgrade" src={`https://maps.google.com/maps?q=${encodeURIComponent(address)}&z=14&output=embed`} /></> : <p className="admin-copy">No saved delivery coordinates or address were captured for this order.</p>}{order.expected_delivery_date && <div className="admin-callout"><span><strong>Expected delivery:</strong> {String(order.expected_delivery_date)}{order.delivery_window_start && order.delivery_window_end ? ` · ${String(order.delivery_window_start).slice(0,5)}–${String(order.delivery_window_end).slice(0,5)}` : ''}{order.delivery_note ? ` · ${order.delivery_note}` : ''}</span></div>}{order.customer_note && <p className="admin-callout">{order.customer_note}</p>}</div><div className="admin-panel"><p className="admin-kicker">Payment & totals</p><h3>{formatMoney(order.total)}</h3><p>{order.payment_method.toUpperCase()} · {order.payment_status}</p><p className="admin-copy">Subtotal {formatMoney(order.subtotal)} · Delivery {formatMoney(order.delivery_fee)} · Discount {formatMoney(order.discount_amount)}</p><small>Placed {formatDate(order.created_at)} · Updated {formatDate(order.updated_at)}</small></div></div>
+    <section className="admin-panel no-print" style={{ marginBottom: 22 }}><OrderLifecyclePanel orderId={order.id} management={management} pickups={Array.isArray(management?.pickups) ? management!.pickups : []} batches={Array.isArray(management?.batches) ? management!.batches : deliveries} onChanged={() => { void load() }} /></section>
     <section className="admin-panel no-print" style={{ marginBottom: 22 }}><div className="admin-panel-heading"><div><p className="admin-kicker">Delivery history</p><h3>Delivery batches</h3><p className="admin-copy">Read-only history. All actions remain on the Orders screen.</p></div></div>{deliveries.length === 0 ? <p className="admin-copy">No delivery batches created yet.</p> : deliveries.map((batch: any) => <div key={batch.batch_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 0', borderTop: '1px solid var(--admin-border, #e5e7eb)' }}><div><strong>{batch.batch_number || batch.batch_id}</strong><small style={{ display: 'block' }}>{(batch.delivery_batch_items ?? []).length} product(s) · Allocated fee {formatMoney(batch.fee_allocated ?? 0)} · Batch fee {formatMoney(batch.delivery_fee ?? 0)}</small>{batch.expected_delivery_date && <small style={{ display: 'block' }}>Expected {String(batch.expected_delivery_date)}{batch.delivery_window_start && batch.delivery_window_end ? ` · ${String(batch.delivery_window_start).slice(0,5)}–${String(batch.delivery_window_end).slice(0,5)}` : ''}</small>}</div><em className={statusClass(batch.status || 'scheduled')}>{statusLabel(batch.status || 'scheduled')}</em></div>)}</section>
     <article className="admin-order-slip">
       <header className="slip-brand"><div className="slip-brand__identity"><img className="slip-logo" src="/jtbazar-logo.webp" alt="JTBazar" /><small>ORDER PACKING SLIP</small></div><div className="slip-brand__order"><small>ORDER NUMBER</small><b>{order.order_number}</b></div></header>
@@ -2969,6 +3389,7 @@ function Promotions() {
   const [showForm, setShowForm] = useState(false)
   const [editingPromo, setEditingPromo] = useState<AdminPromotion | null>(null)
   const [promoImages, setPromoImages] = useState<string[]>([])
+  const [marketingCampaigns, setMarketingCampaigns] = useState<AdminProductCampaign[]>([])
   const [uploadingPromoImages, setUploadingPromoImages] = useState(false)
   const [reviewTarget, setReviewTarget] = useState<{ item: AdminPromotion; status: 'approved' | 'rejected' } | null>(null)
   const [reviewReason, setReviewReason] = useState('')
@@ -2994,6 +3415,7 @@ function Promotions() {
   }
 
   useEffect(load, [search, page, pageSize, activeTab])
+  useEffect(() => { void listAdminProductCampaigns().then(setMarketingCampaigns).catch(() => setMarketingCampaigns([])) }, [])
   useAutoRefresh(load)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -3015,6 +3437,7 @@ function Promotions() {
       priority: Number(data.get('priority') ?? 0),
       coupon_code: String(data.get('coupon_code') ?? '').trim() || null,
       discount_percent: data.get('discount_percent') ? Number(data.get('discount_percent')) : null,
+      linked_campaign_id: String(data.get('linked_campaign_id') ?? '') || null,
     }
     try {
       if (isVendorPromotion(editingPromo) && editingPromo) {
@@ -3033,6 +3456,7 @@ function Promotions() {
           show_on_launch: editingPromo.show_on_launch,
           status: editingPromo.status,
           rejection_reason: editingPromo.rejection_reason,
+          linked_campaign_id: editingPromo.linked_campaign_id ?? null,
         }, editingPromo.id)
         push(legacyVendorPlacement
           ? `Vendor campaign saved. Legacy placement “${legacyVendorPlacement}” was repaired to Vendor shop — top.`
@@ -3153,6 +3577,14 @@ function Promotions() {
                 <option value="banner">Homepage banner</option>
                 <option value="popup">Opening popup ad</option>
               </select>
+            </label>
+            <label>
+              Linked campaign (optional)
+              <select name="linked_campaign_id" defaultValue={editingPromo?.linked_campaign_id ?? ''} disabled={isVendorPromotion(editingPromo)}>
+                <option value="">General announcement banner</option>
+                {marketingCampaigns.map((campaign) => <option key={campaign.id} value={campaign.id}>{campaign.display_title} · {campaign.status}</option>)}
+              </select>
+              <small>A linked banner is hidden from customers whenever its campaign is paused, outside schedule, or archived.</small>
             </label>
             <label>
               Show on
@@ -3710,279 +4142,6 @@ function Finance() {
     {error && <ErrorState message={error} retry={()=>{loadBalances();loadRefunds();loadCandidates()}}/>}
   </section>
 }
-
-
-function ManualOrders() {
-  type ManualItem = { mode: 'catalog' | 'custom'; product_id: string; category_id: string; product_search: string; seller_id: string; product_name_snapshot: string; quantity: number; unit_price: number; seller_name_snapshot: string; sku_snapshot: string }
-  const emptyItem = (): ManualItem => ({ mode: 'catalog', product_id: '', category_id: '', product_search: '', seller_id: '', product_name_snapshot: '', quantity: 1, unit_price: 0, seller_name_snapshot: '', sku_snapshot: '' })
-  const { push } = useToast()
-  const [items, setItems] = useState<Record<string, unknown>[]>([])
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(0)
-  const [pageSize, setPageSize] = useState(12)
-  const [totalRecords, setTotalRecords] = useState(0)
-  const [products, setProducts] = useState<AdminProduct[]>([])
-  const [categories, setCategories] = useState<AdminCategory[]>([])
-  const [productsLoading, setProductsLoading] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [formOpen, setFormOpen] = useState(false)
-  const [editingOrderId, setEditingOrderId] = useState<string | null>(null)
-  const [customerName, setCustomerName] = useState('')
-  const [phone, setPhone] = useState('')
-  const [email, setEmail] = useState('')
-  const [address, setAddress] = useState('')
-  const [note, setNote] = useState('')
-  const [reference, setReference] = useState('')
-  const [source, setSource] = useState('whatsapp')
-  const [paymentMethod, setPaymentMethod] = useState('cod')
-  const [orderStatus, setOrderStatus] = useState('pending')
-  const [deliveryFee, setDeliveryFee] = useState('0')
-  const [discount, setDiscount] = useState('0')
-  const [paidAmount, setPaidAmount] = useState('0')
-  const [formItems, setFormItems] = useState<ManualItem[]>([emptyItem()])
-  const subtotal = formItems.reduce((sum, item) => sum + Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.unit_price) || 0), 0)
-  const total = Math.max(0, subtotal + (Number(deliveryFee) || 0) - (Number(discount) || 0))
-  const load = () => {
-    setLoading(true); setError(null)
-    void (async () => {
-      try {
-        const client = getAdminClient() as any
-        let query = client.from('manual_orders').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-        if (search.trim()) query = query.or(`manual_order_number.ilike.%${search.trim()}%,customer_name.ilike.%${search.trim()}%,customer_phone.ilike.%${search.trim()}%`)
-        const { data, error: queryError, count } = await query
-        if (queryError) throw new Error(queryError.message)
-        setItems((data ?? []) as Record<string, unknown>[])
-        setTotalRecords(count ?? 0)
-      } catch (cause) { setError(cause instanceof Error ? cause.message : 'Manual orders could not be loaded.') }
-      finally { setLoading(false) }
-    })()
-  }
-  const loadProducts = () => { setProductsLoading(true); void listAdminProducts('').then(setProducts).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Products could not be loaded.')).finally(() => setProductsLoading(false)) }
-  const editManualOrder = async (row: Record<string, unknown>) => {
-    const id = String(row.id ?? '')
-    if (!id) { push('Order ID missing; this record cannot be edited.', 'error'); return }
-    setError(null)
-    try {
-      const client = getAdminClient() as any
-      const [orderResult, itemResult] = await Promise.all([
-        client.from('manual_orders').select('*').eq('id', id).single(),
-        client.from('manual_order_items').select('*').eq('manual_order_id', id).order('created_at')
-      ])
-      if (orderResult.error) throw new Error(orderResult.error.message)
-      if (itemResult.error) throw new Error(itemResult.error.message)
-      const order = orderResult.data as Record<string, unknown>
-      setEditingOrderId(id)
-      setCustomerName(String(order.customer_name ?? ''))
-      setPhone(String(order.customer_phone ?? ''))
-      setEmail(String(order.customer_email ?? ''))
-      setAddress(String(order.shipping_address ?? ''))
-      setNote(String(order.customer_note ?? ''))
-      setReference(String(order.external_reference ?? ''))
-      setSource(String(order.source ?? 'other'))
-      setPaymentMethod(String(order.payment_method ?? 'cod'))
-      setOrderStatus(String(order.order_status ?? 'pending'))
-      setDeliveryFee(String(order.delivery_fee ?? 0))
-      setDiscount(String(order.discount_amount ?? 0))
-      setPaidAmount(String(order.paid_amount ?? 0))
-      const savedItems = (itemResult.data ?? []) as Record<string, unknown>[]
-      setFormItems(savedItems.length ? savedItems.map(item => {
-        const productId = String(item.product_id ?? '')
-        const productExists = products.some(product => product.id === productId)
-        return {
-          mode: productExists ? 'catalog' as const : 'custom' as const,
-          product_id: productExists ? productId : '',
-          category_id: productExists ? (products.find(product => product.id === productId)?.category_id ?? '') : '',
-          product_search: productExists ? (products.find(product => product.id === productId)?.name ?? '') : '',
-          seller_id: String(item.seller_id ?? ''),
-          product_name_snapshot: String(item.product_name_snapshot ?? ''),
-          quantity: Number(item.quantity ?? 1),
-          unit_price: Number(item.unit_price ?? 0),
-          seller_name_snapshot: String(item.seller_name_snapshot ?? ''),
-          sku_snapshot: String(item.sku_snapshot ?? '')
-        }
-      }) : [emptyItem()])
-      setFormOpen(true)
-    } catch (cause) {
-      push(cause instanceof Error ? cause.message : 'Manual order could not be loaded for editing.', 'error')
-    }
-  }
-  const deleteManualOrder = async (row: Record<string, unknown>) => {
-    const id = String(row.id ?? '')
-    if (!id) { push('Order ID missing; this record cannot be removed.', 'error'); return }
-    const number = String(row.manual_order_number ?? 'this order')
-    if (!window.confirm(`Remove manual order ${number} and its associated items?`)) return
-    try {
-      const client = getAdminClient() as any
-      const { error: deleteError } = await client.rpc('admin_delete_manual_order', { p_order_id: id })
-      if (deleteError) throw new Error(deleteError.message)
-      setItems(current => current.filter(item => String(item.id ?? '') !== id))
-      push(`Manual order ${number} removed.`, 'success')
-    } catch (cause) {
-      push(cause instanceof Error ? cause.message : 'Manual order could not be removed.', 'error')
-    }
-  }
-  useEffect(load, [search, page, pageSize])
-  useEffect(() => { loadProducts(); void listAdminCategories().then(setCategories).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Categories could not be loaded.')) }, [])
-  const value = (row: Record<string, unknown>, ...keys: string[]) => {
-    for (const key of keys) { const v = row[key]; if (v !== null && v !== undefined && v !== '') return String(v) }
-    return '—'
-  }
-  const resetForm = () => {
-    setCustomerName(''); setPhone(''); setEmail(''); setAddress(''); setNote(''); setReference('')
-    setSource('whatsapp'); setPaymentMethod('cod'); setOrderStatus('pending')
-    setDeliveryFee('0'); setDiscount('0'); setPaidAmount('0'); setFormItems([emptyItem()])
-  }
-  const changeItemMode = (index: number, mode: 'catalog' | 'custom') => setFormItems(v => v.map((item,i) => i === index ? { ...item, mode, product_id: '', category_id: '', product_search: '', seller_id: '', product_name_snapshot: '', unit_price: 0, seller_name_snapshot: '', sku_snapshot: '' } : item))
-  const selectProduct = (index: number, productId: string) => { const product = products.find(p => p.id === productId); setFormItems(v => v.map((item,i) => i === index ? { ...item, product_id: product?.id ?? '', category_id: product?.category_id ?? item.category_id, product_search: product?.name ?? '', seller_id: (product as any)?.seller_id ?? '', product_name_snapshot: product?.name ?? '', unit_price: Number(product?.price ?? 0), seller_name_snapshot: '', sku_snapshot: product?.sku ?? '' } : item)) }
-  const saveOrder = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!isValidPakistaniMobile(phone)) { push('Enter 03 followed by 9 digits or +923 followed by 9 digits.', 'error'); return }
-    if (email.trim() && !isValidEmail(email.trim())) { push('Enter a valid customer email address.', 'error'); return }
-    if (!formItems.length || formItems.some(item => !item.product_name_snapshot.trim() || Number(item.quantity) < 1 || Number(item.unit_price) < 0 || (item.mode === 'catalog' && !item.product_id))) {
-      setError('Har item ka naam, quantity (kam az kam 1) aur valid price enter karein.'); return
-    }
-    setSaving(true); setError(null)
-    try {
-      const client = getAdminClient() as any
-      const { data, error: saveError } = await client.rpc('admin_save_manual_order', {
-        p_order_id: editingOrderId,
-        p_order: {
-          source, customer_name: customerName, customer_phone: normalizePakistaniMobile(phone), customer_email: email.trim() || null,
-          shipping_address: address, customer_note: note, external_reference: reference,
-          delivery_fee: Number(deliveryFee) || 0, discount_amount: Number(discount) || 0,
-          paid_amount: Number(paidAmount) || 0, payment_method: paymentMethod, order_status: orderStatus
-        },
-        p_items: formItems.map(item => ({
-          product_id: item.mode === 'catalog' ? item.product_id : null,
-          seller_id: item.mode === 'catalog' ? (item.seller_id || null) : null,
-          product_name_snapshot: item.product_name_snapshot.trim(),
-          quantity: Number(item.quantity), unit_price: Number(item.unit_price),
-          seller_name_snapshot: item.seller_name_snapshot.trim(), sku_snapshot: item.sku_snapshot.trim(),
-          variant_snapshot: {}
-        }))
-      })
-      if (saveError) throw new Error(saveError.message)
-      const created = Array.isArray(data) ? data[0] : data
-      resetForm(); setFormOpen(false); load()
-      push(`Manual order ${created?.manual_order_number ?? ''} saved successfully.`, 'success')
-    } catch (cause) { push(cause instanceof Error ? cause.message : 'Manual order save nahi ho saka.', 'error') }
-    finally { setSaving(false) }
-  }
-  const fieldStyle = { width: '100%', minWidth: 0, padding: '10px 12px', border: '1px solid var(--admin-border, #d9dee7)', borderRadius: '8px', background: 'var(--admin-surface, #fff)', color: 'inherit', font: 'inherit' }
-  const labelStyle = { display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 600 as const }
-  return <section className="admin-content">
-    <div className="admin-page-heading">
-      <div><p className="admin-kicker">Orders &amp; fulfilment</p><h2>Manual Orders</h2><p className="admin-copy">Record phone, WhatsApp, social media or walk-in sales with customer details, items and payment in one staged form.</p></div>
-      <div className="admin-heading-actions">
-        <button className="admin-button" onClick={() => { setError(null); if (!products.length) loadProducts(); setFormOpen(v => !v) }}><Plus size={15} /> {formOpen ? 'Close form' : 'Add Manual Order'}</button>
-      </div>
-    </div>
-    <div className="admin-inventory-refresh"><button type="button" className="admin-button admin-button--outline" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh orders</button></div>
-    {error && <ErrorState message={error} retry={() => { setError(null); loadProducts() }} />}
-    {formOpen && <form className="admin-panel" onSubmit={saveOrder} style={{display:'grid',gap:18,marginBottom:20}}>
-      <div className="admin-panel-heading"><div><p className="admin-kicker">{editingOrderId ? 'Edit order' : 'New order'}</p><h3>Customer and delivery details</h3></div></div>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:14}}>
-        <label style={labelStyle}>Customer name *<input style={fieldStyle} required value={customerName} onChange={e=>setCustomerName(e.target.value)} placeholder="Customer full name" /></label>
-        <label style={labelStyle}>Phone / WhatsApp *<input style={fieldStyle} required value={phone} onChange={e=>setPhone(e.target.value)} placeholder="03001234567 or +923001234567" maxLength={13} pattern="(03[0-9]{9}|\+923[0-9]{9})" /></label>
-        <label style={labelStyle}>Email (optional)<input style={fieldStyle} type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="customer@example.com" /></label>
-        <label style={labelStyle}>Order source *<select style={fieldStyle} value={source} onChange={e=>setSource(e.target.value)}>{[['whatsapp','WhatsApp'],['instagram','Instagram'],['facebook','Facebook'],['phone','Phone call'],['walk_in','Walk-in / shop'],['other','Other']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      </div>
-      <label style={labelStyle}>Delivery address *<textarea style={fieldStyle} required value={address} onChange={e=>setAddress(e.target.value)} rows={2} placeholder="Full delivery address" /></label>
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Order items</p><h3>Products and quantities</h3></div><button type="button" className="admin-button admin-button--outline" onClick={()=>setFormItems(v=>[...v,emptyItem()])}><Plus size={14}/> Add item</button></div>
-      {formItems.map((item,index)=><div key={index} style={{display:'grid',gap:12,padding:14,border:'1px solid var(--admin-border, #d9dee7)',borderRadius:10}}>
-        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap'}}><strong>Item {index+1}</strong><div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
-          <button type="button" className={item.mode==='catalog'?'admin-button':'admin-button admin-button--outline'} onClick={()=>changeItemMode(index,'catalog')}>Select catalog product</button>
-          <button type="button" className={item.mode==='custom'?'admin-button':'admin-button admin-button--outline'} onClick={()=>changeItemMode(index,'custom')}>Custom product</button>
-          <button type="button" className="admin-icon-button" aria-label="Remove item" disabled={formItems.length===1} onClick={()=>setFormItems(v=>v.filter((_,i)=>i!==index))}><X size={15}/></button>
-        </div></div>
-        {item.mode==='catalog' ? <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12}}>
-          <label style={labelStyle}>Category<select style={fieldStyle} value={item.category_id} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,category_id:e.target.value,product_id:'',product_name_snapshot:'',seller_id:'',unit_price:0,sku_snapshot:'',product_search:''}:x))}><option value="">All categories</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
-          <label style={labelStyle}>Search product<input style={fieldStyle} type="search" value={item.product_search} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,product_search:e.target.value,product_id:'',product_name_snapshot:'',seller_id:'',unit_price:0,sku_snapshot:''}:x))} placeholder="Type product name or SKU"/></label>
-          <label style={{...labelStyle,gridColumn:'1 / -1'}}>Product dropdown *<select style={fieldStyle} required value={item.product_id} onChange={e=>selectProduct(index,e.target.value)}><option value="">{productsLoading?'Loading products…':'Choose a product'}</option>{products.filter(product=>(!item.category_id||product.category_id===item.category_id)&&(!item.product_search.trim()||product.name.toLowerCase().includes(item.product_search.trim().toLowerCase())||(product.sku??'').toLowerCase().includes(item.product_search.trim().toLowerCase()))).map(product=><option key={product.id} value={product.id}>{product.name} · {product.food_selling_unit ? `${formatMoney(product.food_unit_price ?? 0)} / ${product.food_selling_unit} (step ${formatMoney(product.price)})` : formatMoney(product.price)}{product.sku? ' · SKU '+product.sku:''}</option>)}</select><small>{productsLoading?'Loading catalog…':products.filter(product=>(!item.category_id||product.category_id===item.category_id)&&(!item.product_search.trim()||product.name.toLowerCase().includes(item.product_search.trim().toLowerCase())||(product.sku??'').toLowerCase().includes(item.product_search.trim().toLowerCase()))).length+' matching products'}</small></label>
-        </div> :
-          <label style={labelStyle}>Custom product name *<input style={fieldStyle} required value={item.product_name_snapshot} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,product_name_snapshot:e.target.value}:x))} placeholder="Enter product not available in catalog"/></label>}
-        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(145px,1fr))',gap:12}}>
-          <label style={labelStyle}>Quantity *<input style={fieldStyle} type="number" min="1" max="999" required value={item.quantity} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,quantity:Number(e.target.value)}:x))}/></label>
-          <label style={labelStyle}>Unit price (PKR) *<input style={fieldStyle} type="number" min="0" step="0.01" required value={item.unit_price} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,unit_price:Number(e.target.value)}:x))}/></label>
-          <label style={labelStyle}>Seller (optional)<input style={fieldStyle} value={item.seller_name_snapshot} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,seller_name_snapshot:e.target.value}:x))} placeholder="Seller name"/></label>
-          <label style={labelStyle}>SKU (optional)<input style={fieldStyle} value={item.sku_snapshot} onChange={e=>setFormItems(v=>v.map((x,i)=>i===index?{...x,sku_snapshot:e.target.value}:x))} placeholder="SKU"/></label>
-        </div>
-      </div>)}
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Payment &amp; totals</p><h3>Finalise the order</h3></div></div>
-      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:14}}>
-        <label style={labelStyle}>Delivery fee (PKR)<input style={fieldStyle} type="number" min="0" step="0.01" value={deliveryFee} onChange={e=>setDeliveryFee(e.target.value)}/></label>
-        <label style={labelStyle}>Discount (PKR)<input style={fieldStyle} type="number" min="0" step="0.01" value={discount} onChange={e=>setDiscount(e.target.value)}/></label>
-        <label style={labelStyle}>Payment method<select style={fieldStyle} value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}>{[['cod','Cash on delivery'],['cash','Cash paid'],['bank_transfer','Bank transfer'],['card','Card'],['other','Other']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-        <label style={labelStyle}>Order status<select style={fieldStyle} value={orderStatus} onChange={e=>setOrderStatus(e.target.value)}>{[['pending','Pending'],['processing','Processing'],['shipped','Shipped'],['delivered','Delivered'],['cancelled','Cancelled']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-        <label style={labelStyle}>Amount paid (PKR)<input style={fieldStyle} type="number" min="0" max={total} step="0.01" value={paidAmount} onChange={e=>setPaidAmount(e.target.value)}/></label>
-        <label style={labelStyle}>External reference (optional)<input style={fieldStyle} value={reference} onChange={e=>setReference(e.target.value)} placeholder="WhatsApp ref / receipt no."/></label>
-      </div>
-      <label style={labelStyle}>Order note (optional)<textarea style={fieldStyle} value={note} onChange={e=>setNote(e.target.value)} rows={2} placeholder="Customer instructions or internal note"/></label>
-      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12,flexWrap:'wrap',paddingTop:12,borderTop:'1px solid var(--admin-border, #d9dee7)'}}>
-        <div><div style={{fontSize:13,color:'var(--admin-muted,#64748b)'}}>Subtotal: PKR {subtotal.toLocaleString('en-PK')} · Delivery: PKR {(Number(deliveryFee)||0).toLocaleString('en-PK')} · Discount: PKR {(Number(discount)||0).toLocaleString('en-PK')}</div><strong style={{fontSize:20}}>Total: PKR {total.toLocaleString('en-PK')}</strong></div>
-        <button className="admin-button" type="submit" disabled={saving}>{saving ? <><RefreshCw size={15} className="spin"/> Saving…</> : <><Check size={15}/> {editingOrderId ? 'Update Manual Order' : 'Save Manual Order'}</>}</button>
-      </div>
-    </form>}
-    <div className="admin-panel">
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Saved records</p><h3>{totalRecords} manual orders</h3></div></div>
-      <label className="admin-search admin-table-tools__search"><Search size={16}/><input aria-label="Search manual orders" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} placeholder="Search order number, customer or phone"/></label>
-      {loading ? <Loading /> : items.length === 0 ? <Empty title="No manual orders found" detail="Try another search or add a new manual order." /> :
-        <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Order number</th><th>Customer</th><th>Phone</th><th>Total</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
-        <tbody>{items.map((row,index)=><tr key={value(row,'id')==='—'?index:value(row,'id')}><td><Link className="admin-link-button" to={`/admin/manual-orders/${value(row,'id')}`}><strong>{value(row,'manual_order_number','order_number','id')}</strong><small>{value(row,'source')}</small></Link></td><td>{value(row,'customer_name')}<small>{value(row,'customer_email')}</small></td><td>{value(row,'customer_phone')}</td><td>{formatMoney(value(row,'total'))}</td><td><em className={statusClass(value(row,'order_status'))}>{statusLabel(value(row,'order_status'))}</em></td><td>{formatDate(value(row,'created_at'))}</td><td><RowActionMenu label={`More actions for ${value(row,'manual_order_number','order_number','id')}`} actions={[
-          { label: 'Edit manual order', icon: <Edit2 size={14}/>, onClick: () => void editManualOrder(row) },
-          { label: 'Delete manual order', icon: <Trash2 size={14}/>, danger: true, onClick: () => void deleteManualOrder(row) },
-        ]} /></td></tr>)}</tbody></table><Pagination page={page} pageSize={pageSize} total={totalRecords} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(0) }}/></div>}
-    </div>
-  </section>
-}
-
-
-function ManualOrderDetailPage({ orderId }: { orderId: string }) {
-  const [order, setOrder] = useState<Record<string, unknown> | null>(null)
-  const [items, setItems] = useState<Record<string, unknown>[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const load = () => {
-    setLoading(true); setError(null)
-    void (async () => {
-      try {
-        const client = getAdminClient() as any
-        const [orderResult, itemsResult] = await Promise.all([
-          client.from('manual_orders').select('*').eq('id', orderId).single(),
-          client.from('manual_order_items').select('*').eq('manual_order_id', orderId).order('created_at')
-        ])
-        if (orderResult.error) throw new Error(orderResult.error.message)
-        if (itemsResult.error) throw new Error(itemsResult.error.message)
-        setOrder(orderResult.data as Record<string, unknown>)
-        setItems((itemsResult.data ?? []) as Record<string, unknown>[])
-      } catch (cause) { setError(cause instanceof Error ? cause.message : 'Manual order details could not be loaded.') }
-      finally { setLoading(false) }
-    })()
-  }
-  useEffect(() => { load() }, [orderId])
-  const v = (key: string, fallback = '—') => { const value = order?.[key]; return value === null || value === undefined || value === '' ? fallback : String(value) }
-  if (loading) return <div className="admin-content"><Loading /></div>
-  if (error || !order) return <div className="admin-content"><div className="admin-page-heading"><Link className="admin-button admin-button--outline" to="/admin/manual-orders"><ArrowLeft size={15}/> All manual orders</Link></div><ErrorState message={error ?? 'Manual order not found.'} retry={load}/></div>
-  return <section className="admin-content">
-    <div className="admin-page-heading no-print"><div><p className="admin-kicker">Orders &amp; fulfilment · Manual order</p><h2>{v('manual_order_number')}</h2><p className="admin-copy">Created {formatDate(v('created_at'))} · Source: {statusLabel(v('source'))}</p></div><div className="admin-action-row"><Link className="admin-button admin-button--outline" to="/admin/manual-orders"><ArrowLeft size={15}/> All manual orders</Link><button className="admin-button" onClick={() => window.print()}><Printer size={15}/> Print order slip</button></div></div>
-    <div className="admin-grid-2 no-print">
-      <div className="admin-panel"><div className="admin-panel-heading"><div><p className="admin-kicker">Customer & delivery</p><h3>{v('customer_name')}</h3></div><em className={statusClass(v('order_status'))}>{statusLabel(v('order_status'))}</em></div><p>{v('customer_phone')}</p><p>{v('customer_email','No email provided')}</p><p className="admin-copy">{v('shipping_address')}</p>{v('customer_note','') && <p className="admin-callout">{v('customer_note','')}</p>}{v('external_reference','') && <p>Reference: {v('external_reference')}</p>}</div>
-      <div className="admin-panel"><p className="admin-kicker">Payment & totals</p><h3>{formatMoney(v('total'))}</h3><p>{statusLabel(v('payment_method'))} · {statusLabel(v('payment_status'))}</p><p className="admin-copy">Subtotal {formatMoney(v('subtotal'))} · Delivery {formatMoney(v('delivery_fee'))} · Discount {formatMoney(v('discount_amount'))}</p><p>Paid: {formatMoney(v('paid_amount'))}</p><small>Updated {formatDate(v('updated_at'))}</small></div>
-    </div>
-    <ManualOrderFulfillment orderId={orderId} />
-    <article className="admin-order-slip">
-      <header className="slip-brand"><div className="slip-brand__identity"><img className="slip-logo" src="/jtbazar-logo.webp" alt="JTBazar"/><small>MANUAL ORDER SLIP</small></div><div className="slip-brand__order"><small>ORDER NUMBER</small><b>{v('manual_order_number')}</b></div></header>
-      <div className="slip-columns"><section><h3>Customer & delivery</h3><strong>{v('customer_name')}</strong><p>{v('customer_phone')}</p>{v('customer_email','') && <p>{v('customer_email')}</p>}<p>{v('shipping_address')}</p>{v('customer_note','') && <small>Note: {v('customer_note')}</small>}</section><section><h3>Order info</h3><p><b>Order date</b><span>{formatDate(v('created_at'))}</span></p><p><b>Source</b><span>{statusLabel(v('source'))}</span></p><p><b>Payment</b><span>{statusLabel(v('payment_method'))} · {statusLabel(v('payment_status'))}</span></p><p><b>Status</b><span className="slip-status">{statusLabel(v('order_status'))}</span></p><p><b>Reference</b><span>{v('external_reference')}</span></p></section></div>
-      <div className="slip-items"><table><thead><tr><th>Product</th><th>SKU</th><th>Qty</th><th>Unit price</th><th>Total</th></tr></thead><tbody>{items.map((item,index)=><tr key={String(item.id ?? index)}><td><strong>{String(item.product_name_snapshot ?? '—')}</strong><small>{String(item.seller_name_snapshot ?? '')}</small></td><td>{String(item.sku_snapshot ?? '—')}</td><td>{Number(item.quantity ?? 0)}</td><td>{formatMoney(String(item.unit_price ?? 0))}</td><td>{formatMoney(String(item.line_total ?? (Number(item.quantity ?? 0)*Number(item.unit_price ?? 0))))}</td></tr>)}</tbody></table></div>
-      <div className="slip-total"><span>Subtotal</span><b>{formatMoney(v('subtotal'))}</b><span>Delivery</span><b>{formatMoney(v('delivery_fee'))}</b><span>Discount</span><b>− {formatMoney(v('discount_amount'))}</b><strong>Grand total</strong><strong>{formatMoney(v('total'))}</strong></div>
-      <footer><strong>Thank you for shopping with JTBazar.</strong><span>We appreciate your order.</span></footer>
-    </article>
-  </section>
-}
-
-
 
 
 function PushNotifications() {

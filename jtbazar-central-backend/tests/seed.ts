@@ -197,7 +197,7 @@ export async function seed() {
   }
 
   await prisma.$disconnect();
-  console.log(`seeded tagged Step 0 fixtures on ${process.env.DATABASE_URL}`);
+  console.log('seeded tagged Step 0 fixtures on local jtbazar_dev at 127.0.0.1:3307');
 }
 
 export async function cleanup() {

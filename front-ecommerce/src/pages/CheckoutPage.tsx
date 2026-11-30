@@ -10,7 +10,7 @@ import { useToast } from '../contexts/ToastContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { useStoreSettings } from '../hooks/useStoreSettings'
 import { useI18n } from '../i18n/LocaleContext'
-import { createAddress, listMyAddresses, type SavedAddress } from '../services/account/addressService'
+import { createAddress, listMyAddresses, updateAddress, type SavedAddress } from '../services/account/addressService'
 import { placeOrder } from '../services/orders/orderService'
 import type { CheckoutFormValues } from '../types/order'
 import { formatPKR } from '../utils/money'
@@ -18,7 +18,7 @@ import { getCartLineUnitPrice, isCartLineAvailable } from '../utils/cart'
 import { isValidEmail, isValidPakistaniMobile, normalizePakistaniMobile } from '../utils/contactValidation'
 import { toUserErrorMessage } from '../utils/errorMessage'
 import { reverseGeocodeCoordinates } from '../services/account/reverseGeocodeService'
-import { apiGet } from '../lib/apiClient'
+import { apiGet, ApiRequestError } from '../lib/apiClient'
 
 interface LocationCoordinates {
   lat: number
@@ -27,7 +27,16 @@ interface LocationCoordinates {
   capturedAt: string | null
 }
 
-type DeliveryQuote = { distance_km: number | null; delivery_fee: number; pricing_mode: string }
+type DeliveryQuote = {
+  distance_km: number | null
+  delivery_fee: number
+  pricing_mode: string
+  token?: string
+  quote_id?: string
+  issued_at?: string
+  expires_at?: string
+  valid_for_seconds?: number
+}
 
 const DEFAULT_MAP_CENTER = { lat: 24.8607, lng: 67.0011 }
 const PAKISTAN_BOUNDS = { minLat: 23.5, maxLat: 37.5, minLng: 60.5, maxLng: 77.5 }
@@ -39,8 +48,19 @@ function isPakistanCoordinate(lat: number, lng: number): boolean {
     && lng >= PAKISTAN_BOUNDS.minLng && lng <= PAKISTAN_BOUNDS.maxLng
 }
 
+function quoteExpired(quote: DeliveryQuote | null): boolean {
+  if (!quote?.expires_at) return false
+  const expiresAt = Date.parse(quote.expires_at)
+  return Number.isFinite(expiresAt) && expiresAt <= Date.now()
+}
+
 function hasDeliveryFeeQuote(quote: DeliveryQuote | null): boolean {
-  return Boolean(quote && typeof quote === 'object' && Number.isFinite(Number(quote.delivery_fee)))
+  return Boolean(
+    quote
+    && typeof quote === 'object'
+    && Number.isFinite(Number(quote.delivery_fee))
+    && !quoteExpired(quote),
+  )
 }
 
 function hasUsableDeliveryQuote(quote: DeliveryQuote | null): boolean {
@@ -49,12 +69,72 @@ function hasUsableDeliveryQuote(quote: DeliveryQuote | null): boolean {
     && quote.pricing_mode === 'distance'
     && typeof quote.distance_km === 'number'
     && Number.isFinite(quote.distance_km)
-    && Number.isFinite(Number(quote.delivery_fee)),
+    && Number.isFinite(Number(quote.delivery_fee))
+    && typeof quote.token === 'string'
+    && quote.token.length > 0
+    && !quoteExpired(quote),
   )
+}
+
+const CHECKOUT_IDEMPOTENCY_STORAGE_KEY = 'jtbazar-checkout-idempotency'
+
+const checkoutErrorMessages: Record<string, string> = {
+  COD_DISABLED: 'Cash on delivery is currently unavailable.',
+  IDEMPOTENCY_KEY_REUSE: 'This checkout was already submitted with different details. Refresh and review your cart.',
+  PRICE_CHANGED: 'Prices or quantities changed while you were checking out. Review your cart and try again.',
+  INSUFFICIENT_STOCK: 'Stock changed while you were checking out. Review your cart and try again.',
+  ADDRESS_NOT_OWNED: 'The selected address is no longer available. Choose another address.',
+  PRODUCT_UNAVAILABLE: 'One or more products are no longer available. Review your cart and try again.',
+  DELIVERY_QUOTE_REQUIRED: 'Refresh your delivery location to confirm the delivery charge.',
+  DELIVERY_QUOTE_EXPIRED: 'Your delivery quote expired. Confirm your location again.',
+  DELIVERY_QUOTE_INVALID: 'The delivery quote could not be verified. Confirm your location again.',
+  DELIVERY_CONFIG_CHANGED: 'Delivery charges changed. Confirm your location to review the new fee.',
+  DELIVERY_UNAVAILABLE: 'Delivery is not available for this location. Move the pin or enter another address.',
 }
 
 function newCheckoutKey() {
   try { return crypto.randomUUID() } catch { return `${Date.now()}-${Math.random().toString(36).slice(2)}-checkout` }
+}
+
+function checkoutKeySignature(input: {
+  userId: string
+  customerName: string
+  customerPhone: string
+  customerEmail: string | null
+  addressId?: string
+  shippingAddress: Record<string, unknown>
+  items: Array<{ product_id: string; variant_id: string | null; quantity: number }>
+  customerNote: string | null
+  deliveryLat: number | null
+  deliveryLng: number | null
+  deliveryLocationName: string | null
+  deliveryLocationCapturedAt: string | null
+}) {
+  return JSON.stringify(input)
+}
+
+// Keep a key across retries of the same checkout payload. A changed payload
+// produces a different signature and therefore a different key, so a stale
+// retry can never overwrite a newer order for this customer.
+function checkoutIdempotencyKey(userId: string, signature: string, fallback: string): string {
+  try {
+    const raw = window.localStorage.getItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY)
+    if (raw) {
+      const stored = JSON.parse(raw) as { userId?: unknown; signature?: unknown; key?: unknown }
+      if (stored.userId === userId && stored.signature === signature && typeof stored.key === 'string' && stored.key) {
+        return stored.key
+      }
+    }
+    const key = newCheckoutKey()
+    window.localStorage.setItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY, JSON.stringify({ userId, signature, key }))
+    return key
+  } catch {
+    return fallback
+  }
+}
+
+function clearCheckoutIdempotencyKey() {
+  try { window.localStorage.removeItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY) } catch { /* storage is optional */ }
 }
 
 function savedCoordinates(address: SavedAddress): LocationCoordinates | null {
@@ -99,7 +179,9 @@ export function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false)
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null)
   const [deliveryQuoteLoading, setDeliveryQuoteLoading] = useState(false)
-  const idempotencyKey = useRef(newCheckoutKey())
+  const [quoteVersion, setQuoteVersion] = useState(0)
+  const selectedSavedAddress = addresses.find((address) => address.id === selectedAddressId) ?? null
+  const fallbackIdempotencyKey = useRef(newCheckoutKey())
   const submittingRef = useRef(false)
   const formEditedRef = useRef(false)
   const locationRequestRef = useRef(0)
@@ -252,12 +334,24 @@ export function CheckoutPage() {
     void apiGet<DeliveryQuote>(`/orders/delivery-quote?${query.toString()}`)
       .then((quote) => {
         if (!active) return
-        setDeliveryQuote(quote && typeof quote === 'object' && Number.isFinite(Number(quote.delivery_fee)) ? quote : null)
+        const usable = quote
+          && typeof quote === 'object'
+          && Number.isFinite(Number(quote.delivery_fee))
+          && typeof quote.token === 'string'
+          && quote.token.length > 0
+        setDeliveryQuote(usable ? quote : null)
+        if (usable) setGeoError(null)
       })
-      .catch(() => { if (active) setDeliveryQuote(null) })
+      .catch((cause) => {
+        if (!active) return
+        setDeliveryQuote(null)
+        if (cause instanceof ApiRequestError && cause.code === 'DELIVERY_UNAVAILABLE') {
+          setGeoError(t(checkoutErrorMessages.DELIVERY_UNAVAILABLE))
+        }
+      })
       .finally(() => { if (active) setDeliveryQuoteLoading(false) })
     return () => { active = false }
-  }, [coords?.lat, coords?.lng])
+  }, [coords?.lat, coords?.lng, quoteVersion])
 
   const subtotal = lines.reduce((sum, line) => sum + getCartLineUnitPrice(findProductById(line.productId), line) * line.quantity, 0)
   const locationReady = Boolean(coords && isPakistanCoordinate(coords.lat, coords.lng))
@@ -292,6 +386,7 @@ export function CheckoutPage() {
   function setField(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) {
     const { name, value } = event.target
     formEditedRef.current = true
+    setSelectedAddressId('')
     if (name === 'city' || name === 'area' || name === 'address') {
       // Manual address entry is allowed on its own. Clearing the old pin keeps
       // the quote honest: distance charges are hidden until a pin matches.
@@ -310,8 +405,8 @@ export function CheckoutPage() {
     locationRequestRef.current += 1
     autoAddressRef.current = ''
     setGeoLoading(false)
-    setSelectedAddressId(id)
     const saved = addresses.find((address) => address.id === id)
+    setSelectedAddressId(saved ? id : '')
     if (!saved) return
     setForm((current) => ({
       ...current,
@@ -365,64 +460,125 @@ export function CheckoutPage() {
     // A complete manual address is enough to order. The pin is optional and is
     // used only for distance-based delivery charges; it never blocks checkout.
     const location = resolvedLocation()
+    const userId = user?.id
+    if (!userId) { push(t('Sign in to place your order.'), 'error'); return }
     submittingRef.current = true
     setSubmitting(true)
     try {
+      const customerName = form.fullName.trim()
+      const customerPhone = normalizePakistaniMobile(form.phone)
+      const customerEmail = form.email.trim() || null
+      const customerNote = form.instructions.trim() || null
+      const shippingAddress = {
+        recipient_name: customerName,
+        phone: customerPhone,
+        address_line_1: form.address.trim(),
+        address_line_2: form.area.trim() || null,
+        city: form.city.trim(),
+        province: selectedSavedAddress?.province ?? null,
+        postal_code: selectedSavedAddress?.postal_code ?? null,
+        delivery_instructions: customerNote,
+        latitude: location?.lat ?? null,
+        longitude: location?.lng ?? null,
+      }
+      const items = lines.map((line) => ({
+        product_id: line.productId,
+        variant_id: line.variantId ?? null,
+        quantity: line.quantity,
+      }))
+      const expectedLines = lines.map((line) => ({
+        product_id: line.productId,
+        variant_id: line.variantId ?? null,
+        quantity: line.quantity,
+        unit_price: getCartLineUnitPrice(findProductById(line.productId), line),
+      }))
+      const deliveryLat = location?.lat ?? null
+      const deliveryLng = location?.lng ?? null
+      const deliveryLocationName = location?.name ?? null
+      const deliveryLocationCapturedAt = location?.capturedAt ?? null
+      const signature = checkoutKeySignature({
+        userId,
+        customerName,
+        customerPhone,
+        customerEmail,
+        addressId: selectedSavedAddress?.id,
+        shippingAddress,
+        items,
+        customerNote,
+        deliveryLat,
+        deliveryLng,
+        deliveryLocationName,
+        deliveryLocationCapturedAt,
+      })
+      const idempotencyKey = checkoutIdempotencyKey(userId, signature, fallbackIdempotencyKey.current)
+
       const placed = await placeOrder({
-        customerName: form.fullName.trim(),
-        customerPhone: normalizePakistaniMobile(form.phone),
-        customerEmail: form.email.trim() || null,
-        shippingAddress: {
-          recipient_name: form.fullName.trim(),
-          phone: normalizePakistaniMobile(form.phone),
-          address_line_1: form.address.trim(),
-          address_line_2: form.area.trim() || null,
-          city: form.city.trim(),
-          province: null,
-          postal_code: null,
-          delivery_instructions: form.instructions.trim() || null,
-          latitude: location?.lat ?? null,
-          longitude: location?.lng ?? null,
-        },
-        items: lines.map((line) => ({ product_id: line.productId, variant_id: line.variantId ?? null, quantity: line.quantity })),
-        idempotencyKey: idempotencyKey.current,
-        customerNote: form.instructions.trim() || null,
-        deliveryLat: location?.lat ?? null,
-        deliveryLng: location?.lng ?? null,
-        deliveryLocationName: location?.name ?? null,
-        deliveryLocationCapturedAt: location?.capturedAt ?? null,
+        customerName,
+        customerPhone,
+        customerEmail,
+        shippingAddress,
+        addressId: selectedSavedAddress?.id,
+        items,
+        expectedLines,
+        idempotencyKey,
+        customerNote,
+        deliveryLat,
+        deliveryLng,
+        deliveryLocationName,
+        deliveryLocationCapturedAt,
+        deliveryQuoteToken: deliveryQuote?.token ?? null,
       })
 
       if (saveAddress) {
         try {
-          await createAddress({
+          const addressInput = {
             recipient_name: form.fullName.trim(),
             phone: form.phone.trim(),
             address_line_1: form.address.trim(),
             address_line_2: form.area.trim() || null,
             city: form.city.trim(),
-            province: null,
-            postal_code: null,
+            province: selectedSavedAddress?.province ?? null,
+            postal_code: selectedSavedAddress?.postal_code ?? null,
             delivery_instructions: form.instructions.trim() || null,
             location_label: locationLabel.trim() || 'Home',
             latitude: location?.lat ?? null,
             longitude: location?.lng ?? null,
-            is_default: addresses.length === 0,
-          })
+            is_default: selectedSavedAddress?.is_default ?? addresses.length === 0,
+          }
+          if (selectedSavedAddress) await updateAddress(selectedSavedAddress.id, addressInput)
+          else await createAddress(addressInput)
         } catch {
           push(t('The order was placed, but the address could not be saved.'), 'error')
         }
       }
 
-      clear()
+      const cartCleared = await clear()
+      if (cartCleared) clearCheckoutIdempotencyKey()
+      else push(t('The order was placed, but your cart could not be cleared. Review it before checking out again.'), 'error')
       refresh()
-      push(`${t('Order')} ${placed.orderNumber} ${t('placed successfully.')}`, 'success')
+      const serverTotal = placed.breakdown?.total ?? placed.total
+      push(`${t('Order')} ${placed.orderNumber} ${t('placed successfully.')} ${t('Total')} ${formatPKR(serverTotal)}`, 'success')
       navigate(`/order-confirmation/${encodeURIComponent(placed.orderNumber)}`, { replace: true })
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : ''
-      if (/stock|availability/i.test(message)) {
+      const code = cause instanceof ApiRequestError ? cause.code : ''
+      const codeMessage = checkoutErrorMessages[code]
+      const quoteCodes = new Set([
+        'DELIVERY_QUOTE_REQUIRED',
+        'DELIVERY_QUOTE_EXPIRED',
+        'DELIVERY_QUOTE_INVALID',
+        'DELIVERY_CONFIG_CHANGED',
+        'DELIVERY_UNAVAILABLE',
+      ])
+      if (quoteCodes.has(code)) {
+        setDeliveryQuote(null)
+        setQuoteVersion((current) => current + 1)
+        push(t(codeMessage ?? 'Confirm your delivery location and try again.'), 'error')
+      } else if (code === 'PRICE_CHANGED' || code === 'INSUFFICIENT_STOCK' || /stock|availability/i.test(message)) {
         refresh()
-        push(t('Stock changed while you were checking out. Review your cart and try again.'), 'error')
+        push(t(codeMessage ?? 'Stock changed while you were checking out. Review your cart and try again.'), 'error')
+      } else if (codeMessage) {
+        push(t(codeMessage), 'error')
       } else {
         push(t(toUserErrorMessage(cause, 'The order could not be placed. Please try again.')), 'error')
       }

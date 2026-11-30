@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../../config/env';
 import { ApiError } from '../../middleware/errorHandler';
@@ -66,6 +66,33 @@ export async function saveBase64Upload(
 export async function removeUpload(bucket: string, key: string): Promise<void> {
   const target = path.join(bucketDirectory(bucket), safeKey(key));
   await unlink(target).catch(() => undefined);
+}
+
+function isMissingFile(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+/**
+ * Removes a local upload and reports the result. Missing files count as success
+ * so cleanup jobs are idempotent; every other filesystem error is thrown so a
+ * cleanup job can retry instead of being marked complete by mistake.
+ */
+export async function deleteUpload(bucket: string, key: string): Promise<{ existed: boolean; deleted: boolean }> {
+  const target = path.join(bucketDirectory(bucket), safeKey(key));
+  try {
+    await access(target);
+  } catch (error) {
+    if (isMissingFile(error)) return { existed: false, deleted: true };
+    throw error;
+  }
+  await unlink(target);
+  try {
+    await access(target);
+    throw new Error('The file still exists after deletion.');
+  } catch (error) {
+    if (isMissingFile(error)) return { existed: true, deleted: true };
+    throw error;
+  }
 }
 
 export async function readUpload(bucket: string, key: string): Promise<{ buffer: Buffer; mimeType: string }> {

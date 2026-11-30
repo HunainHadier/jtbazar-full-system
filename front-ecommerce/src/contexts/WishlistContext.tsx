@@ -25,9 +25,16 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
       const remote = await listMyWishlistItems()
       const hydrated = await ensureProductsByIds([...guest, ...remote].map((item) => item.productId))
       const hydratedById = new Map(hydrated.map((product) => [product.id, product]))
-      for (const item of guest) { const product = hydratedById.get(item.productId); if (product && (!item.variantId || product.variants.some((variant) => variant.id === item.variantId))) await addWishlistProduct(item.productId, item.variantId) }
+      const merged = new Map(remote.map((item) => [entryKey(item.productId, item.variantId), item]))
+      for (const item of guest) {
+        const key = entryKey(item.productId, item.variantId)
+        const product = hydratedById.get(item.productId)
+        if (!product || (item.variantId && !product.variants.some((variant) => variant.id === item.variantId)) || merged.has(key)) continue
+        await addWishlistProduct(item.productId, item.variantId)
+        merged.set(key, item)
+      }
       if (guest.length) { writeGuestWishlist([]); try { localStorage.removeItem('meridion-wishlist-v1') } catch { /* ignore */ } }
-      setItems(remote); setSyncError(null)
+      setItems([...merged.values()]); setSyncError(null)
     } catch (cause) { setSyncError(toUserErrorMessage(cause, 'Saved items could not be synchronized. Please try again.')) }
   }, [user?.id, ensureProductsByIds])
   const hydratedUserIdRef = useRef<string | null>(null)
@@ -40,8 +47,8 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
   }, [refresh, status, user?.id])
   useEffect(() => { if (user) { previousUserIdRef.current = user.id; return } if (previousUserIdRef.current) { previousUserIdRef.current = null; setItems(readGuestWishlist()); return } writeGuestWishlist(items) }, [items, user])
   const toggle = useCallback(async (productId: string, variantId?: string) => {
-    const key = entryKey(productId, variantId)
-    const wasSaved = items.some((item) => entryKey(item.productId, item.variantId) === key)
+    const matches = (item: WishlistEntry) => item.productId === productId && (variantId === undefined || item.variantId === variantId)
+    const wasSaved = items.some(matches)
     if (!wasSaved) {
       try {
         const [product] = await ensureProductsByIds([productId])
@@ -54,13 +61,33 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
         return false
       }
     }
-    setItems((current) => wasSaved ? current.filter((item) => entryKey(item.productId, item.variantId) !== key) : [...current, { productId, ...(variantId ? { variantId } : {}) }])
+    const entry: WishlistEntry = { productId, ...(variantId ? { variantId } : {}) }
+    setItems((current) => wasSaved
+      ? current.filter((item) => !matches(item))
+      : [...current.filter((item) => entryKey(item.productId, item.variantId) !== entryKey(productId, variantId)), entry])
     if (!user) { setSyncError(null); return true }
-    try { if (wasSaved) await removeWishlistProduct(productId, variantId); else await addWishlistProduct(productId, variantId); setSyncError(null); return true }
-    catch (cause) { setItems((current) => wasSaved ? [...current, { productId, ...(variantId ? { variantId } : {}) }] : current.filter((item) => entryKey(item.productId, item.variantId) !== key)); setSyncError(toUserErrorMessage(cause, 'Saved items could not be updated. Please try again.')); return false }
+    try {
+      if (wasSaved) await removeWishlistProduct(productId, variantId)
+      else await addWishlistProduct(productId, variantId)
+      setSyncError(null)
+      return true
+    } catch (cause) {
+      setItems(items)
+      setSyncError(toUserErrorMessage(cause, 'Saved items could not be updated. Please try again.'))
+      return false
+    }
   }, [ensureProductsByIds, items, user])
   const ids = [...new Set(items.map((item) => item.productId))]
-  const value = useMemo(() => ({ ids, items, syncError, toggle, has: (productId: string, variantId?: string) => items.some((item) => entryKey(item.productId, item.variantId) === entryKey(productId, variantId)), refresh }), [ids.join('|'), items, syncError, toggle, refresh])
+  const value = useMemo(() => ({
+    ids,
+    items,
+    syncError,
+    toggle,
+    has: (productId: string, variantId?: string) => variantId === undefined
+      ? items.some((item) => item.productId === productId)
+      : items.some((item) => entryKey(item.productId, item.variantId) === entryKey(productId, variantId)),
+    refresh,
+  }), [ids.join('|'), items, syncError, toggle, refresh])
   return <WishlistContext.Provider value={value}>{children}</WishlistContext.Provider>
 }
 export function useWishlist(): WishlistValue { const context = useContext(WishlistContext); if (!context) throw new Error('useWishlist must be used inside WishlistProvider'); return context }

@@ -1,0 +1,847 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  CampaignStatus,
+  DailyStatus,
+  InventoryMovementType,
+  NotificationAudience,
+  NotificationKind,
+  OrderSource,
+  OrderStatus,
+  OutboxChannel,
+  PaymentMethod,
+  PaymentStatus,
+  Prisma,
+  PublicationStatus,
+  SellerStatus,
+  StockVerificationStatus,
+  VendorFulfillmentStatus,
+} from '@prisma/client';
+import { ApiError } from '../../middleware/errorHandler';
+import { resolveDeliveryPricing, verifyDeliveryQuote } from './deliveryQuote';
+import { apiMoney, decimal, money, percent, sumMoney, type Money } from './money';
+
+type CheckoutClient = Prisma.TransactionClient;
+
+export interface CheckoutItemInput {
+  product_id: string;
+  variant_id?: string | null;
+  quantity: number;
+}
+
+export interface CheckoutExpectedLine extends CheckoutItemInput {
+  unit_price?: number | null;
+}
+
+export interface CheckoutShippingAddress {
+  recipient_name?: string;
+  phone?: string;
+  address_line_1?: string;
+  address_line_2?: string | null;
+  city?: string;
+  province?: string | null;
+  postal_code?: string | null;
+  delivery_instructions?: string | null;
+  location_label?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface CheckoutBody {
+  customer_name: string;
+  customer_phone: string;
+  customer_email?: string | null;
+  shipping_address: CheckoutShippingAddress;
+  address_id?: string;
+  items: CheckoutItemInput[];
+  expected_lines?: CheckoutExpectedLine[];
+  idempotency_key: string;
+  delivery_quote_token?: string;
+  customer_note?: string | null;
+  delivery_lat?: number | null;
+  delivery_lng?: number | null;
+  delivery_location_name?: string | null;
+  delivery_location_captured_at?: string | null;
+  platform?: 'website';
+}
+
+export interface PricedLine {
+  productId: string;
+  variantId: string | null;
+  sellerId: string | null;
+  sellerName: string | null;
+  name: string;
+  sku: string | null;
+  variantLabel: Record<string, unknown>;
+  productSnapshot: Record<string, unknown>;
+  quantity: number;
+  unitPrice: Money;
+  lineTotal: Money;
+  grossLineTotal: Money;
+  discount: Money;
+  commissionPercent: Money;
+  commissionAmount: Money;
+  suborderNumber: string;
+}
+
+interface DeliveryBreakdown {
+  distance_km: number | null;
+  delivery_fee: number;
+  pricing_mode: 'standard' | 'distance';
+  currency: 'PKR';
+}
+
+export interface PlannedSuborder {
+  ownerKey: string;
+  ownerType: 'PLATFORM' | 'SELLER';
+  sellerId: string | null;
+  sellerNameSnapshot: string | null;
+  suborderNumber: string;
+  lines: PricedLine[];
+  itemSubtotal: Money;
+  discount: Money;
+  deliveryFeeAllocated: Money;
+  total: Money;
+}
+
+export interface CheckoutResult {
+  orderId: string;
+  orderNumber: string;
+  subtotal: number;
+  discountAmount: number;
+  deliveryFee: number;
+  total: number;
+  isNewOrder: boolean;
+  breakdown: {
+    item_subtotal: number;
+    discount_amount: number;
+    delivery_fee: number;
+    total: number;
+    currency: 'PKR';
+    delivery: DeliveryBreakdown;
+    lines: Array<{
+      product_id: string;
+      variant_id: string | null;
+      seller_id: string | null;
+      suborder_number: string;
+      quantity: number;
+      unit_price: number;
+      gross_line_total: number;
+      discount: number;
+      line_total: number;
+    }>;
+    suborders: Array<{
+      suborder_number: string;
+      seller_id: string | null;
+      item_subtotal: number;
+      discount_amount: number;
+      delivery_fee_allocated: number;
+      cod_expected_amount: number;
+      total: number;
+      item_count: number;
+    }>;
+  };
+}
+
+const REPLAY_ERROR = new ApiError(
+  409,
+  'IDEMPOTENCY_KEY_REUSE',
+  'This checkout key was already used for a different request. Review your cart and try again.',
+);
+
+function num(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .map((key) => [key, canonicalize((value as Record<string, unknown>)[key])]),
+    );
+  }
+  return value;
+}
+
+export function checkoutFingerprint(userId: string, body: CheckoutBody): string {
+  // The quote token is a short-lived proof of a server-issued delivery price,
+  // not a business payload. Excluding it lets a customer refresh an expired
+  // quote and retry the same logical checkout with the same idempotency key.
+  const payload = { ...body } as Record<string, unknown>;
+  delete payload.delivery_quote_token;
+  return createHash('sha256')
+    .update(JSON.stringify(canonicalize({ user_id: userId, request: payload })))
+    .digest('hex');
+}
+
+function parseJson(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+export function isIdempotencyUniqueError(error: unknown): boolean {
+  return Boolean(
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002' &&
+      JSON.stringify(error.meta ?? '').includes('idempotencyKey'),
+  );
+}
+
+export function assertReplayFingerprint(order: {
+  idempotencyFingerprint: string | null;
+}, fingerprint: string): void {
+  if (!order.idempotencyFingerprint || order.idempotencyFingerprint !== fingerprint) {
+    throw REPLAY_ERROR;
+  }
+}
+
+export function replayResponse(order: {
+  id: string;
+  orderNumber: string;
+  subtotal: unknown;
+  discountAmount: unknown;
+  deliveryFee: unknown;
+  total: unknown;
+  pricingBreakdown: unknown;
+  idempotencyResponse: unknown;
+}): CheckoutResult {
+  const stored = parseJson(order.idempotencyResponse);
+  if (stored && typeof stored === 'object') {
+    return { ...(stored as CheckoutResult), isNewOrder: false };
+  }
+  const storedBreakdown = parseJson(order.pricingBreakdown);
+  return {
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    subtotal: apiMoney(order.subtotal),
+    discountAmount: apiMoney(order.discountAmount),
+    deliveryFee: apiMoney(order.deliveryFee),
+    total: apiMoney(order.total),
+    isNewOrder: false,
+    breakdown: (storedBreakdown as CheckoutResult['breakdown']) ?? {
+      item_subtotal: apiMoney(order.subtotal),
+      discount_amount: apiMoney(order.discountAmount),
+      delivery_fee: apiMoney(order.deliveryFee),
+      total: apiMoney(order.total),
+      currency: 'PKR',
+      delivery: {
+        distance_km: null,
+        delivery_fee: apiMoney(order.deliveryFee),
+        pricing_mode: 'standard',
+        currency: 'PKR',
+      },
+      lines: [],
+      suborders: [],
+    },
+  };
+}
+
+async function shippingSnapshot(
+  client: CheckoutClient,
+  userId: string,
+  body: CheckoutBody,
+): Promise<Record<string, unknown>> {
+  if (!body.address_id) {
+    return { ...body.shipping_address } as Record<string, unknown>;
+  }
+  const address = await client.address.findFirst({
+    where: { id: body.address_id, userId },
+    select: {
+      recipientName: true,
+      phone: true,
+      line1: true,
+      line2: true,
+      city: true,
+      province: true,
+      postalCode: true,
+      deliveryInstructions: true,
+      locationLabel: true,
+      latitude: true,
+      longitude: true,
+    },
+  });
+  if (!address) {
+    throw new ApiError(400, 'ADDRESS_NOT_OWNED', 'The selected address is not available.');
+  }
+  return {
+    recipient_name: address.recipientName,
+    phone: address.phone,
+    address_line_1: address.line1,
+    address_line_2: address.line2,
+    city: address.city,
+    province: address.province,
+    postal_code: address.postalCode,
+    delivery_instructions: address.deliveryInstructions,
+    location_label: address.locationLabel,
+    latitude: address.latitude === null ? null : num(address.latitude),
+    longitude: address.longitude === null ? null : num(address.longitude),
+  };
+}
+
+async function assertCodEnabled(client: CheckoutClient): Promise<void> {
+  const setting = await client.appSetting.findUnique({ where: { key: 'store.cod_enabled' } });
+  if (setting?.value === false) {
+    throw new ApiError(409, 'COD_DISABLED', 'Cash on delivery is currently unavailable.');
+  }
+}
+
+export async function priceLines(
+  client: CheckoutClient,
+  userId: string,
+  items: CheckoutItemInput[],
+  expectedLines: CheckoutExpectedLine[] | undefined,
+  suborderNumbers: Map<string, string>,
+  options: { validateStock?: boolean } = {},
+): Promise<PricedLine[]> {
+  const productIds = [...new Set(items.map((item) => item.product_id))];
+  const variantIds = [...new Set(items.map((item) => item.variant_id).filter((id): id is string => Boolean(id)))];
+  const now = new Date();
+  const today = new Date(now.toISOString().slice(0, 10));
+
+  const [products, variants, inventories, campaigns, ownSeller, commissionSetting] = await Promise.all([
+    client.product.findMany({
+      where: { id: { in: productIds } },
+      include: { seller: { select: { id: true, status: true, vendorLocked: true, shopIsOpen: true, shopName: true } } },
+    }),
+    variantIds.length
+      ? client.productVariant.findMany({ where: { id: { in: variantIds } } })
+      : Promise.resolve([]),
+    client.inventory.findMany({
+      where: {
+        OR: [
+          { productId: { in: productIds }, variantId: null },
+          { productId: { in: productIds }, variantId: { in: variantIds } },
+        ],
+      },
+    }),
+    client.productCampaign.findMany({
+      where: {
+        status: CampaignStatus.ACTIVE,
+        items: { some: { productId: { in: productIds } } },
+        AND: [
+          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+          { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
+        ],
+      },
+      include: { items: true },
+    }),
+    client.sellerProfile.findUnique({ where: { userId }, select: { id: true } }),
+    client.appSetting.findUnique({ where: { key: 'store.commission_percent' } }),
+  ]);
+
+  const productById = new Map(products.map((row) => [row.id, row]));
+  const variantById = new Map(variants.map((row) => [row.id, row]));
+  const inventoryByKey = new Map(inventories.map((row) => [`${row.productId}|${row.variantId ?? ''}`, row.quantity]));
+  const demandByKey = new Map<string, number>();
+  for (const item of items) {
+    const key = `${item.product_id}|${item.variant_id ?? ''}`;
+    demandByKey.set(key, (demandByKey.get(key) ?? 0) + item.quantity);
+  }
+  const expectedByKey = new Map((expectedLines ?? []).map((line) => [`${line.product_id}|${line.variant_id ?? ''}`, line]));
+  const globalCommission = percent(commissionSetting?.value ?? 10);
+  const changes: Array<Record<string, unknown>> = [];
+
+  const priced: PricedLine[] = [];
+  for (const item of items) {
+    const product = productById.get(item.product_id);
+    if (!product) {
+      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'One or more products are no longer available.', {
+        product_id: item.product_id,
+        reason: 'missing',
+      });
+    }
+    if (
+      product.publicationStatus !== PublicationStatus.PUBLISHED ||
+      product.moderationStatus !== 'APPROVED' ||
+      product.vendorHidden ||
+      product.stockVerificationStatus === StockVerificationStatus.PAUSED
+    ) {
+      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'One or more products are no longer available.', {
+        product_id: product.id,
+        reason: 'unavailable',
+      });
+    }
+    if (product.seller) {
+      if (
+        product.seller.status !== SellerStatus.APPROVED ||
+        product.seller.vendorLocked ||
+        !product.seller.shopIsOpen
+      ) {
+        throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'A vendor is currently unavailable.', {
+          product_id: product.id,
+          seller_id: product.seller.id,
+          reason: 'vendor_unavailable',
+        });
+      }
+    }
+    if (ownSeller && product.sellerId === ownSeller.id) {
+      throw new ApiError(400, 'OWN_PRODUCT', 'You cannot purchase your own product.', {
+        product_id: product.id,
+      });
+    }
+
+    const variant = item.variant_id ? variantById.get(item.variant_id) : null;
+    if (item.variant_id && (!variant || variant.productId !== product.id || !variant.isActive)) {
+      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'A selected product option is no longer available.', {
+        product_id: product.id,
+        variant_id: item.variant_id,
+        reason: 'invalid_variant',
+      });
+    }
+
+    const dailyUnavailable = product.isDailyItem && (
+      product.dailyStatus !== DailyStatus.AVAILABLE ||
+      product.dailyAvailableQuantity <= 0 ||
+      (product.dailyAvailableOn !== null && product.dailyAvailableOn.getTime() !== today.getTime()) ||
+      num(product.dailyAvailableQuantity) <= 0
+    );
+    const stockKey = `${product.id}|${item.variant_id ?? ''}`;
+    const available = inventoryByKey.get(stockKey);
+    const demand = demandByKey.get(stockKey) ?? item.quantity;
+    if (options.validateStock !== false && (dailyUnavailable || (product.trackInventory && (available === undefined || available < demand)))) {
+      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Stock changed while you were checking out. Review your cart and try again.', {
+        product_id: product.id,
+        variant_id: item.variant_id ?? null,
+        requested: demand,
+        available: dailyUnavailable ? 0 : available ?? 0,
+      });
+    }
+    if (product.isDailyItem && item.quantity < product.dailyMinimumQuantity) {
+      throw new ApiError(400, 'INVALID_QUANTITY', 'This daily item has a minimum order quantity.', {
+        product_id: product.id,
+        minimum: product.dailyMinimumQuantity,
+      });
+    }
+    if (product.foodQuantityIncrement && item.quantity % product.foodQuantityIncrement !== 0) {
+      throw new ApiError(400, 'INVALID_QUANTITY', 'This food item must be ordered in its configured quantity increments.', {
+        product_id: product.id,
+        increment: product.foodQuantityIncrement,
+      });
+    }
+    if (product.foodMinimumQuantity && item.quantity < product.foodMinimumQuantity) {
+      throw new ApiError(400, 'INVALID_QUANTITY', 'This food item has a minimum order quantity.', {
+        product_id: product.id,
+        minimum: product.foodMinimumQuantity,
+      });
+    }
+
+    const foodUnitPrice = product.foodUnitPrice === null ? null : money(product.foodUnitPrice);
+    const baseUnit = variant?.priceOverride != null
+      ? money(variant.priceOverride)
+      : product.foodSellingUnit && foodUnitPrice !== null && product.foodQuantityIncrement
+        ? money(foodUnitPrice.mul(product.foodQuantityIncrement))
+        : money(product.price);
+    const grossLineTotal = baseUnit.mul(item.quantity);
+    const productDiscount = percent(product.discountPercent);
+    const discountedLine = (rate: Money) => money(
+      baseUnit.mul(new Prisma.Decimal(1).minus(rate.div(100))).mul(item.quantity),
+    );
+    let bestLineTotal = discountedLine(productDiscount);
+
+    for (const campaign of campaigns) {
+      if (!campaign.items.some((entry) => entry.productId === product.id)) continue;
+      let candidate = bestLineTotal;
+      const campaignDiscount = percent(campaign.discountPercent);
+      if (campaign.campaignType === 'FLASH_SALE' || campaign.campaignType === 'SEASONAL' || campaign.campaignType === 'CUSTOM') {
+        candidate = discountedLine(campaignDiscount);
+      } else if (campaign.campaignType === 'BOGO' && campaign.buyQuantity > 0 && campaign.getQuantity > 0) {
+        const group = campaign.buyQuantity + campaign.getQuantity;
+        const free = Math.floor(item.quantity / group) * campaign.getQuantity;
+        candidate = money(baseUnit.mul(item.quantity - free));
+      } else if (campaign.campaignType === 'BUNDLE' && campaign.bundlePrice !== null && campaign.buyQuantity > 0) {
+        const sets = Math.floor(item.quantity / campaign.buyQuantity);
+        const remainder = item.quantity - sets * campaign.buyQuantity;
+        candidate = money(decimal(campaign.bundlePrice).mul(sets).plus(baseUnit.mul(remainder)));
+      }
+      if (candidate.lessThan(bestLineTotal)) bestLineTotal = candidate;
+    }
+
+    const unitPrice = money(bestLineTotal.div(item.quantity));
+    const ownerKey = product.sellerId ?? 'PLATFORM';
+    const commissionPercent = product.sellerId === null
+      ? new Prisma.Decimal(0)
+      : decimal(product.commissionPercent).greaterThan(0)
+        ? percent(product.commissionPercent)
+        : globalCommission;
+    // Commission is snapshotted for the whole line, not just one unit.
+    const commissionAmount = money(grossLineTotal.mul(commissionPercent.div(100)));
+    const expected = expectedByKey.get(stockKey);
+    const expectedUnitPrice = expected?.unit_price == null ? null : money(expected.unit_price);
+    // A lower server price benefits the customer; only a higher payable price
+    // or a changed quantity requires explicit review.
+    const priceIncreased = expectedUnitPrice !== null && expectedUnitPrice.lessThan(unitPrice);
+    if (expected && (expected.quantity !== item.quantity || priceIncreased)) {
+      changes.push({
+        product_id: product.id,
+        variant_id: item.variant_id ?? null,
+        reason: expected.quantity !== item.quantity ? 'quantity_changed' : 'price_changed',
+        expected_quantity: expected.quantity,
+        current_quantity: item.quantity,
+        expected_unit_price: expected.unit_price ?? null,
+        current_unit_price: apiMoney(unitPrice),
+      });
+    }
+
+    priced.push({
+      productId: product.id,
+      variantId: item.variant_id ?? null,
+      sellerId: product.sellerId,
+      sellerName: product.seller?.shopName ?? null,
+      name: product.name,
+      sku: variant?.sku ?? product.sku,
+      variantLabel: variant ? { label: variant.optionLabel, value: variant.optionValue } : {},
+      productSnapshot: {
+        slug: product.slug,
+        shortDescription: product.shortDescription,
+        price: apiMoney(baseUnit),
+        discountPercent: apiMoney(productDiscount),
+        sellerName: product.seller?.shopName ?? null,
+      },
+      quantity: item.quantity,
+      unitPrice,
+      lineTotal: bestLineTotal,
+      grossLineTotal,
+      discount: money(grossLineTotal.minus(bestLineTotal)),
+      commissionPercent,
+      commissionAmount,
+      suborderNumber: suborderNumbers.get(ownerKey) ?? '',
+    });
+  }
+
+  if (changes.length) {
+    throw new ApiError(409, 'PRICE_CHANGED', 'Prices or quantities changed while you were checking out. Review your cart and try again.', {
+      changes,
+    });
+  }
+  return priced;
+}
+
+export function planSuborders(lines: PricedLine[], fee: Money): PlannedSuborder[] {
+  const groups = new Map<string, PlannedSuborder>();
+  for (const line of lines) {
+    const ownerKey = line.sellerId ?? 'PLATFORM';
+    let group = groups.get(ownerKey);
+    if (!group) {
+      group = {
+        ownerKey,
+        ownerType: line.sellerId ? 'SELLER' : 'PLATFORM',
+        sellerId: line.sellerId,
+        sellerNameSnapshot: line.sellerName,
+        suborderNumber: '',
+        lines: [],
+        itemSubtotal: new Prisma.Decimal(0),
+        discount: new Prisma.Decimal(0),
+        deliveryFeeAllocated: new Prisma.Decimal(0),
+        total: new Prisma.Decimal(0),
+      };
+      groups.set(ownerKey, group);
+    }
+    group.lines.push(line);
+    group.itemSubtotal = group.itemSubtotal.plus(line.grossLineTotal);
+    group.discount = group.discount.plus(line.discount);
+  }
+  const planned = [...groups.values()];
+  planned.forEach((group, index) => {
+    // One combined customer delivery fee. Allocate it once for reporting only.
+    group.deliveryFeeAllocated = index === 0 ? fee : new Prisma.Decimal(0);
+    group.total = money(group.itemSubtotal.minus(group.discount).plus(group.deliveryFeeAllocated));
+  });
+  return planned;
+}
+
+export type StockDemand = { productId: string; variantId: string | null; quantity: number };
+
+/** Existing transaction-safe stock reservation reused by checkout and manual orders. */
+export async function reserveStock(
+  client: CheckoutClient,
+  demands: StockDemand[],
+  orderId: string,
+  note: string,
+  actorId: string | null,
+): Promise<void> {
+  const grouped = new Map<string, StockDemand>();
+  for (const demand of demands) {
+    const key = `${demand.productId}|${demand.variantId ?? ''}`;
+    const current = grouped.get(key) ?? { ...demand, quantity: 0 };
+    current.quantity += demand.quantity;
+    grouped.set(key, current);
+  }
+  for (const demand of grouped.values()) {
+    const product = await client.product.findUnique({
+      where: { id: demand.productId },
+      select: { trackInventory: true },
+    });
+    if (!product?.trackInventory) continue;
+    const updated = await client.inventory.updateMany({
+      where: {
+        productId: demand.productId,
+        variantId: demand.variantId,
+        quantity: { gte: demand.quantity },
+      },
+      data: { quantity: { decrement: demand.quantity } },
+    });
+    if (updated.count !== 1) {
+      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Stock changed while reserving this order. Review availability and try again.', {
+        product_id: demand.productId,
+        variant_id: demand.variantId,
+        requested: demand.quantity,
+      });
+    }
+    await client.inventoryMovement.create({
+      data: {
+        productId: demand.productId,
+        variantId: demand.variantId,
+        quantityDelta: -demand.quantity,
+        movementType: InventoryMovementType.SALE,
+        referenceId: orderId,
+        note: note.slice(0, 300),
+        actorId,
+      },
+    });
+  }
+}
+
+export async function executeCheckout(
+  client: CheckoutClient,
+  userId: string,
+  body: CheckoutBody,
+  fingerprint: string,
+  orderNumber: string,
+): Promise<CheckoutResult> {
+  await assertCodEnabled(client);
+  const shippingAddress = await shippingSnapshot(client, userId, body);
+
+  const preliminaryGroups = [...new Set(body.items.map((item) => item.product_id))];
+  if (preliminaryGroups.length === 0) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'At least one item is required.');
+  }
+  const suborderNumbers = new Map<string, string>();
+  const sellerIds = await client.product.findMany({
+    where: { id: { in: preliminaryGroups } },
+    select: { id: true, sellerId: true },
+  });
+  const sellerIdByProduct = new Map(sellerIds.map((row) => [row.id, row.sellerId]));
+  const owners = [...new Set(body.items.map((item) => sellerIdByProduct.get(item.product_id) ?? 'PLATFORM'))];
+  owners.forEach((owner, index) => suborderNumbers.set(owner, `${orderNumber}-S${index + 1}`));
+
+  const pricing = await resolveDeliveryPricing(client, body.delivery_lat ?? null, body.delivery_lng ?? null);
+  if (body.delivery_quote_token) {
+    verifyDeliveryQuote(body.delivery_quote_token, {
+      userId,
+      lat: body.delivery_lat ?? null,
+      lng: body.delivery_lng ?? null,
+      pricing,
+    });
+  } else if (pricing.pricingMode === 'distance') {
+    throw new ApiError(
+      409,
+      'DELIVERY_QUOTE_REQUIRED',
+      'Refresh your delivery location to get a current delivery quote.',
+      { requires_requote: true },
+    );
+  }
+
+  const lines = await priceLines(client, userId, body.items, body.expected_lines, suborderNumbers);
+  const fee = pricing.freeDelivery ? new Prisma.Decimal(0) : pricing.fee;
+  const itemSubtotal = sumMoney(lines.map((line) => line.grossLineTotal));
+  const discount = sumMoney(lines.map((line) => line.discount));
+  const total = money(itemSubtotal.minus(discount).plus(fee));
+  const planned = planSuborders(lines, fee);
+  planned.forEach((group) => {
+    suborderNumbers.set(group.ownerKey, group.suborderNumber || suborderNumbers.get(group.ownerKey) || '');
+  });
+  for (const line of lines) {
+    line.suborderNumber = suborderNumbers.get(line.sellerId ?? 'PLATFORM') ?? '';
+  }
+
+  const breakdown: CheckoutResult['breakdown'] = {
+    item_subtotal: apiMoney(itemSubtotal),
+    discount_amount: apiMoney(discount),
+    delivery_fee: apiMoney(fee),
+    total: apiMoney(total),
+    currency: 'PKR',
+    delivery: {
+      distance_km: pricing.distanceKm?.toNumber() ?? null,
+      delivery_fee: apiMoney(fee),
+      pricing_mode: pricing.pricingMode,
+      currency: 'PKR',
+    },
+    lines: lines.map((line) => ({
+      product_id: line.productId,
+      variant_id: line.variantId,
+      seller_id: line.sellerId,
+      suborder_number: line.suborderNumber,
+      quantity: line.quantity,
+      unit_price: apiMoney(line.unitPrice),
+      gross_line_total: apiMoney(line.grossLineTotal),
+      discount: apiMoney(line.discount),
+      line_total: apiMoney(line.lineTotal),
+    })),
+    suborders: planned.map((group) => ({
+      suborder_number: suborderNumbers.get(group.ownerKey) ?? '',
+      seller_id: group.sellerId,
+      item_subtotal: apiMoney(group.itemSubtotal),
+      discount_amount: apiMoney(group.discount),
+      delivery_fee_allocated: apiMoney(group.deliveryFeeAllocated),
+      cod_expected_amount: apiMoney(group.total),
+      total: apiMoney(group.total),
+      item_count: group.lines.reduce((sum, line) => sum + line.quantity, 0),
+    })),
+  };
+
+  const createdOrderId = randomUUID();
+  const result: CheckoutResult = {
+    orderId: createdOrderId,
+    orderNumber,
+    subtotal: apiMoney(itemSubtotal),
+    discountAmount: apiMoney(discount),
+    deliveryFee: apiMoney(fee),
+    total: apiMoney(total),
+    isNewOrder: true,
+    breakdown,
+  };
+
+  const user = await client.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+  const normalizedPhone = body.customer_phone.startsWith('+') ? body.customer_phone : `+92${body.customer_phone.slice(1)}`;
+  const capturedAt = body.delivery_location_captured_at && !Number.isNaN(Date.parse(body.delivery_location_captured_at))
+    ? new Date(body.delivery_location_captured_at)
+    : null;
+
+  const created = await client.order.create({
+    data: {
+      id: createdOrderId,
+      source: OrderSource.WEBSITE,
+      orderNumber,
+      platform: 'website',
+      customerId: userId,
+      customerName: body.customer_name,
+      customerPhone: normalizedPhone,
+      customerEmail: body.customer_email ?? user.email,
+      shippingAddress: shippingAddress as object,
+      customerNote: body.customer_note ?? null,
+      subtotal: apiMoney(itemSubtotal),
+      deliveryFee: apiMoney(fee),
+      discountAmount: apiMoney(discount),
+      total: apiMoney(total),
+      orderStatus: OrderStatus.PENDING_CONFIRMATION,
+      paymentMethod: PaymentMethod.COD,
+      paymentStatus: PaymentStatus.PENDING,
+      deliveryLat: body.delivery_lat ?? null,
+      deliveryLng: body.delivery_lng ?? null,
+      deliveryLocationName: body.delivery_location_name ?? null,
+      deliveryLocationCapturedAt: capturedAt,
+      idempotencyKey: body.idempotency_key,
+      idempotencyFingerprint: fingerprint,
+      idempotencyResponse: result as object,
+      pricingBreakdown: breakdown as object,
+    },
+  });
+  result.orderId = createdOrderId;
+
+  const suborderIds = new Map<string, string>();
+  planned.forEach((group) => {
+    group.suborderNumber = suborderNumbers.get(group.ownerKey) ?? `${orderNumber}-S${planned.indexOf(group) + 1}`;
+  });
+  for (const group of planned) {
+    const createdSuborder = await client.suborder.create({
+      data: {
+        orderId: createdOrderId,
+        suborderNumber: group.suborderNumber,
+        ownerType: group.ownerType,
+        ownerKey: group.ownerKey,
+        sellerId: group.sellerId,
+        sellerNameSnapshot: group.sellerNameSnapshot,
+        itemSubtotal: apiMoney(group.itemSubtotal),
+        discountAmount: apiMoney(group.discount),
+        deliveryFeeAllocated: apiMoney(group.deliveryFeeAllocated),
+        codExpectedAmount: apiMoney(group.total),
+        total: apiMoney(group.total),
+        itemCount: group.lines.reduce((sum, line) => sum + line.quantity, 0),
+        fulfillmentStatus: VendorFulfillmentStatus.PENDING,
+      },
+    });
+    suborderIds.set(group.ownerKey, createdSuborder.id);
+  }
+
+  for (const line of lines) {
+    await client.orderItem.create({
+      data: {
+        orderId: createdOrderId,
+        suborderId: suborderIds.get(line.sellerId ?? 'PLATFORM') ?? null,
+        productId: line.productId,
+        variantId: line.variantId,
+        sellerId: line.sellerId,
+        productNameSnapshot: line.name.slice(0, 240),
+        skuSnapshot: line.sku?.slice(0, 120) ?? null,
+        variantSnapshot: line.variantLabel as object,
+        productSnapshot: line.productSnapshot as object,
+        quantity: line.quantity,
+        unitPrice: apiMoney(line.unitPrice),
+        grossLineTotal: apiMoney(line.grossLineTotal),
+        discountAmount: apiMoney(line.discount),
+        lineTotal: apiMoney(line.lineTotal),
+        vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.grossLineTotal.div(line.quantity)) : null,
+        commissionPercentSnapshot: line.sellerId ? apiMoney(line.commissionPercent) : null,
+        commissionAmountSnapshot: line.sellerId ? apiMoney(line.commissionAmount) : null,
+      },
+    });
+  }
+
+  await reserveStock(
+    client,
+    lines.map((line) => ({ productId: line.productId, variantId: line.variantId, quantity: line.quantity })),
+    createdOrderId,
+    `Website order ${created.orderNumber}`,
+    userId,
+  );
+
+  await client.paymentTransaction.create({
+    data: {
+      orderId: createdOrderId,
+      provider: 'COD',
+      amount: apiMoney(total),
+      status: PaymentStatus.PENDING,
+      safeMetadata: { platform: 'website', expected_cod_amount: apiMoney(total) },
+    },
+  });
+  await client.notification.create({
+    data: {
+      userId,
+      kind: NotificationKind.ORDER,
+      title: 'Order placed',
+      body: `Order ${created.orderNumber} has been placed.`,
+      relatedOrderId: createdOrderId,
+      audience: NotificationAudience.CUSTOMER,
+      linkUrl: `/order-confirmation/${created.orderNumber}`,
+    },
+  });
+  await client.notificationOutbox.create({
+    data: {
+      channel: OutboxChannel.EMAIL,
+      dedupeKey: `order-placed:${createdOrderId}`,
+      recipientUserId: userId,
+      recipientEmail: body.customer_email ?? user.email,
+      subject: `Order ${created.orderNumber} placed`,
+      payload: {
+        event: 'order_placed',
+        order_id: createdOrderId,
+        order_number: created.orderNumber,
+        total: apiMoney(total),
+        item_count: lines.reduce((sum, line) => sum + line.quantity, 0),
+        platform: 'website',
+      },
+    },
+  });
+
+  return { ...result, orderId: createdOrderId };
+}
+
+export function newOrderNumber(now = new Date()): string {
+  return `JT-${now.toISOString().slice(0, 10).replaceAll('-', '')}-${createHash('sha256').update(`${now.getTime()}-${Math.random()}`).digest('hex').slice(0, 8).toUpperCase()}`;
+}

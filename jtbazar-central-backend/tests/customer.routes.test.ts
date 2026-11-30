@@ -2,8 +2,8 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tx = {
-  address: { updateMany: vi.fn(), update: vi.fn() },
-  cartItem: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
+  address: { findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), update: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
+  cartItem: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   supportTicket: { create: vi.fn() },
   notificationOutbox: { create: vi.fn() },
 };
@@ -14,12 +14,15 @@ vi.mock('../src/config/database', () => ({
   prisma: {
     $transaction: vi.fn(),
     refreshToken: { findFirst: vi.fn() },
-    address: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), updateMany: vi.fn() },
-    wishlistItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
+    address: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn(), updateMany: vi.fn() },
+    wishlistItem: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), deleteMany: vi.fn(), upsert: vi.fn() },
     notification: { findMany: vi.fn(), updateMany: vi.fn() },
     supportTicket: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     supportMessage: { findMany: vi.fn(), create: vi.fn() },
-    cartItem: { findMany: vi.fn(), deleteMany: vi.fn() },
+    cartItem: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
+    product: { findMany: vi.fn() },
+    productVariant: { findMany: vi.fn() },
+    inventory: { findMany: vi.fn() },
     pushToken: { upsert: vi.fn(), deleteMany: vi.fn(), findFirst: vi.fn() },
     user: { findUniqueOrThrow: vi.fn() },
     sellerProfile: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
@@ -46,6 +49,34 @@ const app = createApp();
 const userId = '44444444-4444-4444-8444-444444444444';
 const otherUserId = '55555555-5555-4555-8555-555555555555';
 const productId = '66666666-6666-4666-8666-666666666666';
+const addressId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+function publicProduct(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: 'Test product',
+    slug: `test-product-${id}`,
+    sku: null,
+    sellerId: 'seller-1',
+    seller: { id: 'seller-1', shopName: 'Test shop' },
+    price: '100.00',
+    discountPercent: '0',
+    foodSellingUnit: null,
+    foodUnitPrice: null,
+    foodQuantityIncrement: null,
+    publicationStatus: 'PUBLISHED',
+    moderationStatus: 'APPROVED',
+    vendorHidden: false,
+    trackInventory: true,
+    stockVerificationStatus: 'UNVERIFIED',
+    isDailyItem: false,
+    dailyStatus: 'AVAILABLE',
+    dailyAvailableQuantity: 0,
+    media: [{ url: `/files/product-images/${id}.png` }],
+    variants: [],
+    ...overrides,
+  };
+}
 
 function auth(overrides: Partial<Parameters<typeof signAccessToken>[0]> = {}) {
   return `Bearer ${signAccessToken({
@@ -76,6 +107,42 @@ beforeEach(() => {
   });
   db.address.findMany.mockResolvedValue([]);
   db.address.findFirst.mockResolvedValue(null);
+  tx.address.findFirst.mockResolvedValue(null);
+  tx.address.findMany.mockResolvedValue([]);
+  tx.address.create.mockResolvedValue({
+    id: addressId,
+    recipientName: 'Buyer',
+    phone: '+923001234567',
+    line1: 'Street 1',
+    line2: null,
+    city: 'Lahore',
+    province: null,
+    postalCode: null,
+    deliveryInstructions: null,
+    locationLabel: null,
+    latitude: null,
+    longitude: null,
+    isDefault: false,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+  tx.address.update.mockResolvedValue({
+    id: addressId,
+    recipientName: 'Buyer',
+    phone: '+923001234567',
+    line1: 'Street 1',
+    line2: null,
+    city: 'Lahore',
+    province: null,
+    postalCode: null,
+    deliveryInstructions: null,
+    locationLabel: null,
+    latitude: null,
+    longitude: null,
+    isDefault: false,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
   db.wishlistItem.findMany.mockResolvedValue([]);
   db.wishlistItem.findFirst.mockResolvedValue(null);
   db.notification.findMany.mockResolvedValue([]);
@@ -83,6 +150,13 @@ beforeEach(() => {
   db.supportTicket.findFirst.mockResolvedValue(null);
   db.cartItem.findMany.mockResolvedValue([]);
   db.cartItem.deleteMany.mockResolvedValue({ count: 0 });
+  db.cartItem.createMany.mockResolvedValue({ count: 1 });
+  db.product.findMany.mockResolvedValue([publicProduct(productId)]);
+  db.productVariant.findMany.mockResolvedValue([]);
+  db.inventory.findMany.mockResolvedValue([{ productId, variantId: null, quantity: 10 }]);
+  db.wishlistItem.upsert.mockResolvedValue({ id: 'wishlist-1' });
+  tx.cartItem.deleteMany.mockResolvedValue({ count: 0 });
+  tx.cartItem.createMany.mockResolvedValue({ count: 1 });
   db.pushToken.findFirst.mockResolvedValue(null);
   db.sellerProfile.findUnique.mockResolvedValue(null);
   storage.saveBase64Upload.mockResolvedValue({ bucket: 'customer-avatars', key: `${userId}/a.png`, url: `/files/customer-avatars/${userId}/a.png` });
@@ -115,11 +189,17 @@ describe('Customer API contracts', () => {
     expect(db.address.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }));
 
     const denied = await request(app)
-      .put('/api/v1/customer/addresses/other-address')
+      .put(`/api/v1/customer/addresses/${addressId}`)
       .set('Authorization', auth())
       .send({ recipient_name: 'Buyer', phone: '03001234567', address_line_1: 'Street 1', city: 'Lahore' });
     expect(denied.status).toBe(404);
-    expect(db.address.findFirst).toHaveBeenCalledWith({ where: { id: 'other-address', userId } });
+    expect(tx.address.findFirst).toHaveBeenCalledWith({ where: { id: addressId, userId } });
+
+    const invalid = await request(app)
+      .delete('/api/v1/customer/addresses/not-a-uuid')
+      .set('Authorization', auth());
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('validates wishlist input and scopes writes to the caller', async () => {
@@ -134,8 +214,16 @@ describe('Customer API contracts', () => {
       .set('Authorization', auth())
       .send({ productId: productId });
     expect(accepted.status).toBe(201);
-    expect(db.wishlistItem.create).toHaveBeenCalledWith({
-      data: { userId, productId, variantId: null },
+    expect(db.wishlistItem.upsert).toHaveBeenCalledWith({
+      where: {
+        userId_productId_variantKey: {
+          userId,
+          productId,
+          variantKey: '',
+        },
+      },
+      create: { userId, productId, variantId: null, variantKey: '' },
+      update: {},
     });
   });
 
@@ -145,9 +233,10 @@ describe('Customer API contracts', () => {
       .set('Authorization', auth())
       .send({ items: [{ productId, quantity: 2 }] });
     expect(response.status).toBe(200);
-    expect(db.cartItem.findMany).toHaveBeenCalledWith({ where: { userId } });
-    expect(tx.cartItem.create).toHaveBeenCalledWith({
-      data: { userId, productId, variantId: null, quantity: 2 },
+    expect(db.cartItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }));
+    expect(tx.cartItem.deleteMany).toHaveBeenCalledWith({ where: { userId } });
+    expect(tx.cartItem.createMany).toHaveBeenCalledWith({
+      data: [{ userId, productId, variantId: null, variantKey: '', quantity: 2 }],
     });
   });
 

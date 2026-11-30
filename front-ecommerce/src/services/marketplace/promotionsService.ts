@@ -1,4 +1,9 @@
-import { apiGet } from '../../lib/apiClient'
+import { API_BASE_URL, apiGet } from '../../lib/apiClient'
+
+const apiOrigin = API_BASE_URL.replace(/\/api\/v1$/, '')
+function mediaUrl(value: string | null): string | null {
+  return value?.startsWith('/files/') ? `${apiOrigin}${value}` : value
+}
 
 export interface HomepageHeroItem {
   id: string
@@ -17,6 +22,7 @@ export interface PromotionItem {
   title: string
   description: string | null
   banner_image_url: string | null
+  mobile_banner_image_url: string | null
   banner_image_urls: string[]
   cta_text: string | null
   cta_destination: string | null
@@ -50,6 +56,7 @@ interface PromotionApiRow {
   title: string
   description: string | null
   bannerImageUrl: string | null
+  mobileBannerImageUrl: string | null
   bannerImageUrls: string[]
   ctaText: string | null
   ctaDestination: string | null
@@ -71,8 +78,8 @@ export async function fetchActiveHomepageHeroes(): Promise<HomepageHeroItem[]> {
     subtitle: hero.subtitle,
     cta_text: hero.ctaText,
     cta_destination: hero.ctaDestination,
-    image_url: hero.imageUrl,
-    mobile_image_url: hero.mobileImageUrl,
+    image_url: mediaUrl(hero.imageUrl) ?? hero.imageUrl,
+    mobile_image_url: mediaUrl(hero.mobileImageUrl),
     image_alt_text: hero.imageAltText,
     display_order: hero.displayOrder,
   }))
@@ -94,8 +101,9 @@ export async function fetchActivePromotions(position?: string): Promise<Promotio
       id: promotion.id,
       title: promotion.title,
       description: promotion.description,
-      banner_image_url: promotion.bannerImageUrl,
-      banner_image_urls: promotion.bannerImageUrls,
+      banner_image_url: mediaUrl(promotion.bannerImageUrl),
+      mobile_banner_image_url: mediaUrl(promotion.mobileBannerImageUrl),
+      banner_image_urls: promotion.bannerImageUrls.map((url) => mediaUrl(url) ?? url),
       cta_text: promotion.ctaText,
       cta_destination: promotion.ctaDestination,
       display_position: promotion.displayPosition,
@@ -132,8 +140,9 @@ export async function fetchShopPromotions(sellerId: string): Promise<PromotionIt
       id: promotion.id,
       title: promotion.title,
       description: promotion.description,
-      banner_image_url: promotion.bannerImageUrl,
-      banner_image_urls: promotion.bannerImageUrls,
+      banner_image_url: mediaUrl(promotion.bannerImageUrl),
+      mobile_banner_image_url: mediaUrl(promotion.mobileBannerImageUrl),
+      banner_image_urls: promotion.bannerImageUrls.map((url) => mediaUrl(url) ?? url),
       cta_text: promotion.ctaText,
       cta_destination: promotion.ctaDestination,
       display_position: normalize(promotion.displayPosition),

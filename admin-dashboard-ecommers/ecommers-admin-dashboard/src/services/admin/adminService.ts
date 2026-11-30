@@ -1,5 +1,33 @@
-import { getAdminClient } from '../../lib/adminClient'
-import { API_ORIGIN, ApiRequestError, apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../../lib/apiClient'
+import {
+  acceptAdminSuborderRest,
+  cancelAdminOrderItemRest,
+  closeAdminStockReportRest,
+  collectAdminCodRest,
+  consolidateAdminOrderRest,
+  createAdminPlatformTakeoverRest,
+  declineAdminSuborderRest,
+  getAdminClient,
+  getAdminOrderManagementRest,
+  getAdminTakeoverQuoteRest,
+  listAdminStockReportsRest,
+  recordAdminCustomerConfirmationRest,
+  reviewAdminCancellationRequestRest,
+  setAdminOrderItemStockRest,
+  transitionAdminOrderRest,
+  transitionAdminSuborderRest,
+  type CancellationReviewInput,
+  type ConsolidateOrderInput,
+  type CodCollectionInput,
+  type CustomerConfirmationInput,
+  type OrderItemCancelInput,
+  type OrderItemStockInput,
+  type OrderManagementInput,
+  type PlatformTakeoverInput,
+  type PlatformTakeoverQuoteInput,
+  type SuborderAcceptanceInput,
+  type SuborderManagementInput,
+} from '../../lib/adminClient'
+import { API_ORIGIN, ApiRequestError, apiDelete, apiGet, apiPatch, apiPost } from '../../lib/apiClient'
 import { compressImageForUpload } from '../../utils/compressImage'
 import { isMissingRpcError, reconciledRpcsEnabled } from '../../utils/reconciledRpcs'
 import type { Database, Json } from '../../types/database'
@@ -30,6 +58,129 @@ export type AdminNotification = Database['public']['Tables']['notifications']['R
 export type AdminSupportTicket = Database['public']['Tables']['support_tickets']['Row']
 export type AdminSupportInboxTicket = { id: string; ticket_kind: 'seller' | 'customer'; requester_name: string; requester_email: string; subject: string; message: string; status: 'open' | 'in_progress' | 'resolved'; admin_response: string | null; created_at: string; updated_at: string }
 export type AdminSupportChatMessage = { id: string; ticket_id: string; sender_id: string; sender_role: 'seller' | 'customer' | 'admin'; message: string; created_at: string }
+
+export type AdminOrderManagementRow = Record<string, any>
+export type AdminOrderSuborder = AdminOrderManagementRow & {
+  id: string
+  suborder_number?: string | null
+  seller_id?: string | null
+  shop_name?: string | null
+  fulfillment_status?: string | null
+  items?: AdminOrderManagementRow[]
+}
+export type AdminOrderEvent = AdminOrderManagementRow & {
+  id: string
+  action?: string | null
+  actor?: string | null
+  actor_role?: string | null
+  previous_status?: string | null
+  new_status?: string | null
+  reason?: string | null
+  created_at?: string | null
+}
+export type AdminOrderCancellationRequest = AdminOrderManagementRow & {
+  id: string
+  status?: string | null
+  reason?: string | null
+  quantity?: number | null
+  order_item_id?: string | null
+  suborder_id?: string | null
+  created_at?: string | null
+}
+export type AdminOrderStockReport = AdminOrderManagementRow & {
+  id: string
+  status?: string | null
+  reason?: string | null
+  quantity?: number | null
+  seller_id?: string | null
+  order_item_id?: string | null
+  created_at?: string | null
+}
+export type AdminOrderManagement = AdminOrderManagementRow & {
+  id: string
+  order_number: string
+  order_status: string
+  payment_status: string
+  suborders: AdminOrderSuborder[]
+  items: AdminOrderManagementRow[]
+  events: AdminOrderEvent[]
+  timeline?: AdminOrderEvent[]
+  cancellation_requests: AdminOrderCancellationRequest[]
+  stock_reports: AdminOrderStockReport[]
+  customer_confirmation?: AdminOrderManagementRow | null
+  platform_takeovers: AdminOrderManagementRow[]
+  notes: AdminOrderManagementRow[]
+  pickups: AdminOrderManagementRow[]
+  payments: AdminOrderManagementRow[]
+  batches: AdminOrderManagementRow[]
+}
+
+export const ORDER_TRANSITION_TARGETS: Record<string, string[]> = {
+  pending: ['pending_confirmation', 'confirmed', 'cancelled'],
+  pending_confirmation: ['confirmed', 'cancelled', 'partially_cancelled'],
+  confirmed: ['processing', 'cancelled', 'partially_cancelled'],
+  processing: ['ready_for_dispatch', 'cancelled', 'partially_cancelled', 'failed'],
+  ready_for_dispatch: ['shipped', 'out_for_delivery', 'cancelled', 'failed'],
+  shipped: ['out_for_delivery', 'delivered', 'failed', 'returned'],
+  out_for_delivery: ['delivered', 'failed', 'returned'],
+  partially_delivered: ['delivered', 'failed', 'returned'],
+  delivered: ['returned'],
+  failed: ['returned'],
+  returned: [],
+  cancelled: [],
+  partially_cancelled: ['confirmed', 'processing', 'ready_for_dispatch', 'shipped', 'out_for_delivery', 'cancelled', 'delivered', 'returned', 'failed'],
+}
+
+export const SUBORDER_TRANSITION_TARGETS: Record<string, string[]> = {
+  pending: ['accepted', 'processing', 'cancelled'],
+  accepted: ['processing', 'cancelled'],
+  processing: ['ready_for_dispatch', 'cancelled', 'failed'],
+  ready_for_dispatch: ['shipped', 'out_for_delivery', 'cancelled', 'failed'],
+  shipped: ['out_for_delivery', 'delivered', 'failed', 'returned'],
+  out_for_delivery: ['delivered', 'failed', 'returned'],
+  delivered: ['returned'],
+  failed: ['returned'],
+  returned: [],
+  cancelled: [],
+  partially_cancelled: ['cancelled', 'delivered', 'failed', 'returned'],
+}
+
+export function normalizeOrderStatus(value: unknown): string {
+  return String(value ?? '').trim().toLowerCase()
+}
+
+export function createAdminIdempotencyKey(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `${prefix}-${random}`.slice(0, 120)
+}
+
+export function allowedOrderTransitions(status: unknown): string[] {
+  return ORDER_TRANSITION_TARGETS[normalizeOrderStatus(status)] ?? []
+}
+
+export function allowedSuborderTransitions(status: unknown): string[] {
+  return SUBORDER_TRANSITION_TARGETS[normalizeOrderStatus(status)] ?? []
+}
+
+const WORKFLOW_STATUS_GROUPS: Record<string, string[]> = {
+  all: [],
+  pending: ['pending', 'pending_confirmation'],
+  waiting_vendor: ['confirmed', 'partially_delivered', 'ready_for_dispatch'],
+  ready_for_delivery: ['confirmed', 'processing', 'ready_for_dispatch'],
+  pending_confirmation: ['pending_confirmation'],
+  ready_for_dispatch: ['ready_for_dispatch'],
+  shipped: ['shipped', 'out_for_delivery'],
+  out_for_delivery: ['out_for_delivery'],
+  partially_delivered: ['partially_delivered', 'partially_cancelled'],
+  failed: ['failed'],
+  returned: ['returned'],
+}
+
+export function workflowOrderStatuses(status: string): string[] {
+  return WORKFLOW_STATUS_GROUPS[status] ?? [status]
+}
 
 export interface AdminHero {
   id: string
@@ -66,6 +217,7 @@ export interface AdminPromotion {
   title: string
   description: string | null
   banner_image_url: string | null
+  mobile_banner_image_url?: string | null
   banner_image_urls: string[]
   cta_text: string | null
   cta_destination: string | null
@@ -82,6 +234,7 @@ export interface AdminPromotion {
   show_on_launch: boolean
   starts_at: string | null
   ends_at: string | null
+  linked_campaign_id?: string | null
   created_at: string
   updated_at: string
   vendor_shop_name?: string | null
@@ -279,25 +432,34 @@ export async function getAdminProductEditor(id: string) {
   }
 }
 
-export async function saveProductVariant(input: Database['public']['Tables']['product_variants']['Insert'], id?: string) {
-  const productId = String(input.product_id ?? '')
-  if (!productId) throw new Error('A product is required before saving a variant.')
-  const product = await getCentralProduct(productId)
-  if (!product) throw new Error('Product not found. Refresh the list and try again.')
-  const variantId = id ?? crypto.randomUUID()
-  const incoming = { ...input, id: variantId }
-  const variants = [
-    ...(Array.isArray(product.variants) ? product.variants : []).filter((row: CentralRow) => row.id !== variantId),
-    incoming,
-  ]
-  const saved = await apiPut<CentralRow[]>(`/admin/products/${productId}/variants`, { variants })
-  const row = saved.find((item) => item.id === variantId)
-  if (!row) throw new Error(`Variant ${incoming.option_label}: ${incoming.option_value} could not be verified after saving.`)
-  return row
+function normalizeVariant(row: CentralRow): CentralRow {
+  return { ...row, image_url: absoluteMediaUrl(row.image_url) }
 }
 
-export async function deleteProductVariant(id: string, productId: string) {
-  await apiDelete(`/admin/products/variants/${id}`, { product_id: productId })
+export async function saveProductVariant(
+  input: Database['public']['Tables']['product_variants']['Insert'],
+  id?: string,
+  expectedUpdatedAt?: string | null,
+) {
+  const productId = String(input.product_id ?? '')
+  if (!productId) throw new Error('A product is required before saving a variant.')
+  const payload = { ...input, product_id: productId }
+  const variantId = typeof id === 'string' && id && !id.startsWith('new-') ? id : null
+  const saved = variantId
+    ? await apiPatch<CentralRow>(`/admin/products/variants/${variantId}`, {
+        ...payload,
+        expected_updated_at: expectedUpdatedAt ?? null,
+      })
+    : await apiPost<CentralRow>(`/admin/products/${productId}/variants`, payload)
+  if (!saved?.id) throw new Error(`Variant ${input.option_label}: ${input.option_value} could not be verified after saving.`)
+  return normalizeVariant(saved)
+}
+
+export async function deleteProductVariant(id: string, productId: string, expectedUpdatedAt?: string | null) {
+  await apiPatch(`/admin/products/variants/${id}/deactivate`, {
+    product_id: productId,
+    expected_updated_at: expectedUpdatedAt ?? null,
+  })
 }
 
 export async function updateProductsHotDeal(productIds: string[], discountPercent: number) {
@@ -541,9 +703,9 @@ export async function listAdminOrders(search = '', status = 'all', page = 0, pag
   if (vendorOrderIds) query = query.in('id', vendorOrderIds)
   const term = search.trim().replace(/[%,()]/g, ' ')
   if (term) query = query.or(`order_number.ilike.%${term}%,customer_name.ilike.%${term}%,customer_phone.ilike.%${term}%`)
-  if (status === 'waiting_vendor') query = query.in('order_status', ['confirmed', 'partially_delivered'])
-  else if (status === 'ready_for_delivery') query = query.in('order_status', ['confirmed', 'processing'])
-  else if (status !== 'all') query = query.eq('order_status', status as Database['public']['Tables']['orders']['Row']['order_status'])
+  const orderStatuses = workflowOrderStatuses(status)
+  if (orderStatuses.length > 1) query = query.in('order_status', orderStatuses)
+  else if (orderStatuses.length === 1) query = query.eq('order_status', orderStatuses[0] as Database['public']['Tables']['orders']['Row']['order_status'])
   const { data, error, count } = await query
   assertError(error)
   const rows = (data ?? []) as AdminOrder[]
@@ -589,9 +751,9 @@ export async function countAdminOrdersByWorkflow(status: string, vendorId = 'all
 
   let query = client.from('orders').select('id', { count: 'exact', head: true })
   if (orderIds) query = query.in('id', orderIds)
-  if (status === 'waiting_vendor') query = query.in('order_status', ['confirmed', 'partially_delivered'])
-  else if (status === 'ready_for_delivery') query = query.in('order_status', ['confirmed', 'processing'])
-  else if (status !== 'all') query = query.eq('order_status', status as Database['public']['Tables']['orders']['Row']['order_status'])
+  const orderStatuses = workflowOrderStatuses(status)
+  if (orderStatuses.length > 1) query = query.in('order_status', orderStatuses)
+  else if (orderStatuses.length === 1) query = query.eq('order_status', orderStatuses[0] as Database['public']['Tables']['orders']['Row']['order_status'])
   const { count, error } = await query
   assertError(error)
   return count ?? 0
@@ -626,17 +788,103 @@ export async function getAdminOrderDetail(id: string) {
   return { order: order.data as AdminOrder, items: enrichedItems, notes: notes.data ?? [], history: history.data ?? [], warnings }
 }
 
+export async function getAdminOrderManagement(orderId: string): Promise<AdminOrderManagement> {
+  return (await getAdminOrderManagementRest(orderId)) as unknown as AdminOrderManagement
+}
+
+export async function transitionAdminOrder(orderId: string, input: OrderManagementInput): Promise<AdminOrderManagementRow> {
+  if (input.reason.trim().length < 3) throw new Error('A reason of at least 3 characters is required.')
+  return transitionAdminOrderRest(orderId, { ...input, target: input.target.trim().toLowerCase(), reason: input.reason.trim() })
+}
+
+export async function transitionAdminSuborder(suborderId: string, input: SuborderManagementInput): Promise<AdminOrderManagementRow> {
+  if (input.reason.trim().length < 3) throw new Error('A reason of at least 3 characters is required.')
+  return transitionAdminSuborderRest(suborderId, { ...input, target: input.target.trim().toLowerCase(), reason: input.reason.trim() })
+}
+
+export async function reviewAdminCancellationRequest(requestId: string, input: CancellationReviewInput): Promise<AdminOrderManagementRow> {
+  if (input.reason.trim().length < 3) throw new Error('A reason of at least 3 characters is required.')
+  return reviewAdminCancellationRequestRest(requestId, { ...input, reason: input.reason.trim() })
+}
+
+export async function listAdminStockReports(params: Record<string, string | number | boolean | null | undefined> = {}): Promise<{ items: AdminOrderStockReport[]; count: number }> {
+  const result = await listAdminStockReportsRest(params)
+  return { items: result.items as unknown as AdminOrderStockReport[], count: result.count }
+}
+
+export async function closeAdminStockReport(reportId: string, input: { reason: string; idempotencyKey?: string | null }): Promise<AdminOrderManagementRow> {
+  if (input.reason.trim().length < 3) throw new Error('A reason of at least 3 characters is required.')
+  return closeAdminStockReportRest(reportId, { ...input, reason: input.reason.trim() })
+}
+
+export async function setAdminOrderItemStock(itemId: string, input: OrderItemStockInput): Promise<AdminOrderManagementRow> {
+  return setAdminOrderItemStockRest(itemId, input)
+}
+
+export async function cancelAdminOrderItem(itemId: string, input: OrderItemCancelInput): Promise<AdminOrderManagementRow> {
+  if (input.reason.trim().length < 3) throw new Error('A cancellation reason of at least 3 characters is required.')
+  return cancelAdminOrderItemRest(itemId, { ...input, reason: input.reason.trim() })
+}
+
+export async function consolidateAdminOrder(orderId: string, input: ConsolidateOrderInput = {}): Promise<AdminOrderManagementRow> {
+  return consolidateAdminOrderRest(orderId, input)
+}
+
+export async function collectAdminCod(orderId: string, input: CodCollectionInput): Promise<AdminOrderManagementRow> {
+  if (!input.amounts.length) throw new Error('Enter a collected amount for at least one product.')
+  if (input.amounts.some((item) => !Number.isFinite(item.amount) || item.amount < 0)) throw new Error('Enter a valid collected amount for every product.')
+  return collectAdminCodRest(orderId, input)
+}
+
+export async function recordAdminCustomerConfirmation(orderId: string, input: CustomerConfirmationInput): Promise<AdminOrderManagementRow> {
+  return recordAdminCustomerConfirmationRest(orderId, input)
+}
+
+export async function acceptAdminPlatformSuborder(suborderId: string, input: SuborderAcceptanceInput = {}): Promise<AdminOrderManagementRow> {
+  if (!suborderId) throw new Error('Select a fulfilment group before accepting it.')
+  return acceptAdminSuborderRest(suborderId, input)
+}
+
+export async function declineAdminPlatformSuborder(suborderId: string, input: SuborderAcceptanceInput = {}): Promise<AdminOrderManagementRow> {
+  if (!suborderId) throw new Error('Select a fulfilment group before declining it.')
+  if (!input.reason?.trim()) throw new Error('Enter a decline reason.')
+  return declineAdminSuborderRest(suborderId, { ...input, reason: input.reason.trim() })
+}
+
+export async function getAdminTakeoverQuote(orderId: string, input: PlatformTakeoverQuoteInput): Promise<AdminOrderManagementRow> {
+  if (!input.productId) throw new Error('Enter the source product before quoting a price.')
+  return getAdminTakeoverQuoteRest(orderId, input)
+}
+
+export async function createAdminPlatformTakeover(orderId: string, input: PlatformTakeoverInput): Promise<AdminOrderManagementRow> {
+  if (!input.orderItemId) throw new Error('Select the item to take over.')
+  if (!Number.isInteger(input.quantity) || input.quantity < 1) throw new Error('Enter a whole takeover quantity of at least 1.')
+  if (input.reason.trim().length < 3) throw new Error('Enter a takeover reason of at least 3 characters.')
+  if (input.sourceReference.trim().length < 3) throw new Error('Enter the confirmed source reference.')
+  if (!input.sourceProductId) throw new Error('Enter the source product id.')
+  if (!Number.isFinite(input.sourcingCost) || input.sourcingCost < 0) throw new Error('Enter a valid sourcing cost.')
+  if (!Number.isFinite(input.sellingPrice) || input.sellingPrice < 0) throw new Error('Enter a valid selling price.')
+  return createAdminPlatformTakeoverRest(orderId, { ...input, reason: input.reason.trim(), sourceReference: input.sourceReference.trim() })
+}
+
+export async function markAdminOrderItemStockUnavailable(itemId: string, reason: string, idempotencyKey?: string | null) {
+  if (reason.trim().length < 3) throw new Error('Enter a stock reason of at least 3 characters.')
+  return setAdminOrderItemStock(itemId, { unavailable: true, note: reason.trim(), arrangeDays: 7, idempotencyKey })
+}
+
+export async function clearAdminOrderItemStockUnavailable(itemId: string, reason: string, idempotencyKey?: string | null) {
+  if (reason.trim().length < 3) throw new Error('Enter a stock reason of at least 3 characters.')
+  return setAdminOrderItemStock(itemId, { unavailable: false, note: reason.trim(), idempotencyKey })
+}
+
 export type AdminDeliveryTiming = { expected_delivery_date: string; delivery_window_start?: string | null; delivery_window_end?: string | null; delivery_note?: string | null }
 
-export async function updateOrder(id: string, order_status: Database['public']['Tables']['orders']['Row']['order_status'], deliveryTiming?: AdminDeliveryTiming, paymentStatus?: 'paid' | 'pending') {
+export async function updateOrder(id: string, order_status: Database['public']['Tables']['orders']['Row']['order_status'], deliveryTiming?: AdminDeliveryTiming, paymentStatus?: 'paid' | 'pending', idempotencyKey?: string | null) {
   const client = getAdminClient()
   if (order_status === 'delivered') {
-    // Delivery completion is exclusively owned by the delivery-batch/driver workflow.
-    // Preserve the existing COD collection behavior by updating payment status only.
-    if (paymentStatus) {
-      const { error } = await client.from('orders').update({ payment_status: paymentStatus }).eq('id', id)
-      assertError(error)
-    }
+    // Delivery completion and payment are exclusively owned by the delivery and
+    // COD workflows. Never claim a payment locally from a status-only update.
+    if (paymentStatus) throw new Error('Payment status is updated only by COD collection or cash reconciliation.')
   } else if (order_status === 'confirmed') {
     if (!deliveryTiming?.expected_delivery_date) throw new Error('Delivery date is required before confirming an order.')
     const { error: timingError } = await client.from('orders').update({
@@ -648,7 +896,10 @@ export async function updateOrder(id: string, order_status: Database['public']['
     }).eq('id', id)
     assertError(timingError)
     const { error } = await (client as any).rpc('admin_confirm_customer_order', {
-      p_order_id: id, p_decision: 'confirmed', p_note: 'Confirmed after marketplace phone verification.',
+      p_order_id: id,
+      p_decision: 'confirmed',
+      p_note: 'Confirmed after marketplace phone verification.',
+      p_idempotency_key: idempotencyKey ?? createAdminIdempotencyKey('order-confirm'),
     })
     assertError(error)
   } else {
@@ -665,12 +916,13 @@ export async function updateOrder(id: string, order_status: Database['public']['
   return true
 }
 
-export async function rejectAdminOrder(id: string) {
+export async function rejectAdminOrder(id: string, idempotencyKey?: string | null) {
   const client = getAdminClient()
   const { error } = await (client as any).rpc('admin_confirm_customer_order', {
     p_order_id: id,
     p_decision: 'not_reachable',
     p_note: 'Order rejected after customer confirmation attempt.',
+    p_idempotency_key: idempotencyKey ?? createAdminIdempotencyKey('order-reject'),
   })
   assertError(error)
   const { data, error: emailError } = await client.functions.invoke('commerce-email', {
@@ -688,9 +940,10 @@ export async function listAdminVendorPickups(orderId?: string) {
   return data ?? []
 }
 
-export async function markAdminVendorPickedUp(pickupId: string) {
+export async function markAdminVendorPickedUp(pickupId: string, idempotencyKey?: string | null) {
   const { data, error } = await (getAdminClient() as any).rpc('admin_mark_vendor_picked_up', {
     p_pickup_id: pickupId,
+    p_idempotency_key: idempotencyKey ?? createAdminIdempotencyKey('vendor-pickup'),
   })
   assertError(error)
   if (!data) throw new Error('Vendor pickup could not be marked collected.')
@@ -874,9 +1127,11 @@ export async function confirmOrdersWithDeliveryBatch(input: {
   delivery_note?: string | null
   delivery_fee_override?: number | null
   fee_adjustment_reason?: string | null
+  idempotencyKey?: string | null
 }): Promise<{ batchId: string; emailSent: boolean }> {
   const client = getAdminClient()
   const { data, error } = await (client as any).rpc('admin_confirm_orders_with_delivery_batch', {
+    p_idempotency_key: input.idempotencyKey ?? createAdminIdempotencyKey('order-confirm-batch'),
     p_order_ids: input.order_ids,
     p_ready_item_ids: input.ready_item_ids,
     p_expected_delivery_date: input.expected_delivery_date,
@@ -1130,7 +1385,7 @@ export async function listAdminPromotions(): Promise<AdminPromotion[]> {
   return (data ?? []) as AdminPromotion[]
 }
 
-export async function saveAdminPromotion(input: Database['public']['Tables']['promotions']['Insert'], id?: string) {
+export async function saveAdminPromotion(input: Database['public']['Tables']['promotions']['Insert'] & { linked_campaign_id?: string | null }, id?: string) {
   const client = getAdminClient()
   const result = id
     ? await client.from('promotions').update(input).eq('id', id).select().single()
@@ -1216,13 +1471,13 @@ export async function setAdminVendorProductPublishingPermission(id: string, enab
 }
 
 
-export async function saveDeliveryCollection(orderId: string, amounts: { id: string; amount: number }[]) {
-  const client = getAdminClient() as any
-  for (const item of amounts) {
-    if (!Number.isFinite(item.amount) || item.amount < 0) throw new Error('Enter a valid collected amount for every product.')
-    const { error } = await client.from('order_items').update({ collected_amount: item.amount, collected_at: new Date().toISOString() }).eq('id', item.id).eq('order_id', orderId)
-    assertError(error)
-  }
+export async function saveDeliveryCollection(orderId: string, amounts: { id: string; amount: number }[], idempotencyKey?: string | null) {
+  // The central API updates the existing pending COD payment; never insert a
+  // separate payment or claim a local mutation was persisted.
+  return collectAdminCod(orderId, {
+    amounts,
+    idempotencyKey: idempotencyKey ?? createAdminIdempotencyKey('cod-collection'),
+  })
 }
 
 
@@ -1513,4 +1768,17 @@ export async function listAdminVendorSettlementItemsPage(page = 0, pageSize = 12
   const orderNumbers = new Map((orders.data ?? []).map((row: any) => [row.id, row.order_number]))
   const shopNames = new Map((sellers.data ?? []).map((row: any) => [row.id, row.shop_name]))
   return { items: rows.map((row: any) => ({ ...row, order_number: orderNumbers.get(row.order_id) ?? row.order_id, shop_name: shopNames.get(row.seller_id) ?? 'Vendor' })) as AdminSettlementLedgerItem[], count: count ?? 0 }
+}
+
+export type AdminVendorBannerRequest = Record<string, any>
+export async function getAdminMarketingOverview(): Promise<Record<string, number | string>> {
+  return apiGet('/admin/marketing/overview')
+}
+export async function listAdminVendorBannerRequests(status?: string): Promise<AdminVendorBannerRequest[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+  const response = await apiGet<{ requests: AdminVendorBannerRequest[] }>(`/admin/vendor-banner-requests${query}`)
+  return response.requests
+}
+export async function reviewAdminVendorBannerRequest(id: string, status: 'under_review' | 'approved' | 'rejected' | 'changes_requested', reason?: string) {
+  return apiPost(`/admin/vendor-banner-requests/${encodeURIComponent(id)}/review`, { status, reason })
 }

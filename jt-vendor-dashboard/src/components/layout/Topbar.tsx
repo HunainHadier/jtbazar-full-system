@@ -24,7 +24,7 @@ import { cx } from '../../utils'
 import { IconButton } from '../ui'
 import { useVendorAuth } from '../../context/VendorAuthContext'
 import { useVendorLanguage } from '../../context/VendorLanguageContext'
-import { listVendorNotifications, markVendorNotificationsRead, type VendorNotification } from '../../services/marketplaceApi'
+import { listVendorNotifications, markVendorNotificationRead, markVendorNotificationsRead, type VendorNotification } from '../../services/marketplaceApi'
 
 const notificationIcons: Record<string, LucideIcon> = {
   order: ReceiptText,
@@ -55,6 +55,27 @@ function notificationTime(value: string | null) {
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`
   if (minutes < 10080) return `${Math.floor(minutes / 1440)}d ago`
   return date.toLocaleDateString()
+}
+
+const VENDOR_NOTIFICATION_ROUTES = [
+  '/', '/orders', '/products', '/promotions', '/reviews',
+  '/inventory', '/guide', '/support', '/settings', '/menu',
+]
+
+/** Only same-origin links are routed internally; storefront/admin links land on Orders. */
+function vendorNotificationPath(linkUrl: string | null): string | null {
+  if (!linkUrl || !linkUrl.startsWith('/') || linkUrl.startsWith('//')) return null
+  try {
+    const url = new URL(linkUrl, window.location.origin)
+    if (url.origin !== window.location.origin) return null
+    const pathname = url.pathname.replace(/\/+$/, '') || '/'
+    const isVendorRoute = VENDOR_NOTIFICATION_ROUTES.some(route => (
+      route === '/' ? pathname === '/' : pathname === route || pathname.startsWith(`${route}/`)
+    ))
+    return `${isVendorRoute ? pathname : '/orders'}${url.search}${url.hash}`
+  } catch {
+    return null
+  }
 }
 
 export function Topbar({
@@ -155,6 +176,23 @@ export function Topbar({
     }
   }
 
+  const openNotification = (item: VendorNotification) => {
+    const path = vendorNotificationPath(item.link_url)
+    if (!path) return
+    setNotificationsOpen(false)
+    setNotificationsError('')
+    if (!item.read_at) {
+      // Optimistic mark so the panel stays responsive while the read call runs.
+      setNotifications(current => current.map(row => (
+        row.id === item.id ? { ...row, read_at: row.read_at ?? new Date().toISOString() } : row
+      )))
+      void markVendorNotificationRead(item.id).catch(() => {
+        setNotificationsError('Notification could not be marked as read.')
+      })
+    }
+    navigate(path)
+  }
+
   return (
     <header className="sticky top-0 z-30 border-b border-line/80 bg-cream-100/85 backdrop-blur-xl">
       <div className="mx-auto flex h-[68px] max-w-[1500px] items-center gap-2 px-4 sm:px-6 lg:px-8">
@@ -249,14 +287,9 @@ export function Topbar({
                   ) : notifications.length ? (
                     notifications.map((item) => {
                       const Icon = notificationIcons[String(item.kind ?? '')] ?? Bell
-                      return (
-                        <div
-                          key={item.id}
-                          className={cx(
-                            'flex gap-3 border-b border-[#F1EEE6] px-4 py-3 last:border-0',
-                            !item.read_at ? 'bg-[#FBFAF4]' : 'bg-white',
-                          )}
-                        >
+                      const path = vendorNotificationPath(item.link_url)
+                      const content = (
+                        <>
                           <span className="mt-0.5 grid h-8 w-8 flex-none place-items-center rounded-full bg-sage-100 text-sage-700">
                             <Icon size={14} />
                           </span>
@@ -268,6 +301,27 @@ export function Topbar({
                             <p className="mt-0.5 text-[10px] leading-relaxed text-muted">{item.body || 'No details were provided.'}</p>
                             <p className="mt-1 text-[9px] font-medium text-[#A0A59A]">{notificationTime(item.created_at)}</p>
                           </div>
+                        </>
+                      )
+                      return (
+                        <div
+                          key={item.id}
+                          className={cx(
+                            'border-b border-[#F1EEE6] px-4 py-3 last:border-0',
+                            !item.read_at ? 'bg-[#FBFAF4]' : 'bg-white',
+                          )}
+                        >
+                          {path ? (
+                            <button
+                              type="button"
+                              onClick={() => openNotification(item)}
+                              className="flex w-full gap-3 text-left transition hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-600"
+                            >
+                              {content}
+                            </button>
+                          ) : (
+                            <div className="flex gap-3">{content}</div>
+                          )}
                         </div>
                       )
                     })

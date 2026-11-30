@@ -13,6 +13,24 @@ import { env } from '../config/env';
 import { requireAuth } from '../middleware/auth';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
+import {
+  addressIdSchema,
+  createAddressSchema,
+  createCustomerAddress,
+  deleteCustomerAddress,
+  listCustomerAddresses,
+  setCustomerDefaultAddress,
+  updateAddressSchema,
+  updateCustomerAddress,
+} from '../modules/customer/customerAddresses.service';
+import {
+  addCustomerWishlistItem,
+  deleteCustomerCartItems,
+  listCustomerCart,
+  listCustomerWishlist,
+  removeCustomerWishlistItem,
+  replaceCustomerCart,
+} from '../modules/customer/customerLists.service';
 import { saveBase64Upload, removeUpload } from '../modules/storage/localStorage';
 import { asyncHandler } from '../utils/asyncHandler';
 
@@ -29,128 +47,43 @@ function iso(value: Date | null): string | null {
   return value ? value.toISOString() : null;
 }
 
-function mapAddress(row: {
-  id: string;
-  recipientName: string;
-  phone: string;
-  line1: string;
-  line2: string | null;
-  city: string;
-  province: string | null;
-  postalCode: string | null;
-  deliveryInstructions: string | null;
-  locationLabel: string | null;
-  latitude: unknown;
-  longitude: unknown;
-  isDefault: boolean;
-}) {
-  return {
-    id: row.id,
-    recipient_name: row.recipientName,
-    phone: row.phone,
-    address_line_1: row.line1,
-    address_line_2: row.line2,
-    city: row.city,
-    province: row.province,
-    postal_code: row.postalCode,
-    delivery_instructions: row.deliveryInstructions,
-    location_label: row.locationLabel,
-    latitude: decimal(row.latitude),
-    longitude: decimal(row.longitude),
-    is_default: row.isDefault,
-  };
-}
-
-const addressSchema = z.object({
-  body: z.object({
-    recipient_name: z.string().trim().min(1).max(150),
-    phone: z.string().trim().regex(/^(?:03\d{9}|\+923\d{9})$/, 'Enter exactly 03001234567 or +923001234567.'),
-    address_line_1: z.string().trim().min(1).max(240),
-    address_line_2: z.string().trim().max(240).nullable().optional(),
-    city: z.string().trim().min(1).max(120),
-    province: z.string().trim().max(120).nullable().optional(),
-    postal_code: z.string().trim().max(32).nullable().optional(),
-    delivery_instructions: z.string().trim().max(500).nullable().optional(),
-    location_label: z.string().trim().max(60).nullable().optional(),
-    latitude: z.number().min(-90).max(90).nullable().optional(),
-    longitude: z.number().min(-180).max(180).nullable().optional(),
-    is_default: z.boolean().optional(),
-  }),
-});
-
 function normalizePhone(phone: string): string {
   return phone.startsWith('+') ? phone : `+92${phone.slice(1)}`;
 }
 
-async function addressData(userId: string, body: z.infer<typeof addressSchema>['body']) {
-  if (body.is_default) {
-    await prisma.address.updateMany({ where: { userId, isDefault: true }, data: { isDefault: false } });
-  }
-  return {
-    recipientName: body.recipient_name,
-    phone: normalizePhone(body.phone),
-    line1: body.address_line_1,
-    line2: body.address_line_2 ?? null,
-    city: body.city,
-    province: body.province ?? null,
-    postalCode: body.postal_code ?? null,
-    deliveryInstructions: body.delivery_instructions ?? null,
-    locationLabel: body.location_label ?? null,
-    latitude: body.latitude ?? null,
-    longitude: body.longitude ?? null,
-    isDefault: body.is_default ?? false,
-  };
-}
-
 router.get('/addresses', asyncHandler(async (req, res) => {
-  const rows = await prisma.address.findMany({
-    where: { userId: req.auth!.userId },
-    orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-  });
-  res.json({ addresses: rows.map(mapAddress) });
+  res.json(await listCustomerAddresses(req.auth!.userId));
 }));
 
-router.post('/addresses', validate(addressSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof addressSchema>).body;
-  const row = await prisma.address.create({
-    data: { userId: req.auth!.userId, ...(await addressData(req.auth!.userId, body)) },
-  });
-  res.status(201).json({ address: mapAddress(row) });
+router.post('/addresses', validate(createAddressSchema), asyncHandler(async (req, res) => {
+  const body = (req.parsed as z.infer<typeof createAddressSchema>).body;
+  res.status(201).json(await createCustomerAddress(req.auth!.userId, body));
 }));
 
-router.put('/addresses/:id', validate(addressSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof addressSchema>).body;
-  const existing = await prisma.address.findFirst({ where: { id: req.params.id, userId: req.auth!.userId } });
-  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Address not found.');
-  const row = await prisma.address.update({
-    where: { id: existing.id },
-    data: await addressData(req.auth!.userId, body),
-  });
-  res.json({ address: mapAddress(row) });
-}));
+const updateAddress = asyncHandler(async (req, res) => {
+  const parsed = req.parsed as z.infer<typeof updateAddressSchema>;
+  res.json(await updateCustomerAddress(req.auth!.userId, parsed.params.id, parsed.body));
+});
 
-router.post('/addresses/:id/default', asyncHandler(async (req, res) => {
-  const existing = await prisma.address.findFirst({ where: { id: req.params.id, userId: req.auth!.userId } });
-  if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Address not found.');
-  await prisma.$transaction([
-    prisma.address.updateMany({ where: { userId: req.auth!.userId, isDefault: true }, data: { isDefault: false } }),
-    prisma.address.update({ where: { id: existing.id }, data: { isDefault: true } }),
-  ]);
-  res.json({ updated: true });
-}));
+router.put('/addresses/:id', validate(updateAddressSchema), updateAddress);
+router.patch('/addresses/:id', validate(updateAddressSchema), updateAddress);
 
-router.delete('/addresses/:id', asyncHandler(async (req, res) => {
-  await prisma.address.deleteMany({ where: { id: req.params.id, userId: req.auth!.userId } });
+const setDefaultAddress = asyncHandler(async (req, res) => {
+  const parsed = req.parsed as z.infer<typeof addressIdSchema>;
+  res.json(await setCustomerDefaultAddress(req.auth!.userId, parsed.params.id));
+});
+
+router.post('/addresses/:id/default', validate(addressIdSchema), setDefaultAddress);
+router.patch('/addresses/:id/default', validate(addressIdSchema), setDefaultAddress);
+
+router.delete('/addresses/:id', validate(addressIdSchema), asyncHandler(async (req, res) => {
+  const parsed = req.parsed as z.infer<typeof addressIdSchema>;
+  await deleteCustomerAddress(req.auth!.userId, parsed.params.id);
   res.status(204).send();
 }));
 
 router.get('/wishlist', asyncHandler(async (req, res) => {
-  const rows = await prisma.wishlistItem.findMany({
-    where: { userId: req.auth!.userId },
-    select: { productId: true, variantId: true },
-    orderBy: { addedAt: 'desc' },
-  });
-  res.json({ items: rows.map((row) => ({ productId: row.productId, variantId: row.variantId })) });
+  res.json(await listCustomerWishlist(req.auth!.userId));
 }));
 
 const wishlistSchema = z.object({
@@ -162,28 +95,16 @@ const wishlistSchema = z.object({
 
 router.post('/wishlist', validate(wishlistSchema), asyncHandler(async (req, res) => {
   const { productId, variantId } = (req.parsed as z.infer<typeof wishlistSchema>).body;
-  const userId = req.auth!.userId;
-  const existing = await prisma.wishlistItem.findFirst({
-    where: { userId, productId, variantId: variantId ?? null },
-    select: { id: true },
-  });
-  if (!existing) {
-    await prisma.wishlistItem.create({
-      data: { userId, productId, variantId: variantId ?? null },
-    });
-  }
-  res.status(201).json({ added: true });
+  res.status(201).json(await addCustomerWishlistItem(req.auth!.userId, productId, variantId ?? null));
 }));
 
 router.delete('/wishlist', validate(wishlistSchema), asyncHandler(async (req, res) => {
   const { productId, variantId } = (req.parsed as z.infer<typeof wishlistSchema>).body;
-  await prisma.wishlistItem.deleteMany({
-    where: {
-      userId: req.auth!.userId,
-      productId,
-      ...(variantId ? { variantId } : { variantId: null }),
-    },
-  });
+  await removeCustomerWishlistItem(
+    req.auth!.userId,
+    productId,
+    variantId === undefined ? undefined : variantId,
+  );
   res.status(204).send();
 }));
 
@@ -363,69 +284,35 @@ router.post('/support/tickets/:id/messages', validate(messageSchema), asyncHandl
 }));
 
 router.get('/cart', asyncHandler(async (req, res) => {
-  const rows = await prisma.cartItem.findMany({
-    where: { userId: req.auth!.userId },
-    select: { productId: true, variantId: true, quantity: true },
-    orderBy: { createdAt: 'asc' },
-  });
-  res.json({ items: rows });
+  res.json(await listCustomerCart(req.auth!.userId));
 }));
+
+const cartItemSchema = z.object({
+  productId: z.string().uuid(),
+  variantId: z.string().uuid().nullable().optional(),
+  quantity: z.number().int().min(1).max(99),
+});
 
 const cartSchema = z.object({
   body: z.object({
-    items: z.array(z.object({
-      productId: z.string().uuid(),
-      variantId: z.string().uuid().nullable().optional(),
-      quantity: z.number().int().min(1).max(99),
-    })).max(50),
+    items: z.array(cartItemSchema).max(50),
+  }),
+});
+
+const cartRemoveSchema = z.object({
+  body: z.object({
+    items: z.array(cartItemSchema.omit({ quantity: true })).max(50),
   }),
 });
 
 router.post('/cart', validate(cartSchema), asyncHandler(async (req, res) => {
   const { items } = (req.parsed as z.infer<typeof cartSchema>).body;
-  const userId = req.auth!.userId;
-  const existing = await prisma.cartItem.findMany({ where: { userId } });
-  const keys = new Set(existing.map((item) => `${item.productId}|${item.variantId ?? ''}`));
-  const incomingKeys = new Set<string>();
-
-  await prisma.$transaction(async (tx) => {
-    for (const item of items) {
-      const key = `${item.productId}|${item.variantId ?? ''}`;
-      incomingKeys.add(key);
-      const existing = await tx.cartItem.findFirst({
-        where: { userId, productId: item.productId, variantId: item.variantId ?? null },
-        select: { id: true },
-      });
-      if (existing) {
-        await tx.cartItem.update({ where: { id: existing.id }, data: { quantity: item.quantity } });
-      } else {
-        await tx.cartItem.create({
-          data: { userId, productId: item.productId, variantId: item.variantId ?? null, quantity: item.quantity },
-        });
-      }
-    }
-  });
-
-  const stale = existing.filter((item) => !incomingKeys.has(`${item.productId}|${item.variantId ?? ''}`));
-  if (stale.length) {
-    await prisma.cartItem.deleteMany({ where: { id: { in: stale.map((item) => item.id) } } });
-  }
-  res.json({ items: items.map((item) => ({ ...item, variantId: item.variantId ?? null })) });
+  res.json(await replaceCustomerCart(req.auth!.userId, items));
 }));
 
-router.delete('/cart', validate(cartSchema), asyncHandler(async (req, res) => {
-  const { items } = (req.parsed as z.infer<typeof cartSchema>).body;
-  await prisma.$transaction(
-    items.map((item) =>
-      prisma.cartItem.deleteMany({
-        where: {
-          userId: req.auth!.userId,
-          productId: item.productId,
-          ...(item.variantId ? { variantId: item.variantId } : { variantId: null }),
-        },
-      }),
-    ),
-  );
+router.delete('/cart', validate(cartRemoveSchema), asyncHandler(async (req, res) => {
+  const { items } = (req.parsed as z.infer<typeof cartRemoveSchema>).body;
+  await deleteCustomerCartItems(req.auth!.userId, items);
   res.status(204).send();
 }));
 

@@ -21,17 +21,25 @@ interface CartContextValue {
 }
 
 const CART_STORAGE_KEY = 'jtbazar-guest-cart-v2'
+const CART_MAX_LINES = 50
 function readGuestCart(): CartLine[] { try { const parsed: unknown = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]'); return Array.isArray(parsed) ? parsed.filter((item): item is CartLine => Boolean(item) && typeof item.productId === 'string' && Number.isFinite(item.quantity)).map((item) => ({ ...item, quantity: Math.max(1, Math.min(99, Math.floor(item.quantity))) })) : [] } catch { return [] } }
 const CartContext = createContext<CartContextValue | null>(null)
 
-type StoredCartLine = { productId: string; variantId: string | null; quantity: number }
+type StoredCartLine = { productId: string; variantId: string | null; quantity: number; variantLabel?: string }
+type ServerCartLine = {
+  productId: string
+  variantId: string | null
+  quantity: number
+  variantLabel?: { label: string; value: string } | null
+}
 
 async function fetchCartLines(): Promise<StoredCartLine[]> {
-  const response = await apiGet<{ items: StoredCartLine[] }>('/customer/cart')
+  const response = await apiGet<{ items: ServerCartLine[] }>('/customer/cart')
   return response.items.map((item) => ({
     productId: item.productId,
     variantId: item.variantId ?? null,
     quantity: item.quantity,
+    ...(item.variantLabel ? { variantLabel: item.variantLabel.value } : {}),
   }))
 }
 
@@ -69,7 +77,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return rows.map((row) => ({
       productId: row.productId,
       quantity: row.quantity,
-      ...(row.variantId ? { variantId: row.variantId } : {}),
+      ...(row.variantId ? { variantId: row.variantId, ...(row.variantLabel ? { variantLabel: row.variantLabel } : {}) } : {}),
     }))
   }, [])
 
@@ -191,6 +199,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setMessage('This item is already in your cart. Manage its quantity on the Cart page.')
         return { ok: true }
       }
+      if (current.length >= CART_MAX_LINES) {
+        const message = `Your cart can contain at most ${CART_MAX_LINES} items.`
+        setMessage(message)
+        return { ok: false, message }
+      }
       const next = [...current, newLine]
       guestLinesRef.current = next
       setLines(next)
@@ -203,11 +216,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const key = product.id + ':' + (variantId ?? '')
       const currentLines = new Map(existing.map((line) => [line.productId + ':' + (line.variantId ?? ''), line]))
       const previous = currentLines.get(key)
-      const savedQuantity = Math.min(maxStock, previous?.quantity ?? quantity)
+      if (!previous && currentLines.size >= CART_MAX_LINES) {
+        const message = `Your cart can contain at most ${CART_MAX_LINES} items.`
+        setMessage(message)
+        return { ok: false, message }
+      }
+      const savedQuantity = Math.min(maxStock, (previous?.quantity ?? 0) + quantity)
       currentLines.set(key, {
         productId: product.id,
         variantId: variantId ?? null,
         quantity: savedQuantity,
+        ...(previous?.variantLabel ? { variantLabel: previous.variantLabel } : {}),
       })
       await replaceCartLines([...currentLines.values()])
       setLines((current) => {
@@ -223,7 +242,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setMessage(message)
       return { ok: false, message }
     }
-  }, [authLoading, findProductById, ensureProductsByIds, user, loadCart])
+  }, [authLoading, findProductById, ensureProductsByIds, user])
 
   const setQuantity = useCallback<CartContextValue['setQuantity']>(async (productId, variantId, quantity) => {
     if (quantity <= 0) {

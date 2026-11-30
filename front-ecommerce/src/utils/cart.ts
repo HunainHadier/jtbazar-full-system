@@ -46,6 +46,6 @@ export function getCartLineMaxQuantity(product: Product | undefined, line: CartL
   const variant = product.variants.find((item) => item.id === line.variantId)
   if (product.variants.length > 0 && !variant) return 0
   const stock = variant ? variant.stockQuantity : product.stockQuantity
-  if (stock === undefined || stock === null) return 99
+  if (stock === undefined || stock === null) return 0
   return Math.max(0, Math.min(99, Math.floor(stock)))
 }

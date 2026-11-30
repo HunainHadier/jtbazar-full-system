@@ -43,6 +43,9 @@ const envSchema = z.object({
 
   STORAGE_DRIVER: z.enum(['local', 'r2']).default('local'),
   LOCAL_STORAGE_DIR: z.string().default('./var/storage'),
+  STORAGE_CLEANUP_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(15_000),
+  STORAGE_CLEANUP_BATCH_SIZE: z.coerce.number().int().positive().max(100).default(20),
+  STORAGE_CLEANUP_MAX_ATTEMPTS: z.coerce.number().int().positive().max(20).default(5),
 
   R2_ENABLED: booleanFromString,
   R2_ACCOUNT_ID: z.string().optional().default(''),

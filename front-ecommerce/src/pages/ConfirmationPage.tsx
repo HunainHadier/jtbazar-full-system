@@ -7,6 +7,7 @@ import { usePageMeta } from '../hooks/usePageMeta'
 import { useI18n } from '../i18n/LocaleContext'
 import { getMyOrderByNumber } from '../services/orders/orderService'
 import type { OrderRecord } from '../types/order'
+import { toUserErrorMessage } from '../utils/errorMessage'
 import { formatPKR } from '../utils/money'
 
 type ConfirmationState = 'loading' | 'found' | 'missing' | 'unverified'
@@ -18,11 +19,13 @@ export function ConfirmationPage() {
   usePageMeta(t('Order details'), t('Check the current status of your JTBazar order.'))
   const [order, setOrder] = useState<OrderRecord | null>(null)
   const [state, setState] = useState<ConfirmationState>('loading')
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
     if (authLoading) { setState('loading'); return () => { active = false } }
     if (!orderNumber || !user) {
+      setLoadError(null)
       setState(orderNumber ? 'unverified' : 'missing')
       return () => { active = false }
     }
@@ -30,9 +33,12 @@ export function ConfirmationPage() {
     void getMyOrderByNumber(orderNumber).then((row) => {
       if (!active) return
       setOrder(row)
+      setLoadError(null)
       setState(row ? 'found' : 'missing')
-    }).catch(() => {
-      if (active) setState('unverified')
+    }).catch((cause: unknown) => {
+      if (!active) return
+      setLoadError(toUserErrorMessage(cause, 'This order could not be verified right now.'))
+      setState('unverified')
     })
     return () => { active = false }
   }, [orderNumber, user?.id, authLoading])
@@ -47,7 +53,7 @@ export function ConfirmationPage() {
         <div className="confirmation-success-mark"><AlertCircle size={34} strokeWidth={1.8} /></div>
         <span className="confirmation-eyebrow">{t(missing ? 'ORDER NOT FOUND' : 'ORDER NOT VERIFIED')}</span>
         <h1>{t(missing ? 'We could not find this order.' : 'We could not verify this order.')}</h1>
-        <p className="confirmation-lead">{t(missing ? 'Check the order number or open the confirmation link from your account order history.' : 'Sign in to the account used for this order, then open it from your order history.')}</p>
+        <p className="confirmation-lead">{t(loadError ?? (missing ? 'Check the order number or open the confirmation link from your account order history.' : 'Sign in to the account used for this order, then open it from your order history.'))}</p>
         {orderNumber && <div className="confirmation-order-ref"><span>{t('ORDER NUMBER CHECKED')}</span><strong>{orderNumber}</strong></div>}
         <div className="confirmation-actions">
           <Link to="/account" className="button button--outline">{t('Track My Order')}</Link>
@@ -61,6 +67,7 @@ export function ConfirmationPage() {
   const cancelled = order.order_status === 'cancelled'
   const statusLabel = order.order_status.replace(/_/g, ' ')
   const paymentLabel = order.payment_method === 'cod' ? 'Cash on Delivery (COD)' : order.payment_method.replace(/_/g, ' ')
+  const breakdown = order.pricing_breakdown
 
   return <main className="page-shell confirmation-page">
     <section className="confirmation-card confirmation-card--premium">
@@ -82,7 +89,12 @@ export function ConfirmationPage() {
         </div>
       </div>}
       <div className="confirmation-payment"><span><Clock3 size={17} /> {t('Payment method')}</span><strong>{t(paymentLabel)}</strong></div>
-      <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Order total')}</span><strong>{formatPKR(Number(order.total))}</strong></div>
+      {breakdown ? <>
+        <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Item subtotal')}</span><strong>{formatPKR(Number(breakdown.item_subtotal))}</strong></div>
+        {Number(breakdown.discount_amount) > 0 && <div className="confirmation-payment"><span>{t('Discount')}</span><strong>-{formatPKR(Number(breakdown.discount_amount))}</strong></div>}
+        <div className="confirmation-payment"><span>{t('Delivery fee')}</span><strong>{formatPKR(Number(breakdown.delivery_fee))}</strong></div>
+        <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Amount due on delivery')}</span><strong>{formatPKR(Number(breakdown.total))}</strong></div>
+      </> : <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Order total')}</span><strong>{formatPKR(Number(order.total))}</strong></div>}
       <div className="confirmation-actions">
         <Link to="/account" className="button button--outline">{t('Track My Order')}</Link>
         <Link to="/shop" className="button button--dark">{t('Continue Shopping')} <ArrowRight size={16} /></Link>

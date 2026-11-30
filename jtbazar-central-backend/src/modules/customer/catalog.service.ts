@@ -514,6 +514,10 @@ export async function listActivePromotions(
       AND: [
         { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
         { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
+        { OR: [
+          { linkedCampaignId: null },
+          { linkedCampaign: { status: CampaignStatus.ACTIVE, OR: [{ startsAt: null }, { startsAt: { lte: now } }], AND: [{ OR: [{ endsAt: null }, { endsAt: { gte: now } }] }] } },
+        ] },
       ],
     },
     orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
@@ -523,9 +527,10 @@ export async function listActivePromotions(
     title: row.title,
     description: row.description,
     bannerImageUrl: row.bannerImageUrl,
-    bannerImageUrls: jsonRecords(parseJson(row.bannerImages)).map((entry) => entry.url).filter(
-      (url): url is string => typeof url === 'string',
-    ),
+    mobileBannerImageUrl: row.mobileBannerImageUrl,
+    bannerImageUrls: (Array.isArray(parseJson(row.bannerImages)) ? parseJson(row.bannerImages) as unknown[] : []).map((entry) =>
+      typeof entry === 'string' ? entry : entry && typeof entry === 'object' && 'url' in entry ? (entry as { url?: unknown }).url : null,
+    ).filter((url): url is string => typeof url === 'string'),
     ctaText: row.ctaText,
     ctaDestination: row.ctaDestination,
     isPlatformWide: row.isPlatformWide,
@@ -538,6 +543,7 @@ export async function listActivePromotions(
     showOnLaunch: row.showOnLaunch,
     startsAt: isoDate(row.startsAt),
     endsAt: isoDate(row.endsAt),
+    linkedCampaignId: row.linkedCampaignId,
     campaignType: row.campaignType.toLowerCase(),
     targetPlatform: row.targetPlatform.toLowerCase(),
   }));

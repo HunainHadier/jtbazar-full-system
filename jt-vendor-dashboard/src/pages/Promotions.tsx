@@ -15,6 +15,7 @@ import { Badge, Button, Card, EmptyState, Field, Modal, PageHeader, inputClass, 
 import { useVendorAuth } from '../context/VendorAuthContext'
 import { createVendorPromotion, updateVendorPromotion, listVendorPromotions, permanentlyDeleteVendorPromotion, removeVendorPromotionImage, uploadVendorPromotionImage, type VendorPromotion } from '../services/marketplaceApi'
 import { useApp } from '../store'
+import { VendorBannerRequests } from './VendorBannerRequests'
 
 const statusMeta: Record<string, { label: string; tone: BadgeTone }> = {
   draft: { label: 'Draft', tone: 'neutral' },
@@ -403,6 +404,7 @@ export function PromotionsPage() {
           </Field>
         </div>
       </Modal>
+      <VendorBannerRequests />
     </div>
   )
 }

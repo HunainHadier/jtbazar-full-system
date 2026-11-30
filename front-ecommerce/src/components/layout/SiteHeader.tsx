@@ -1,6 +1,6 @@
 import { Bell, Globe2, Heart, Menu, Search, ShoppingBag, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { Link, NavLink, useLocation } from 'react-router-dom'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { ANNOUNCEMENT_TEXT } from '../../config/store'
 import { useAuth } from '../../contexts/AuthContext'
 import { useCart } from '../../contexts/CartContext'
@@ -16,6 +16,21 @@ import type { NotificationRecord } from '../../types/order'
 
 const primaryLinks = [{ to: '/discover', label: 'Discover' }, { to: '/budget', label: 'Budget' }, { to: '/shop', label: 'Shop' }, { to: '/categories', label: 'Collections' }, { to: '/about', label: 'Our story' }]
 
+function notificationTarget(item: NotificationRecord): string | null {
+  const link = item.link_url?.trim()
+  if (link) {
+    if (link.startsWith('/')) return link
+    try {
+      const parsed = new URL(link, window.location.origin)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+      return parsed.origin === window.location.origin ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString()
+    } catch {
+      return null
+    }
+  }
+  return item.related_order_id ? `/account?order_id=${encodeURIComponent(item.related_order_id)}` : null
+}
+
 function NotificationPanel({ notifications, loading, error, onMarkAll, onMarkOne, onClose }: {
   notifications: NotificationRecord[]
   loading: boolean
@@ -25,6 +40,7 @@ function NotificationPanel({ notifications, loading, error, onMarkAll, onMarkOne
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const navigate = useNavigate()
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
@@ -44,7 +60,14 @@ function NotificationPanel({ notifications, loading, error, onMarkAll, onMarkOne
     {!loading && !error && notifications.length === 0 && <div className="notification-panel__empty"><span className="notification-panel__icon"><Bell size={22} aria-hidden="true" /></span><strong>{t('No notifications yet')}</strong><p>{t('Order updates and account messages will appear here.')}</p></div>}
     {!loading && notifications.length > 0 && <ul className="notification-list">
       {notifications.map((item) => <li key={item.id} className={item.read_at ? 'notification-item' : 'notification-item is-unread'}>
-        <button type="button" className="notification-item__button" onClick={() => onMarkOne(item.id)}>
+        <button type="button" className="notification-item__button" onClick={() => {
+          onMarkOne(item.id)
+          const target = notificationTarget(item)
+          if (!target) return
+          if (/^https?:\/\//i.test(target)) window.location.assign(target)
+          else navigate(target)
+          onClose()
+        }}>
           <strong>{item.title}</strong>
           <span>{item.body}</span>
           <small>{new Date(item.created_at).toLocaleString()}</small>

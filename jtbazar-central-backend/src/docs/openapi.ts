@@ -65,11 +65,56 @@ const vendorApiPaths = {
   '/vendor/inventory/movements': {
     get: { tags: ['Vendor'], summary: 'List own inventory movements', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Movements' } } },
   },
+  '/driver/assignments': {
+    get: { tags: ['Driver'], summary: 'List delivery assignments owned by the authenticated driver', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Assignments' }, '403': { description: 'Driver role required' } } },
+  },
+  '/driver/assignments/{id}': {
+    get: { tags: ['Driver'], summary: 'Read one owned delivery assignment with its event timeline', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Assignment detail' }, '404': { description: 'Not owned by this driver' } } },
+  },
+  '/driver/assignments/{id}/pickup': {
+    post: { tags: ['Driver'], summary: 'Record physical parcel pickup and move the order to shipped', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Pickup recorded' }, '409': { description: 'Invalid milestone' } } },
+  },
+  '/driver/assignments/{id}/out-for-delivery': {
+    post: { tags: ['Driver'], summary: 'Move a picked-up order to out_for_delivery', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Milestone recorded' } } },
+  },
+  '/driver/assignments/{id}/delivered': {
+    post: { tags: ['Driver'], summary: 'Record customer delivery and move the order to delivered', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' } } },
+  },
+  '/driver/assignments/{id}/failed': {
+    post: { tags: ['Driver'], summary: 'Record a failed delivery with a mandatory failure reason', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Failure recorded' } } },
+  },
+  '/driver/assignments/{id}/refused': {
+    post: { tags: ['Driver'], summary: 'Record customer refusal and return the parcel', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Refusal recorded' } } },
+  },
   '/vendor/orders': {
     get: { tags: ['Vendor'], summary: 'List own seller order items, maximum 12 distinct orders per page', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Order items grouped by order' } } },
   },
   '/vendor/orders/pickup-statuses': {
     get: { tags: ['Vendor'], summary: 'Read pickup status for up to 100 own orders', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Pickup statuses' } } },
+  },
+  '/vendor/suborders': {
+    get: { tags: ['Vendor'], summary: 'List own vendor Suborders with workflow and remaining quantities', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Suborders' } } },
+  },
+  '/vendor/suborders/{id}': {
+    get: { tags: ['Vendor'], summary: 'Read one own Suborder with items, timeline and stock reports', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Suborder detail' }, '404': { description: 'Not owned by this vendor' } } },
+  },
+  '/vendor/suborders/{id}/transition': {
+    post: { tags: ['Vendor'], summary: 'Move one own Suborder to accepted, processing or ready_for_dispatch', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Status updated' }, '403': { description: 'Vendor target not permitted' }, '409': { description: 'Invalid transition' } } },
+  },
+  '/vendor/suborders/{id}/accept': {
+    post: { tags: ['Vendor'], summary: 'Record this vendor’s acceptance for one own Suborder, independently of customer confirmation', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Acceptance recorded' }, '409': { description: 'Acceptance already recorded' } } },
+  },
+  '/vendor/suborders/{id}/decline': {
+    post: { tags: ['Vendor'], summary: 'Decline one own Suborder with a mandatory reason; the order stays pending for Admin review', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Decline recorded' }, '409': { description: 'Acceptance already recorded' } } },
+  },
+  '/vendor/suborders/{id}/processing': {
+    post: { tags: ['Vendor'], summary: 'Mark one own Suborder as processing', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Processing' } } },
+  },
+  '/vendor/suborders/{id}/ready': {
+    post: { tags: ['Vendor'], summary: 'Mark one own Suborder ready for JTBazar collection', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Ready for pickup' }, '409': { description: 'Invalid transition' } } },
+  },
+  '/vendor/suborders/{id}/stock-report': {
+    post: { tags: ['Vendor'], summary: 'Report unavailable stock with a mandatory reason for one own item', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Report created' }, '200': { description: 'Idempotent replay' }, '409': { description: 'Report exists or quantity invalid' } } },
   },
   '/vendor/orders/{id}/ready': {
     post: { tags: ['Vendor'], summary: 'Mark one own order ready for pickup', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Pickup ready' }, '400': { description: 'Vendor product must be collected by JTBazar before it can be scheduled for customer delivery.' } } },
@@ -160,11 +205,23 @@ const adminApiPaths = {
   '/admin/orders/workflow-counts': { get: adminRead('Order workflow tab counts') },
   '/admin/orders/vendors': { get: adminRead('Vendor filter options') },
   '/admin/orders/{id}': { get: adminRead('Admin order detail') },
-  '/admin/orders/{id}/confirm': { post: adminWrite('Confirm an order') },
-  '/admin/orders/{id}/reject': { post: adminWrite('Reject an order') },
-  '/admin/orders/{id}/cod-collection': { post: adminWrite('Record COD collection') },
+  '/admin/orders/{id}/customer-confirmation': { post: adminWrite('Record the customer’s confirmed, declined or unreachable outcome without accepting any fulfilment group') },
+  '/admin/orders/{id}/confirm': { post: adminWrite('Record customer confirmation only; Suborder acceptance remains independent') },
+  '/admin/orders/{id}/reject': { post: adminWrite('Record a customer decline without auto-cancelling the order') },
+  '/admin/orders/{id}/cod-collection': { post: adminWrite('Record authorized COD collection against the pending COD payment') },
   '/admin/orders/{id}/notes': { post: adminWrite('Add an admin order note') },
   '/admin/orders/{id}/batches': { get: adminRead('Delivery batches for an order') },
+  '/admin/orders/{id}/management': { get: adminRead('Unified detail with independent customer confirmation, per-Suborder acceptance and platform takeover history') },
+  '/admin/orders/{id}/transition': { post: adminWrite('Apply a guarded Parent Order lifecycle transition with reason') },
+  '/admin/orders/suborders/{id}/transition': { post: adminWrite('Apply a guarded Suborder lifecycle transition with reason') },
+  '/admin/orders/suborders/{id}/accept': { post: adminWrite('Explicitly accept the PLATFORM fulfilment group; vendor groups can only be accepted by their vendor') },
+  '/admin/orders/suborders/{id}/decline': { post: adminWrite('Decline a PLATFORM fulfilment group with a mandatory reason') },
+  '/admin/orders/{id}/takeover-quote': { get: adminRead('Quote a confirmed source product for item-level platform takeover') },
+  '/admin/orders/{id}/takeover': { post: adminWrite('Create an audited item-level PLATFORM takeover with reason, source, cost, price and margin') },
+  '/admin/orders/cancellation-requests/{id}/review': { post: adminWrite('Approve or reject a customer cancellation request with mandatory reason') },
+  '/admin/orders/{id}/consolidate': { post: adminWrite('Record physical hub consolidation after every vendor pickup is collected') },
+  '/admin/orders/stock-reports': { get: adminRead('List vendor out-of-stock reports') },
+  '/admin/orders/stock-reports/{id}/close': { post: adminWrite('Close a stock report with a reason') },
   '/admin/orders/batches/find-customers': { post: adminWrite('Find orders for customer batching') },
   '/admin/orders/batches/followup': { post: adminWrite('Create a follow-up delivery batch') },
   '/admin/orders/batches/combined': { post: adminWrite('Combine orders into one delivery batch') },
@@ -175,8 +232,14 @@ const adminApiPaths = {
   '/admin/orders/drivers': { get: adminRead('Approved driver options') },
   '/admin/orders/drivers/cash': { get: adminRead('Driver cash summary') },
   '/admin/orders/drivers/cash/reconcile': { post: adminWrite('Reconcile driver cash') },
-  '/admin/manual-orders': { get: adminRead('Paged manual orders'), post: adminWrite('Create a manual order') },
-  '/admin/manual-orders/{id}': { get: adminRead('Manual order detail'), patch: adminWrite('Update a manual order'), delete: adminWrite('Delete a manual order') },
+  '/admin/manual-orders': { get: adminRead('Paged manual orders'), post: adminWrite('Create a manual order with server-calculated prices, Parent Order, Suborders and deferred stock reservation') },
+  '/admin/manual-orders/quote': { post: adminWrite('Price a manual order from live catalog, delivery settings and campaigns without writing data') },
+  '/admin/manual-orders/drafts': { get: adminRead('Paged unconverted manual order drafts'), post: adminWrite('Save a manual order draft without reservation or a confirmed order') },
+  '/admin/manual-orders/drafts/{id}': { get: adminRead('Manual order draft detail'), patch: adminWrite('Update an unconverted manual order draft') },
+  '/admin/manual-orders/drafts/{id}/discard': { post: adminWrite('Discard a manual order draft') },
+  '/admin/manual-orders/drafts/{id}/convert': { post: adminWrite('Convert a draft into a pending manual order after revalidating prices and stock') },
+  '/admin/manual-orders/{id}': { get: adminRead('Manual order detail with Suborders, events and creator'), patch: adminWrite('Correct an unconfirmed manual order before any acceptance'), delete: adminWrite('Delete only an unconfirmed manual order with no acceptance or reservation') },
+  '/admin/manual-orders/{id}/reserve': { post: adminWrite('Reserve stock after customer confirmation and all fulfilment acceptances, with structured stock and price errors') },
   '/admin/manual-orders/{id}/fulfillment': { get: adminRead('Manual order fulfilment') },
   '/admin/manual-orders/items/{id}/fulfillment': { patch: adminWrite('Update manual order fulfilment') },
   '/admin/manual-orders/drivers': { get: adminRead('Drivers eligible for manual orders') },
@@ -325,10 +388,12 @@ const customerApiPaths = {
   },
   '/customer/addresses/{id}': {
     put: { tags: ['Customer'], summary: 'Update one own address', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Address updated' } } },
+    patch: { tags: ['Customer'], summary: 'Partially update one own address', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Address updated' } } },
     delete: { tags: ['Customer'], summary: 'Delete one own address', security: [{ bearerAuth: [] }], responses: { '204': { description: 'Deleted' } } },
   },
   '/customer/addresses/{id}/default': {
     post: { tags: ['Customer'], summary: 'Set one own address as default', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Default updated' } } },
+    patch: { tags: ['Customer'], summary: 'Set one own address as default', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Default updated' } } },
   },
   '/customer/wishlist': {
     get: { tags: ['Customer'], summary: 'List own wishlist entries', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Wishlist' } } },
@@ -389,11 +454,11 @@ const customerApiPaths = {
     post: { tags: ['Customer'], summary: 'Accept a client email signal without trusting it as delivery proof', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Accepted' } } },
   },
   '/orders/delivery-quote': {
-    get: { tags: ['Orders'], summary: 'Quote delivery fee from configured flat fee or distance slabs', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Quote' } } },
+    get: { tags: ['Orders'], summary: 'Quote delivery fee from configured flat fee or distance slabs and issue a 15-minute signed quote token', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Quote with token, issued_at and expires_at' }, '400': { description: 'Invalid coordinates' }, '422': { description: 'Delivery unavailable beyond the final configured slab' } } },
   },
   '/orders': {
     get: { tags: ['Orders'], summary: 'List own orders', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Orders' } } },
-    post: { tags: ['Orders'], summary: 'Place a website COD order with server-side pricing and stock locking', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Order placed' }, '400': { description: 'This checkout endpoint is reserved for the website.' } } },
+    post: { tags: ['Orders'], summary: 'Place a website COD order with server-side pricing, quote verification and stock locking', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Order placed' }, '200': { description: 'Idempotent replay of an identical checkout' }, '400': { description: 'Validation failed or checkout endpoint is reserved for the website' }, '409': { description: 'Stock, price, COD, delivery quote or idempotency conflict' }, '422': { description: 'Delivery unavailable beyond the final configured slab' } } },
   },
   '/orders/by-number/{orderNumber}': {
     get: { tags: ['Orders'], summary: 'Read one own order by number', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Order or null' } } },
@@ -408,7 +473,22 @@ const customerApiPaths = {
     post: { tags: ['Orders'], summary: 'Filter order IDs with a picked-up delivery', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Eligible IDs' } } },
   },
   '/orders/{id}/cancel': {
-    post: { tags: ['Orders'], summary: 'Cancel one own cancellable order', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Cancelled' } } },
+    post: { tags: ['Orders'], summary: 'Cancel one own order or selected remaining quantity while it is pending confirmation', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Cancellation recorded with stock restoration and recalculated totals' }, '409': { description: 'Order is no longer directly cancellable' } } },
+  },
+  '/orders/{id}/management': {
+    get: { tags: ['Orders'], summary: 'Read own order confirmation, per-Suborder acceptance, item quantities, timeline and platform takeover approvals', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Unified customer order detail' }, '404': { description: 'Not owned by this customer' } } },
+  },
+  '/orders/takeovers/{takeoverId}/decision': {
+    post: { tags: ['Orders'], summary: 'Explicitly approve or decline a platform takeover that changed product, specification or payable price', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Decision recorded' }, '403': { description: 'Only the customer may decide' }, '409': { description: 'Decision already recorded or source price changed' } } },
+  },
+  '/orders/{id}/cancellation-requests': {
+    post: { tags: ['Orders'], summary: 'Request whole-order or one-item cancellation after confirmation with a reason', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Request submitted' }, '200': { description: 'Idempotent replay' }, '409': { description: 'Cancellation request not allowed' } } },
+  },
+  '/orders/stock-reports/{reportId}/replacement-quote': {
+    get: { tags: ['Orders'], summary: 'Quote an approved replacement product for an own stock report', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Replacement quote' }, '404': { description: 'Report or product not available' } } },
+  },
+  '/orders/stock-reports/{reportId}/decision': {
+    post: { tags: ['Orders'], summary: 'Choose remove, replace with validated price, wait with ETA, or cancel the whole order', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Decision recorded' }, '409': { description: 'Decision already recorded, price changed or stock unavailable' } } },
   },
   '/orders/{id}/delivery-otp/request': {
     post: { tags: ['Orders'], summary: 'Queue a delivery OTP email only after pickup', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Accepted' } } },
@@ -599,6 +679,24 @@ export const openApiDocument = {
       },
     },
     schemas: {
+      OrderStatus: {
+        type: 'string',
+        enum: [
+          'pending', 'pending_confirmation', 'confirmed', 'processing', 'ready_for_dispatch', 'shipped',
+          'out_for_delivery', 'partially_delivered', 'delivered', 'failed', 'returned', 'cancelled', 'partially_cancelled',
+        ],
+      },
+      VendorFulfillmentStatus: {
+        type: 'string',
+        enum: [
+          'pending', 'accepted', 'processing', 'ready_for_dispatch', 'shipped', 'out_for_delivery',
+          'delivered', 'failed', 'returned', 'cancelled', 'partially_cancelled',
+        ],
+      },
+      StockReportDecision: {
+        type: 'string',
+        enum: ['remove', 'replace', 'wait', 'cancel_all'],
+      },
       HealthResponse: {
         type: 'object',
         properties: {

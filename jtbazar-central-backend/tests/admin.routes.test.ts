@@ -69,6 +69,7 @@ vi.mock('../src/modules/storage/localStorage', () => ({
   ],
   saveBase64Upload: vi.fn(),
   removeUpload: vi.fn(),
+  deleteUpload: vi.fn(),
   readUpload: vi.fn(),
   uploadSignature: vi.fn(),
 }));
@@ -77,7 +78,7 @@ import { prisma } from '../src/config/database';
 import { assertNotProtected } from '../src/config/protectedIds';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/modules/auth/tokens';
-import { saveBase64Upload, uploadSignature } from '../src/modules/storage/localStorage';
+import { deleteUpload, saveBase64Upload, uploadSignature } from '../src/modules/storage/localStorage';
 
 const db = prisma as unknown as Record<string, any>;
 const app = createApp();
@@ -112,7 +113,7 @@ const models = [
   'driverAssignment', 'driverEvent', 'customerDriverAccess', 'deliveryOtpSecret',
   'case', 'refundRecord', 'settlementBatch', 'settlementItem', 'supportTicket',
   'supportMessage', 'notification', 'pushToken', 'notificationOutbox', 'auditLog',
-  'storageObject', 'appSetting',
+  'storageObject', 'storageCleanupJob', 'appSetting',
 ];
 
 beforeEach(() => {
@@ -155,6 +156,7 @@ beforeEach(() => {
     bucket: 'public-media', key: `${adminId}/a.png`, url: `/files/public-media/${adminId}/a.png`,
   });
   (uploadSignature as ReturnType<typeof vi.fn>).mockReturnValue('checksum');
+  (deleteUpload as ReturnType<typeof vi.fn>).mockResolvedValue({ existed: true, deleted: true });
 });
 
 describe('Admin API authorization', () => {
@@ -229,6 +231,35 @@ describe('Admin API authorization', () => {
 });
 
 describe('Admin catalogue and merchandising', () => {
+  it('returns live aggregated marketing counts from the Admin API', async () => {
+    db.productCampaign.count.mockResolvedValueOnce(2).mockResolvedValueOnce(1).mockResolvedValueOnce(3).mockResolvedValueOnce(4);
+    db.homepageHero.count.mockResolvedValueOnce(5).mockResolvedValueOnce(6);
+    db.promotion.count.mockResolvedValueOnce(7).mockResolvedValueOnce(8);
+    db.vendorBannerRequest.count.mockResolvedValueOnce(9).mockResolvedValueOnce(10);
+    const response = await request(app).get('/api/v1/admin/marketing/overview').set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ active_campaigns: 2, scheduled_campaigns: 1, expired_campaigns: 3, draft_campaigns: 4, active_heroes: 5, scheduled_heroes: 6, published_banners: 7, scheduled_banners: 8, pending_vendor_requests: 9, returned_vendor_requests: 10 });
+  });
+
+  it('requires a mandatory reason when rejecting a vendor homepage request', async () => {
+    db.vendorBannerRequest.findUnique.mockResolvedValue({
+      id: productId, status: 'SUBMITTED', desktopImageUrl: '/files/shop-images/banner.webp',
+      ctaDestination: '/shop', startsAt: new Date('2026-12-10T00:00:00Z'), endsAt: new Date('2026-12-11T00:00:00Z'),
+      campaignId: null,
+    });
+    const response = await request(app).post(`/api/v1/admin/vendor-banner-requests/${productId}/review`)
+      .set('Authorization', token()).send({ status: 'rejected' });
+    expect(response.status).toBe(400);
+    expect(response.body.error.message).toContain('reason is required');
+    expect(db.vendorBannerRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps homepage banner review restricted to admins', async () => {
+    const response = await request(app).get('/api/v1/admin/vendor-banner-requests')
+      .set('Authorization', token({ roles: ['CUSTOMER'] }));
+    expect(response.status).toBe(403);
+  });
+
   it('validates product input and audits a created product', async () => {
     const invalid = await request(app)
       .post('/api/v1/admin/products')
@@ -453,23 +484,74 @@ describe('Admin catalogue and merchandising contract details', () => {
     expect(db.product.update).not.toHaveBeenCalled();
   });
 
-  it('rejects variant writes that target another product', async () => {
-    db.productVariant.findFirst.mockResolvedValue({ id: otherProductId });
+  it('rejects a variant update that targets another product', async () => {
     const response = await request(app)
-      .put(`/api/v1/admin/products/${productId}/variants`)
+      .patch(`/api/v1/admin/products/variants/${otherProductId}`)
       .set('Authorization', token())
-      .send({ variants: [{ id: otherProductId, option_label: 'Size', option_value: 'Large' }] });
-    expect(response.status).toBe(400);
-    expect(db.productVariant.deleteMany).not.toHaveBeenCalled();
+      .send({ product_id: productId, option_label: 'Size', option_value: 'Large' });
+    expect(response.status).toBe(404);
+    expect(db.productVariant.updateMany).not.toHaveBeenCalled();
   });
 
-  it('requires product context before deleting a variant', async () => {
+  it('returns a conflict when a variant changed since the editor loaded it', async () => {
+    db.productVariant.findFirst
+      .mockResolvedValueOnce({ id: otherProductId })
+      .mockResolvedValueOnce({
+        id: otherProductId,
+        productId,
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+    db.productVariant.updateMany.mockResolvedValueOnce({ count: 0 });
     const response = await request(app)
-      .delete(`/api/v1/admin/products/variants/${otherProductId}`)
+      .patch(`/api/v1/admin/products/variants/${otherProductId}`)
+      .set('Authorization', token())
+      .send({
+        product_id: productId,
+        option_label: 'Size',
+        option_value: 'Large',
+        expected_updated_at: '2025-12-31T00:00:00.000Z',
+      });
+    expect(response.status).toBe(409);
+    expect(db.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        id: otherProductId,
+        productId,
+        updatedAt: new Date('2025-12-31T00:00:00.000Z'),
+      }),
+    }));
+  });
+
+  it('deactivates a variant without deleting inventory history', async () => {
+    db.productVariant.findFirst.mockResolvedValueOnce({ id: otherProductId });
+    db.productVariant.updateMany.mockResolvedValueOnce({ count: 1 });
+    const response = await request(app)
+      .patch(`/api/v1/admin/products/variants/${otherProductId}/deactivate`)
       .set('Authorization', token())
       .send({ product_id: productId });
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(204);
+    expect(db.productVariant.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { isActive: false },
+    }));
     expect(db.productVariant.delete).not.toHaveBeenCalled();
+    expect(db.inventory.deleteMany).not.toHaveBeenCalled();
+    expect(db.inventoryMovement.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('creates a variant without loading or replacing the whole variant list', async () => {
+    db.product.findUnique.mockResolvedValueOnce({ id: productId });
+    db.productVariant.create.mockResolvedValueOnce({ id: otherProductId, optionLabel: 'Color', optionValue: 'Red' });
+    const response = await request(app)
+      .post(`/api/v1/admin/products/${productId}/variants`)
+      .set('Authorization', token())
+      .send({ option_label: 'Color', option_value: 'Red', is_active: true });
+    expect(response.status).toBe(201);
+    expect(db.productVariant.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      productId,
+      optionLabel: 'Color',
+      optionValue: 'Red',
+    }) });
+    expect(db.productVariant.findMany).not.toHaveBeenCalled();
+    expect(db.productVariant.deleteMany).not.toHaveBeenCalled();
   });
 
   it('accepts inventory-scoped stock adjustments', async () => {
@@ -522,6 +604,107 @@ describe('Admin catalogue and merchandising contract details', () => {
       .send({ status: 'paused' });
     expect(status.status).toBe(200);
     expect(db.productCampaign.update).toHaveBeenCalledWith({ where: { id: productId }, data: { status: 'PAUSED' } });
+  });
+
+  it('keeps a campaign status unchanged when an edit omits it', async () => {
+    db.productCampaign.update.mockResolvedValueOnce({ id: productId, name: 'Paused sale', status: 'PAUSED' });
+    db.productCampaign.findUnique.mockResolvedValueOnce({
+      id: productId,
+      name: 'Paused sale',
+      status: 'PAUSED',
+      items: [{ productId }],
+    });
+    const response = await request(app)
+      .patch(`/api/v1/admin/campaigns/${productId}`)
+      .set('Authorization', token())
+      .send({ name: 'Paused sale', campaign_type: 'flash_sale', display_title: 'Deals', product_ids: [productId] });
+    expect(response.status).toBe(200);
+    const updateCall = (db.productCampaign.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(updateCall.data).not.toHaveProperty('status');
+    expect(response.body.items).toEqual([{ product_id: productId }]);
+  });
+
+  it('returns the selected products from campaign create responses', async () => {
+    db.productCampaign.findUnique.mockResolvedValueOnce({
+      id: productId,
+      name: 'Eid sale',
+      items: [{ productId }],
+    });
+    const created = await request(app)
+      .post('/api/v1/admin/campaigns')
+      .set('Authorization', token())
+      .send({
+        name: 'Eid sale', campaign_type: 'flash_sale', display_title: 'Eid deals',
+        discount_percent: 15, product_ids: [productId],
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.items).toEqual([{ product_id: productId }]);
+  });
+
+  it('enqueues durable media cleanup and preserves history when a product is deleted', async () => {
+    const storageKey = `${adminId}/image.png`;
+    const videoKey = `${adminId}/clip.mp4`;
+    db.productMedia.findMany.mockResolvedValueOnce([
+      { storageKey, url: `/files/product-images/${storageKey}`, kind: 'IMAGE' },
+      { storageKey: videoKey, url: `/files/product-videos/${videoKey}`, kind: 'VIDEO' },
+    ]);
+    db.storageObject.upsert
+      .mockResolvedValueOnce({ id: 'storage-1' })
+      .mockResolvedValueOnce({ id: 'storage-2' });
+    db.storageCleanupJob.findFirst.mockResolvedValue(null);
+    db.storageCleanupJob.create.mockResolvedValue({ id: 'job-1' });
+    const response = await request(app)
+      .delete(`/api/v1/admin/products/${productId}`)
+      .set('Authorization', token());
+    expect(response.status).toBe(204);
+    expect(db.storageObject.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ status: 'PENDING_DELETE', storageKey }),
+    }));
+    expect(db.storageObject.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ status: 'PENDING_DELETE', storageKey: videoKey }),
+    }));
+    expect(db.storageCleanupJob.create).toHaveBeenCalledWith({ data: { objectId: 'storage-1' } });
+    expect(db.storageCleanupJob.create).toHaveBeenCalledWith({ data: { objectId: 'storage-2' } });
+    expect(db.productDeletionRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'APPROVED' }),
+    }));
+    expect(db.product.delete).toHaveBeenCalledWith({ where: { id: productId } });
+    expect(db.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      details: { cleanup_files: 2 },
+    }) });
+  });
+
+  it('preserves the deletion request when approval permanently removes a product', async () => {
+    db.productDeletionRequest.findUnique.mockResolvedValueOnce({ id: orderId, productId });
+    db.productMedia.findMany.mockResolvedValueOnce([]);
+    const response = await request(app)
+      .patch(`/api/v1/admin/product-deletion-requests/${orderId}/review`)
+      .set('Authorization', token())
+      .send({ approve: true });
+    expect(response.status).toBe(200);
+    expect(db.product.delete).toHaveBeenCalledWith({ where: { id: productId } });
+    expect(db.productDeletionRequest.delete).not.toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      entity: 'ProductDeletionRequest',
+    }) });
+  });
+
+  it('does not physically delete files when the product delete transaction fails', async () => {
+    db.productMedia.findMany.mockResolvedValueOnce([
+      { storageKey: `${adminId}/image.png`, url: `/files/product-images/${adminId}/image.png`, kind: 'IMAGE' },
+    ]);
+    db.product.delete.mockRejectedValueOnce(new Error('database unavailable'));
+    db.storageCleanupJob.findMany.mockResolvedValue([
+      {
+        id: 'job-1', objectId: 'storage-1', attempts: 0, status: 'PENDING',
+        object: { bucket: 'product-images', storageKey: `${adminId}/image.png` },
+      },
+    ]);
+    const response = await request(app)
+      .delete(`/api/v1/admin/products/${productId}`)
+      .set('Authorization', token());
+    expect(response.status).toBe(500);
+    expect(deleteUpload).not.toHaveBeenCalled();
   });
 });
 

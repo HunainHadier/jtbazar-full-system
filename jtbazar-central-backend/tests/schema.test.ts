@@ -9,6 +9,54 @@ const migrationPaths = [
     process.cwd(),
     'prisma/migrations/20261129190000_step1_auth_session_hardening/migration.sql',
   ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261129200000_step2_google_bridge_replay/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130010000_google_only_password_credential/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130020000_product_deletion_history_preserve/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130100000_cart_wishlist_variant_key/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130110000_customer_address_default_key/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130120000_checkout_cod_suborders/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130150000_order_management_lifecycle/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130153000_order_item_fulfillment_enum/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261130160000_dual_acceptance_platform_takeover/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261201000000_manual_order_management/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261202000000_promotions_marketing_manager/migration.sql',
+  ),
+  resolve(
+    process.cwd(),
+    'prisma/migrations/20261203000000_mobile_promotion_artwork/migration.sql',
+  ),
 ];
 
 const schema = readFileSync(schemaPath, 'utf8');
@@ -22,12 +70,13 @@ const foreignKeys = migrationSql.match(/FOREIGN KEY /g) ?? [];
 const indexes = migrationSql.match(/^\s+(?:UNIQUE INDEX|INDEX) /gm) ?? [];
 
 describe('Phase 2 — Prisma data model', () => {
-  it('defines exactly 49 purposeful tables', () => {
-    // Identity/auth 7, catalog 11, ordering/fulfillment 13, post-sale/finance 4,
-    // engagement/content 9, infrastructure/config 5 = 49.
-    expect(modelNames).toHaveLength(49);
-    expect(tableStatements).toHaveLength(49);
-    expect(new Set(modelNames).size).toBe(49);
+  it('defines exactly 56 purposeful tables', () => {
+    // The lifecycle migration adds OrderEvent and StockUnavailableReport;
+    // the dual-acceptance migration adds PlatformTakeover, manual-order adds ManualOrderDraft,
+    // and the marketing migration adds the vendor request and request-event tables.
+    expect(modelNames).toHaveLength(56);
+    expect(tableStatements).toHaveLength(56);
+    expect(new Set(modelNames).size).toBe(56);
   });
 
   it('covers every planned domain with explicit ownership', () => {
@@ -39,11 +88,14 @@ describe('Phase 2 — Prisma data model', () => {
       'Product',
       'Inventory',
       'Order',
+      'Suborder',
       'OrderItem',
       'DriverAssignment',
       'Case',
       'RefundRecord',
       'Promotion',
+      'VendorBannerRequest',
+      'VendorBannerRequestEvent',
       'SupportTicket',
       'NotificationOutbox',
       'AuditLog',
@@ -61,6 +113,13 @@ describe('Phase 2 — Prisma data model', () => {
     expect(indexes.length).toBeGreaterThanOrEqual(70);
     expect(migrationSql).toContain('ON DELETE CASCADE');
     expect(migrationSql).toContain('ON UPDATE CASCADE');
+    expect(schema).toMatch(/defaultScopeKey\s+String\?\s+@unique\s+@db\.Char\(36\)/);
+    expect(migrationSql).toContain('Address_defaultScopeKey_key');
+    expect(schema).toMatch(/idempotencyFingerprint\s+String\?\s+@db\.Char\(64\)/);
+    expect(schema).toMatch(/model Suborder \{/);
+    expect(migrationSql).toContain('Suborder_orderId_ownerKey_key');
+    expect(migrationSql).toContain('OrderItem_suborderId_fkey');
+    expect(migrationSql).toMatch(/Inventory_quantity_nonnegative_chk.*quantity.*>= 0/s);
     expect(migrationSql).toContain('DEFAULT CHARACTER SET utf8mb4');
   });
 

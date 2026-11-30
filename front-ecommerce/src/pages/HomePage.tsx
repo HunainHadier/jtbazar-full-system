@@ -302,7 +302,10 @@ function PromotionBanner({ campaign }: { campaign: PromotionItem }) {
   if (!images.length) return null
   const destination = campaign.cta_destination?.startsWith('/') || campaign.cta_destination?.startsWith('https://') ? campaign.cta_destination : '/shop'
   const content = <>
-    <img key={images[activeImage]} className="home-admin-banner__image" src={images[activeImage]} alt={campaign.title} loading="lazy" />
+    <picture key={images[activeImage]}>
+      {campaign.mobile_banner_image_url ? <source media="(max-width: 640px)" srcSet={campaign.mobile_banner_image_url} /> : null}
+      <img className="home-admin-banner__image" src={images[activeImage]} alt={campaign.title} loading="lazy" />
+    </picture>
     {images.length > 1 && <span className="home-admin-banner__dots" aria-hidden="true">
       {images.map((_, index) => <i key={index} className={index === activeImage ? 'is-active' : ''} />)}
     </span>}

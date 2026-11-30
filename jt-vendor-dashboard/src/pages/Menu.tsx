@@ -75,6 +75,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
   const [imagePreviews, setImagePreviews] = useState<string[]>([])
   const [createdProductId, setCreatedProductId] = useState<string | null>(null)
   const [variants, setVariants] = useState<VendorVariantInput[]>([])
+  const [removedVariants, setRemovedVariants] = useState<VendorVariantInput[]>([])
   const [variantSkuManual, setVariantSkuManual] = useState<Record<string, boolean>>({})
   const [variantFiles, setVariantFiles] = useState<Record<string, File>>({})
   const [loadingDetails, setLoadingDetails] = useState(Boolean(product?.id))
@@ -99,6 +100,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
         if (!active) return
         setExistingImages(images as ProductImage[])
         setVariants(savedVariants)
+        setRemovedVariants([])
         // Saved SKUs are kept as-is; only new variants auto-generate.
         setVariantSkuManual(Object.fromEntries(savedVariants.map(row => [String(row.id), true])))
       })
@@ -192,7 +194,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
         const file = variantFiles[row.id ?? '']
         return file ? { ...row, image_url: await uploadVendorVariantImage(productId, file) } : row
       }))
-      await saveVendorProductVariants(productId, variantRows)
+      await saveVendorProductVariants(productId, variantRows, removedVariants)
       for (const file of imageFiles) await uploadVendorProductImage(productId, file, name.trim())
       await finalizeVendorProductSubmission(productId)
       await onSaved()
@@ -227,7 +229,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
         <label className="text-[9px] font-semibold text-muted">Option value<input value={row.option_value} onChange={e=>setVariants(rows=>rows.map((v,i)=>{if(i!==index)return v;const next={...v,option_value:e.target.value};return variantSkuManual[String(v.id)]?next:{...next,sku:variantCodeFrom(sku||codeFromName(name),v.option_label,next.option_value)}}))} className="mt-1 h-9 w-full rounded border border-line px-2 text-xs text-ink"/></label>
         <label className="text-[9px] font-semibold text-muted">Variant SKU<input value={row.sku??''} onChange={e=>{const id=String(row.id);setVariantSkuManual(current=>({...current,[id]:true}));setVariants(rows=>rows.map((v,i)=>i===index?{...v,sku:e.target.value||null}:v))}} className="mt-1 h-9 w-full rounded border border-line px-2 text-xs text-ink"/></label>
         <label className="text-[9px] font-semibold text-muted">Price override<input type="number" min="0" step="0.01" value={row.price_override??''} onChange={e=>setVariants(rows=>rows.map((v,i)=>i===index?{...v,price_override:e.target.value===''?null:Number(e.target.value)}:v))} className="mt-1 h-9 w-full rounded border border-line px-2 text-xs text-ink"/></label>
-        <div className="flex items-end gap-2"><label className="flex-1 text-[9px] font-semibold text-muted">Stock<input type="number" min="0" step="1" value={row.quantity} onChange={e=>setVariants(rows=>rows.map((v,i)=>i===index?{...v,quantity:Number(e.target.value)}:v))} className="mt-1 h-9 w-full rounded border border-line px-2 text-xs text-ink"/></label><Button size="sm" variant="ghost" color="danger" onClick={()=>setVariants(rows=>rows.filter((_,i)=>i!==index))}><X size={13}/></Button></div>
+        <div className="flex items-end gap-2"><label className="flex-1 text-[9px] font-semibold text-muted">Stock<input type="number" min="0" step="1" value={row.quantity} onChange={e=>setVariants(rows=>rows.map((v,i)=>i===index?{...v,quantity:Number(e.target.value)}:v))} className="mt-1 h-9 w-full rounded border border-line px-2 text-xs text-ink"/></label><Button size="sm" variant="ghost" color="danger" onClick={()=>{const removed=variants[index];if(removed?.id&&!removed.id.startsWith('new-'))setRemovedVariants(current=>[...current,removed]);setVariants(rows=>rows.filter((_,i)=>i!==index))}}><X size={13}/></Button></div>
         <div className="text-[9px] font-semibold text-muted sm:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>Variant image</span>

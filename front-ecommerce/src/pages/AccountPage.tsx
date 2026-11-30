@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Bell, MessageSquare, AlertCircle, ArrowRight, CheckCircle2, ClipboardList, FileUp, Heart, Home, MapPin, Navigation, Package, Pencil, Plus, RefreshCw, ShieldCheck, Store, Trash2, UserRound, X, XCircle } from 'lucide-react'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 import { UserAvatar } from '../components/common/UserAvatar'
@@ -11,8 +11,8 @@ import { useToast } from '../contexts/ToastContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { createAddress, deleteAddress, listMyAddresses, setDefaultAddress, updateAddress, type AddressInput, type SavedAddress } from '../services/account/addressService'
 import { hasRememberedAccountSuspension } from '../services/auth/accountAccessNotice'
-import { cancelCustomerOrder, createMarketplaceCase, generateCustomerDeliveryOtp, listMyCases, listMyDeliveryOtpEligibleOrderIds, listMyOrders, listOrderItemsForOrderIds, uploadComplaintEvidence } from '../services/orders/orderService'
-import type { MarketplaceCaseRecord, OrderItemRecord, OrderRecord } from '../types/order'
+import { cancelCustomerOrderItems, createMarketplaceCase, createOrderCancellationRequest, decidePlatformTakeover, generateCustomerDeliveryOtp, getOrderManagementDetail, getReplacementQuote, listMyCases, listMyDeliveryOtpEligibleOrderIds, listMyOrders, listOrderItemsForOrderIds, submitStockReportDecision, uploadComplaintEvidence } from '../services/orders/orderService'
+import type { MarketplaceCaseRecord, OrderItemRecord, OrderManagementDetail, OrderManagementItem, OrderRecord, OrderTimelineEvent, PlatformTakeoverRecord, ReplacementQuote, StockReportDecision, StockReportRecord } from '../types/order'
 import { formatPKR } from '../utils/money'
 import { isValidPakistaniMobile } from '../utils/contactValidation'
 import { CustomerProfilePanel } from '../components/account/CustomerProfilePanel'
@@ -56,6 +56,17 @@ function statusClass(status: string): string {
   return `order-status order-status--${status.replace(/_/g, '-')}`
 }
 
+function localIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function itemRemainingQuantity(item: OrderItemRecord): number {
+  const managed = item as OrderManagementItem
+  return typeof managed.remaining_quantity === 'number' ? managed.remaining_quantity : item.quantity
+}
+
 function orderItemQuantityLabel(item: OrderItemRecord): string {
   const snapshot = item.product_snapshot
   if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && typeof snapshot.display_quantity === 'string') return snapshot.display_quantity
@@ -78,6 +89,47 @@ function orderItemVariantLabel(item: OrderItemRecord): string {
   return Object.entries(value as Record<string, unknown>).map(([key, entry]) => entry == null || entry === '' ? '' : key.replace(/_/g, ' ') + ': ' + String(entry)).filter(Boolean).join(' · ')
 }
 
+type StockDecisionDraft = {
+  reportId: string
+  decision: StockReportDecision
+  note: string
+  restockEta: string
+  quote: ReplacementQuote | null
+  acceptingPrice: boolean
+  loadingQuote: boolean
+  idempotencyKey: string
+}
+
+function canDirectlyCancelOrder(order: OrderRecord): boolean {
+  return order.order_status === 'pending' || order.order_status === 'pending_confirmation'
+}
+
+function canRequestOrderCancellation(order: OrderRecord): boolean {
+  return !['cancelled', 'delivered', 'returned', 'failed'].includes(order.order_status)
+}
+
+function pendingStockReports(detail: OrderManagementDetail | undefined): StockReportRecord[] {
+  if (!detail) return []
+  return detail.stock_reports.filter((report) => {
+    if (report.customer_decision) return false
+    const status = (report.status ?? '').toLowerCase()
+    return !['resolved', 'completed', 'closed', 'cancelled', 'declined', 'rejected'].includes(status)
+  })
+}
+
+function pendingTakeovers(detail: OrderManagementDetail | undefined): PlatformTakeoverRecord[] {
+  if (!detail) return []
+  return (detail.platform_takeovers ?? []).filter((takeover) => {
+    if (!takeover.customer_approval_required) return false
+    return ['pending_approval', 'pending'].includes((takeover.status ?? '').toLowerCase())
+  })
+}
+
+function timelineEventText(event: OrderTimelineEvent): string {
+  const text = event.title ?? event.label ?? event.description ?? event.note ?? event.reason ?? ''
+  return text || (event.action ?? event.status ?? event.event_type ?? event.type ?? 'Update').replace(/_/g, ' ')
+}
+
 function formatCaseVariant(value: unknown): string {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return typeof value === 'string' ? value : ''
   return Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
@@ -91,6 +143,7 @@ export function AccountPage() {
   const { t } = useI18n()
   const { configured, loading, user, session, isAdmin, emailConfirmed, error: authError, avatarUrl, displayName } = useAuth()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const [emailVerified, setEmailVerified] = useState(false)
   const [verificationCheckDone, setVerificationCheckDone] = useState(false)
   const { push } = useToast()
@@ -111,6 +164,21 @@ export function AccountPage() {
   const [deliveryOtpLoadingOrder, setDeliveryOtpLoadingOrder] = useState<string | null>(null)
   const [deliveryOtpEligibleOrderIds, setDeliveryOtpEligibleOrderIds] = useState<Set<string>>(new Set())
   const [deliveryOtpAvailabilityError, setDeliveryOtpAvailabilityError] = useState(false)
+
+  const [managementByOrder, setManagementByOrder] = useState<Record<string, OrderManagementDetail>>({})
+  const [managementLoading, setManagementLoading] = useState<Record<string, boolean>>({})
+  const [managementErrors, setManagementErrors] = useState<Record<string, string>>({})
+  const managementRequested = useRef<Set<string>>(new Set())
+  const [cancelTarget, setCancelTarget] = useState<OrderRecord | null>(null)
+  const [cancelReason, setCancelReason] = useState('')
+  const [cancelScope, setCancelScope] = useState<'all' | 'item'>('all')
+  const [cancelItemId, setCancelItemId] = useState('')
+  const [cancelQuantity, setCancelQuantity] = useState(1)
+  const [cancelIdempotencyKey, setCancelIdempotencyKey] = useState('')
+  const [stockDecisionDraft, setStockDecisionDraft] = useState<StockDecisionDraft | null>(null)
+  const [submittingDecisionReportId, setSubmittingDecisionReportId] = useState<string | null>(null)
+  const [takeoverDecisionDraft, setTakeoverDecisionDraft] = useState<{ takeoverId: string; decision: 'approve' | 'decline'; note: string; idempotencyKey: string } | null>(null)
+  const [submittingTakeoverId, setSubmittingTakeoverId] = useState<string | null>(null)
 
   const [addresses, setAddresses] = useState<SavedAddress[]>([])
   const [addressesLoading, setAddressesLoading] = useState(true)
@@ -160,19 +228,173 @@ export function AccountPage() {
     }
   }
 
-  async function cancelOrder(order: OrderRecord) {
-    if (!window.confirm(t('Cancel this order? You can only cancel before fulfilment starts.'))) return
-    setCancellingOrderId(order.id)
+  async function refreshManagementDetail(orderId: string): Promise<OrderManagementDetail | null> {
     try {
-      await cancelCustomerOrder(order.id)
-      refreshCatalog()
-      push(t('Order cancelled. Available stock has been restored.'), 'success')
-      await loadOrders()
+      const detail = await getOrderManagementDetail(orderId)
+      setManagementByOrder((current) => ({ ...current, [orderId]: detail }))
+      setManagementErrors((current) => ({ ...current, [orderId]: '' }))
+      setOrders((current) => current.map((row) => row.id === orderId ? { ...row, order_status: detail.order.order_status } : row))
+      return detail
     } catch (cause) {
-      push(cause instanceof Error ? cause.message : t('This order could not be cancelled.'), 'error')
+      setManagementErrors((current) => ({ ...current, [orderId]: cause instanceof Error ? cause.message : 'Order details could not be loaded.' }))
+      return null
+    }
+  }
+
+  async function loadManagementDetail(orderId: string) {
+    if (!orderId || managementRequested.current.has(orderId)) return
+    managementRequested.current.add(orderId)
+    setManagementLoading((current) => ({ ...current, [orderId]: true }))
+    setManagementErrors((current) => ({ ...current, [orderId]: '' }))
+    await refreshManagementDetail(orderId)
+    setManagementLoading((current) => ({ ...current, [orderId]: false }))
+  }
+
+  function openCancelDialog(order: OrderRecord) {
+    const detail = managementByOrder[order.id]
+    const firstItem = detail?.items.find((item) => item.can_cancel && item.remaining_quantity > 0) ?? itemsByOrder[order.id]?.find((item) => item.vendor_fulfillment_status !== 'cancelled') ?? null
+    setCancelTarget(order)
+    setCancelReason('')
+    setCancelScope('all')
+    setCancelItemId(firstItem?.id ?? '')
+    setCancelQuantity(1)
+    setCancelIdempotencyKey(localIdempotencyKey())
+    setStockDecisionDraft(null)
+  }
+
+  async function submitCancellation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const target = cancelTarget
+    if (!target || cancellingOrderId) return
+    const direct = canDirectlyCancelOrder(target)
+    const reason = cancelReason.trim()
+    if (!direct && reason.length < 3) {
+      push(t('Enter a reason of at least 3 characters.'), 'error')
+      return
+    }
+    const detail = managementByOrder[target.id]
+    const selectedItem = detail?.items.find((item) => item.id === cancelItemId) ?? itemsByOrder[target.id]?.find((item) => item.id === cancelItemId)
+    if (cancelScope === 'item' && !selectedItem) {
+      push(t('Select the product from this order.'), 'error')
+      return
+    }
+    const maxQuantity = detail?.items.find((item) => item.id === cancelItemId)?.remaining_quantity ?? selectedItem?.quantity ?? 1
+    if (cancelScope === 'item' && (!Number.isInteger(cancelQuantity) || cancelQuantity < 1 || cancelQuantity > maxQuantity)) {
+      push(t('Enter a quantity between 1 and the remaining quantity.'), 'error')
+      return
+    }
+    setCancellingOrderId(target.id)
+    try {
+      const items = cancelScope === 'item' ? [{ order_item_id: cancelItemId, quantity: cancelQuantity }] : undefined
+      if (direct) {
+        const result = await cancelCustomerOrderItems(target.id, {
+          ...(reason ? { reason } : {}),
+          ...(items ? { items } : {}),
+          idempotency_key: cancelIdempotencyKey || localIdempotencyKey(),
+        })
+        push(t(result.replayed ? 'This cancellation was already submitted.' : items ? 'Item cancellation submitted. Available stock has been restored.' : 'Order cancelled. Available stock has been restored.'), 'success')
+      } else {
+        const result = await createOrderCancellationRequest(target.id, {
+          reason,
+          ...(items ? { items } : {}),
+          idempotency_key: cancelIdempotencyKey || localIdempotencyKey(),
+        })
+        push(t(result.replayed ? 'Your cancellation request was already submitted.' : 'Your cancellation request has been sent.'), 'success')
+      }
+      setCancelTarget(null)
+      refreshCatalog()
+      await Promise.all([loadOrders(), refreshManagementDetail(target.id)])
+    } catch (cause) {
+      push(cause instanceof Error ? cause.message : t(direct ? 'This order could not be cancelled.' : 'Your cancellation request could not be submitted.'), 'error')
     } finally {
       setCancellingOrderId(null)
     }
+  }
+
+  async function chooseStockDecision(report: StockReportRecord, decision: StockReportDecision) {
+    if (submittingDecisionReportId) return
+    if (decision !== 'replace') {
+      setStockDecisionDraft({ reportId: report.id, decision, note: '', restockEta: '', quote: null, acceptingPrice: false, loadingQuote: false, idempotencyKey: localIdempotencyKey() })
+      return
+    }
+    const detail = Object.values(managementByOrder).find((entry) => entry.stock_reports.some((entryReport) => entryReport.id === report.id))
+    const item = detail?.items.find((entry) => entry.id === report.order_item_id)
+    const productId = report.replacement_product_id ?? item?.product_id
+    const variantId = report.replacement_variant_id ?? item?.variant_id ?? null
+    if (!productId) {
+      push(t('The replacement product is not available for this report.'), 'error')
+      return
+    }
+    setStockDecisionDraft({ reportId: report.id, decision, note: '', restockEta: '', quote: null, acceptingPrice: false, loadingQuote: true, idempotencyKey: localIdempotencyKey() })
+    try {
+      const quote = await getReplacementQuote(report.id, productId, variantId)
+      setStockDecisionDraft((current) => current && current.reportId === report.id ? { ...current, quote, loadingQuote: false } : null)
+    } catch (cause) {
+      setStockDecisionDraft(null)
+      push(cause instanceof Error ? cause.message : t('The replacement price could not be loaded.'), 'error')
+    }
+  }
+
+  async function submitStockDecision() {
+    const draft = stockDecisionDraft
+    if (!draft || submittingDecisionReportId) return
+    const detail = expandedOrder ? managementByOrder[expandedOrder] : undefined
+    const report = detail?.stock_reports.find((entry) => entry.id === draft.reportId)
+    if (!report) {
+      push(t('Select a stock report from an expanded order.'), 'error')
+      return
+    }
+    if (draft.decision === 'wait' && !draft.restockEta.trim()) {
+      push(t('Enter the expected restock date.'), 'error')
+      return
+    }
+    if (draft.decision === 'replace' && (!draft.quote || !draft.acceptingPrice)) {
+      push(t('Review the quoted replacement price and confirm it.'), 'error')
+      return
+    }
+    setSubmittingDecisionReportId(report.id)
+    try {
+      const result = await submitStockReportDecision(report.id, {
+        decision: draft.decision,
+        ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
+        ...(draft.decision === 'wait' ? { restock_eta: draft.restockEta.trim() } : {}),
+        ...(draft.decision === 'replace' && draft.quote ? {
+          replacement_product_id: draft.quote.product_id,
+          ...(draft.quote.variant_id ? { replacement_variant_id: draft.quote.variant_id } : {}),
+          quantity: report.replacement_quantity ?? report.quantity,
+          approved_unit_price: draft.quote.unit_price,
+          accept_price_change: draft.acceptingPrice,
+        } : {}),
+        idempotency_key: draft.idempotencyKey,
+      })
+      push(t(result.replayed ? 'Your decision was already recorded.' : 'Your stock decision has been submitted.'), 'success')
+      setStockDecisionDraft(null)
+      refreshCatalog()
+      await Promise.all([loadOrders(), expandedOrder ? refreshManagementDetail(expandedOrder) : Promise.resolve(null)])
+    } catch (cause) {
+      push(cause instanceof Error ? cause.message : t('Your stock decision could not be submitted.'), 'error')
+    } finally {
+      setSubmittingDecisionReportId(null)
+    }
+  }
+
+  async function submitTakeoverDecision() {
+    const draft = takeoverDecisionDraft
+    if (!draft || submittingTakeoverId) return
+    setSubmittingTakeoverId(draft.takeoverId)
+    try {
+      const result = await decidePlatformTakeover(draft.takeoverId, {
+        decision: draft.decision,
+        ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
+        idempotency_key: draft.idempotencyKey,
+      })
+      push(t(result.replayed ? 'Your takeover decision was already recorded.' : draft.decision === 'approve' ? 'You approved the disclosed replacement and price.' : 'You declined the proposed replacement.'), 'success')
+      setTakeoverDecisionDraft(null)
+      refreshCatalog()
+      await Promise.all([loadOrders(), expandedOrder ? refreshManagementDetail(expandedOrder) : Promise.resolve(null)])
+    } catch (cause) {
+      push(cause instanceof Error ? cause.message : t('Your takeover decision could not be submitted.'), 'error')
+    } finally { setSubmittingTakeoverId(null) }
   }
 
   async function generateOrderDeliveryOtp(order: OrderRecord) {
@@ -225,6 +447,25 @@ export function AccountPage() {
     void loadCases()
   }, [user?.id, emailVerified])
 
+  useEffect(() => {
+    if (!user || !emailVerified || !expandedOrder) return
+    void loadManagementDetail(expandedOrder)
+  }, [expandedOrder, user?.id, emailVerified])
+
+  useEffect(() => {
+    const requestedOrderId = searchParams.get('order_id') ?? searchParams.get('order')
+    if (!requestedOrderId) return
+    setTab('orders')
+    setExpandedOrder(requestedOrderId)
+  }, [searchParams])
+
+  useEffect(() => {
+    if (!cancelTarget) return
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !cancellingOrderId) setCancelTarget(null) }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cancelTarget, cancellingOrderId])
+
   const orderNumbers = useMemo(() => new Map(orders.map((order) => [order.id, order.order_number])), [orders])
 
   const visibleOrders = useMemo(() => {
@@ -244,7 +485,14 @@ export function AccountPage() {
 
   function setAddressField(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
     const { name, value, type } = event.target
-    setAddressForm((current) => current ? { ...current, [name]: type === 'checkbox' ? (event.target as HTMLInputElement).checked : (value || null) } : current)
+    const nextValue = type === 'checkbox' ? (event.target as HTMLInputElement).checked : value
+    const changesAddressText = name === 'address_line_1' || name === 'address_line_2' || name === 'city' || name === 'province' || name === 'postal_code'
+    setAddressForm((current) => current ? {
+      ...current,
+      [name]: nextValue,
+      ...(changesAddressText ? { latitude: null, longitude: null, location_label: null } : {}),
+    } : current)
+    if (changesAddressText) setAddressLocationError(null)
   }
 
   function startNewAddress() {
@@ -329,8 +577,8 @@ export function AccountPage() {
   async function removeAddress(id: string) {
     try {
       await deleteAddress(id)
-      setAddresses((current) => current.filter((address) => address.id !== id))
       if (editingAddressId === id) { setAddressForm(null); setEditingAddressId(null) }
+      await loadAddresses()
       push(t('Address removed.'), 'success')
     } catch (cause) {
       push(cause instanceof Error ? cause.message : t('The address could not be removed.'), 'error')
@@ -402,6 +650,12 @@ export function AccountPage() {
     }
   }
 
+  const cancelDialogItems = cancelTarget
+    ? (managementByOrder[cancelTarget.id]?.items.filter((item) => item.can_cancel && item.remaining_quantity > 0) ?? itemsByOrder[cancelTarget.id] ?? [])
+    : []
+  const selectedCancelItem = cancelDialogItems.find((item) => item.id === cancelItemId)
+  const maxCancelQuantity = selectedCancelItem ? itemRemainingQuantity(selectedCancelItem) : 1
+
   return <div className="page-shell account-dashboard">
     <header className="account-dashboard__header">
       <div className="account-dashboard__identity">
@@ -440,14 +694,18 @@ export function AccountPage() {
       {!ordersLoading && !ordersError && orders.length > 0 && <><div className="order-history-filter"><label htmlFor="order-history-status">{t('Filter orders')}</label><select id="order-history-status" value={orderHistoryFilter} onChange={(event) => setOrderHistoryFilter(event.target.value as 'recent' | 'pending' | 'delivered')}><option value="recent">{t('Recent orders')}</option><option value="pending">{t('Pending')} ({orders.filter((order) => order.order_status !== 'delivered').length})</option><option value="delivered">{t('Delivered')} ({orders.filter((order) => order.order_status === 'delivered').length})</option></select><span>{visibleOrders.length} {t('orders')}</span></div>{visibleOrders.length > 0 ? <div className="order-list">
         {visibleOrders.map((order, orderIndex) => {
           const items = itemsByOrder[order.id] ?? []
+          const detail = managementByOrder[order.id]
+          const managedItems = new Map((detail?.items ?? []).map((entry) => [entry.id, entry]))
+          const pendingReports = pendingStockReports(detail)
+          const pendingTakeoverRows = pendingTakeovers(detail)
           const activeItems = items.filter((item) => item.vendor_fulfillment_status !== 'cancelled' && item.delivery_status !== 'cancelled')
           const deliveredCount = activeItems.filter((item) => item.delivery_status === 'delivered' || order.order_status === 'delivered').length
           const open = expandedOrder === order.id
-          const canCancel = ['pending', 'confirmed'].includes(order.order_status)
-            && order.payment_method === 'cod'
-            && order.payment_status === 'pending'
-            && items.length > 0
-            && items.every((item) => ['pending', 'accepted'].includes(item.vendor_fulfillment_status))
+          const directCancel = canDirectlyCancelOrder(order)
+          const canCancel = directCancel && (detail
+            ? detail.items.some((item) => item.can_cancel && item.remaining_quantity > 0)
+            : order.payment_method === 'cod' && order.payment_status === 'pending' && items.length > 0 && items.every((item) => ['pending', 'accepted'].includes(item.vendor_fulfillment_status)))
+          const canRequestCancellation = !directCancel && canRequestOrderCancellation(order)
           return <article className={`order-card${open ? ' is-open' : ''}`} key={order.id}>
             <button type="button" className="order-card__summary" onClick={() => setExpandedOrder(open ? null : order.id)} aria-expanded={open}>
               <div><small className="order-card__serial">#{orderIndex + 1}</small><strong>{order.order_number}</strong><span>{new Date(order.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span></div>
@@ -455,10 +713,26 @@ export function AccountPage() {
               <div className="order-card__total"><strong>{formatPKR(Number(order.total))}</strong><span>{items.length} {items.length === 1 ? t('item') : t('items')} · {deliveredCount} {t('of')} {activeItems.length} {t('items delivered')}</span></div>
             </button>
             {open && <div className="order-card__detail">
+              {managementLoading[order.id] && <LoadingState label={t('Loading order details…')} centered={false} />}
+              {managementErrors[order.id] && <p role="alert" className="form-error">{managementErrors[order.id]} <button type="button" className="text-button" onClick={() => { managementRequested.current.delete(order.id); void loadManagementDetail(order.id) }}>{t('Try again')}</button></p>}
+              {detail && <section className="order-card__delivery-eta" aria-label={t('Confirmation and fulfilment')}>
+                <span className="eyebrow">{t('Confirmation and fulfilment')}</span>
+                <p>{t('Your confirmation')}: <span className={statusClass((detail.customer_confirmation?.status ?? 'pending').replace(/_/g, '-'))}>{t((detail.customer_confirmation?.status ?? 'pending').replace(/_/g, ' '))}</span>{detail.customer_confirmation?.note ? ` — ${detail.customer_confirmation.note}` : ''}</p>
+                {(detail.suborders ?? []).map((suborder) => {
+                  const acceptance = (suborder.acceptance_status ?? 'pending').toLowerCase()
+                  const owner = suborder.owner_key === 'PLATFORM' ? t('JTBazar platform') : suborder.seller_name_snapshot ?? t('Vendor')
+                  return <p key={suborder.id ?? suborder.suborder_number}>
+                    <strong>{owner}</strong> · {suborder.suborder_number}: <span className={statusClass(acceptance)}>{t(acceptance.replace(/_/g, ' '))}</span>
+                    {acceptance === 'declined' && suborder.decline_reason ? ` — ${suborder.decline_reason}` : ''}
+                    {acceptance === 'accepted' && suborder.accepted_at ? ` · ${new Date(suborder.accepted_at).toLocaleString()}` : ''}
+                  </p>
+                })}
+              </section>}
               <ul className="order-line-list">
                 {items.map((item) => {
                   const prepTime = orderItemPreparationLabel(item)
                   const variant = orderItemVariantLabel(item)
+                  const managedItem = managedItems.get(item.id)
                   return <li className="order-line-list__item" key={item.id} style={item.vendor_fulfillment_status === 'cancelled' ? { opacity: 0.55, textDecoration: 'line-through' } : undefined}>
                     <div className="order-line-list__product">
                       <div className="order-line-list__product-main">
@@ -467,6 +741,7 @@ export function AccountPage() {
                           <strong>{item.product_name_snapshot}</strong>
                           {variant && <span>{variant}</span>}
                           <span>{t('Qty')} {orderItemQuantityLabel(item)} · {formatPKR(Number(item.unit_price))} {t('each')}</span>
+                          {managedItem && <span>{t('Remaining')}: {managedItem.remaining_quantity}{managedItem.cancelled_quantity > 0 ? ` · ${t('Cancelled')}: ${managedItem.cancelled_quantity}` : ''}</span>}
                           {item.seller_name_snapshot && <span>{t('Sold by')} {item.seller_name_snapshot}</span>}
                           {prepTime && <span className="order-line-list__prep">{t('Preparation time')}: {prepTime}</span>}
                           <span className={statusClass(item.vendor_fulfillment_status === 'cancelled' ? 'cancelled' : item.delivery_status === 'delivered' || order.order_status === 'delivered' ? 'delivered' : item.delivery_status === 'ready' || item.vendor_fulfillment_status === 'ready' || item.vendor_fulfillment_status === 'ready_for_pickup' || item.vendor_fulfillment_status === 'picked_up' ? 'ready' : 'pending')}>{t(item.vendor_fulfillment_status === 'cancelled' ? 'Cancelled' : item.delivery_status === 'delivered' || order.order_status === 'delivered' ? 'Delivered' : ['ready','ready_for_pickup','picked_up','shipped'].includes(item.delivery_status ?? '') || ['ready','ready_for_pickup','picked_up','shipped'].includes(item.vendor_fulfillment_status) ? 'Ready' : 'Pending')}</span>
@@ -477,6 +752,84 @@ export function AccountPage() {
                   </li>
                 })}
               </ul>
+              {detail && detail.cancellation_requests.length > 0 && <section className="order-card__delivery-eta" aria-label={t('Cancellation requests')}>
+                <span className="eyebrow">{t('Cancellation requests')}</span>
+                {detail.cancellation_requests.map((request) => <p key={request.id}>
+                  <span className={statusClass(request.status)}>{t(request.status.replace(/_/g, ' '))}</span> <span>{request.reason}</span>
+                  {request.decision_note && <span> — {request.decision_note}</span>}
+                  <small>{new Date(request.created_at).toLocaleString()}</small>
+                </p>)}
+              </section>}
+              {detail && pendingReports.length > 0 && <section className="order-card__delivery-eta" aria-label={t('Stock decisions needed')}>
+                <span className="eyebrow">{t('Stock decisions needed')}</span>
+                {pendingReports.map((report) => {
+                  const reportItem = managedItems.get(report.order_item_id)
+                  const draft = stockDecisionDraft?.reportId === report.id ? stockDecisionDraft : null
+                  const busy = submittingDecisionReportId === report.id
+                  return <div key={report.id}>
+                    <p><strong>{reportItem?.product_name_snapshot ?? t('An item in this order')}</strong> · {t('Qty')} {report.quantity} · {report.reason}</p>
+                    <div className="order-card__actions">
+                      <button type="button" className="text-button" disabled={busy} onClick={() => void chooseStockDecision(report, 'remove')}>{t('Remove item')}</button>
+                      <button type="button" className="text-button" disabled={busy} onClick={() => void chooseStockDecision(report, 'replace')}>{t('Replace item')}</button>
+                      <button type="button" className="text-button" disabled={busy} onClick={() => void chooseStockDecision(report, 'wait')}>{t('Wait for restock')}</button>
+                      <button type="button" className="text-button text-button--danger" disabled={busy} onClick={() => void chooseStockDecision(report, 'cancel_all')}>{t('Cancel whole order')}</button>
+                    </div>
+                    {draft && <div className="form-grid">
+                      <div className="form-field form-field--wide"><label htmlFor={`stock-note-${report.id}`}>{t('Note')}</label><textarea id={`stock-note-${report.id}`} rows={2} maxLength={2000} value={draft.note} onChange={(event) => setStockDecisionDraft((current) => current && current.reportId === report.id ? { ...current, note: event.target.value } : current)} disabled={busy} /></div>
+                      {draft.decision === 'wait' && <div className="form-field form-field--wide"><label htmlFor={`stock-eta-${report.id}`}>{t('Expected restock date')} <span>*</span></label><input id={`stock-eta-${report.id}`} type="date" value={draft.restockEta} onChange={(event) => setStockDecisionDraft((current) => current && current.reportId === report.id ? { ...current, restockEta: event.target.value } : current)} required disabled={busy} /></div>}
+                      {draft.decision === 'replace' && <div className="form-field form-field--wide">
+                        {draft.loadingQuote && <p>{t('Loading the server price…')}</p>}
+                        {!draft.loadingQuote && draft.quote && <>
+                          <p>{t('Quoted price')}: <strong>{formatPKR(Number(draft.quote.unit_price))} {draft.quote.currency}</strong>{draft.quote.sku ? ` · SKU: ${draft.quote.sku}` : ''}</p>
+                          <label className="checkout-save-address"><input type="checkbox" checked={draft.acceptingPrice} onChange={(event) => setStockDecisionDraft((current) => current && current.reportId === report.id ? { ...current, acceptingPrice: event.target.checked } : current)} disabled={busy} /> {t('I accept this quoted price')}</label>
+                        </>}
+                        {!draft.loadingQuote && !draft.quote && <p className="form-error">{t('The replacement price could not be loaded.')}</p>}
+                      </div>}
+                      <div className="order-card__actions"><button type="button" className="button button--dark" disabled={busy || draft.loadingQuote || (draft.decision === 'replace' && !draft.quote)} onClick={() => void submitStockDecision()}>{busy ? t('Submitting…') : t('Submit decision')}</button><button type="button" className="text-button" disabled={busy} onClick={() => setStockDecisionDraft(null)}>{t('Cancel')}</button></div>
+                    </div>}
+                  </div>
+                })}
+              </section>}
+              {detail && pendingTakeoverRows.length > 0 && <section className="order-card__delivery-eta" aria-label={t('Platform change approvals')}>
+                <span className="eyebrow">{t('Platform change approvals')}</span>
+                {pendingTakeoverRows.map((takeover) => {
+                  const item = managedItems.get(takeover.order_item_id)
+                  const draft = takeoverDecisionDraft?.takeoverId === takeover.id ? takeoverDecisionDraft : null
+                  const busy = submittingTakeoverId === takeover.id
+                  return <div key={takeover.id}>
+                    <p><strong>{item?.product_name_snapshot ?? t('An item in this order')}</strong> · {t('Qty')} {takeover.quantity} · {t('Current price')} {formatPKR(Number(takeover.original_unit_price))} → {t('Proposed price')} <strong>{formatPKR(Number(takeover.approved_unit_price))}</strong></p>
+                    <p>{t('Reason')}: {takeover.reason}</p>
+                    <p>{t('Confirmed source')}: {takeover.source_reference}{takeover.source_product_id ? ` · ${takeover.source_product_id}` : ''}</p>
+                    <p>{t('Sourcing cost')}: {formatPKR(Number(takeover.sourcing_cost))} · {t('Margin')}: {formatPKR(Number(takeover.margin))}</p>
+                    {(takeover.specification_changed || takeover.price_changed) && <p className="form-help">{t('The product, specification or payable price changes. Nothing is charged until you approve.')}</p>}
+                    <div className="order-card__actions">
+                      <button type="button" className="text-button" disabled={busy} onClick={() => setTakeoverDecisionDraft({ takeoverId: takeover.id, decision: 'approve', note: '', idempotencyKey: localIdempotencyKey() })}>{t('Approve disclosed change')}</button>
+                      <button type="button" className="text-button text-button--danger" disabled={busy} onClick={() => setTakeoverDecisionDraft({ takeoverId: takeover.id, decision: 'decline', note: '', idempotencyKey: localIdempotencyKey() })}>{t('Decline change')}</button>
+                    </div>
+                    {draft && <div className="form-grid">
+                      <div className="form-field form-field--wide"><label htmlFor={`takeover-note-${takeover.id}`}>{t('Note')}</label><textarea id={`takeover-note-${takeover.id}`} rows={2} maxLength={1000} value={draft.note} onChange={(event) => setTakeoverDecisionDraft((current) => current && current.takeoverId === takeover.id ? { ...current, note: event.target.value } : current)} disabled={busy} /></div>
+                      <div className="order-card__actions"><button type="button" className="button button--dark" disabled={busy} onClick={() => void submitTakeoverDecision()}>{busy ? t('Submitting…') : t(draft.decision === 'approve' ? 'Approve change' : 'Decline change')}</button><button type="button" className="text-button" disabled={busy} onClick={() => setTakeoverDecisionDraft(null)}>{t('Cancel')}</button></div>
+                    </div>}
+                  </div>
+                })}
+              </section>}
+              {detail && (detail.platform_takeovers ?? []).some((takeover) => !pendingTakeoverRows.some((pending) => pending.id === takeover.id)) && <section className="order-card__delivery-eta" aria-label={t('Platform takeover history')}>
+                <span className="eyebrow">{t('Platform takeover history')}</span>
+                {(detail.platform_takeovers ?? []).filter((takeover) => !pendingTakeoverRows.some((pending) => pending.id === takeover.id)).map((takeover) => {
+                  const item = managedItems.get(takeover.order_item_id)
+                  return <p key={takeover.id}>
+                    <span className={statusClass(takeover.status.replace(/_/g, '-'))}>{t(takeover.status.replace(/_/g, ' '))}</span> · {item?.product_name_snapshot ?? takeover.order_item_id} · {formatPKR(Number(takeover.approved_unit_price))}
+                    {takeover.customer_decision_note ? ` — ${takeover.customer_decision_note}` : ''}
+                  </p>
+                })}
+              </section>}
+              {detail && detail.timeline.length > 0 && <section className="order-card__delivery-eta" aria-label={t('Order timeline')}>
+                <span className="eyebrow">{t('Order timeline')}</span>
+                {detail.timeline.slice(-6).map((event, index) => <p key={event.id ?? `${event.created_at}-${index}`}>
+                  <small>{new Date(event.created_at).toLocaleString()}</small> · <span className={statusClass((event.action ?? event.status ?? 'pending').replace(/_/g, '-'))}>{t((event.action ?? event.status ?? event.event_type ?? event.type ?? 'update').replace(/_/g, ' '))}</span> · <span>{timelineEventText(event)}</span>
+                  {event.note && <span> — {event.note}</span>}
+                </p>)}
+              </section>}
               <div className="order-card__meta">
                 {order.expected_delivery_date && order.delivery_timing_confirmed_at && <div className="order-card__delivery-eta"><span className="eyebrow">{t('Confirmed delivery schedule')}</span><p><strong>{formatDeliveryDate(order.expected_delivery_date)}</strong></p>{order.delivery_window_start && order.delivery_window_end && <p>{formatDeliveryTime(order.delivery_window_start)} – {formatDeliveryTime(order.delivery_window_end)}</p>}{order.delivery_note && <p>{order.delivery_note}</p>}<small>{t('This is the delivery time confirmed by JTBazar.')}</small></div>}
                 <div className="order-card__delivery"><span className="eyebrow"><MapPin size={13} /> {t('Delivery address')}</span><p><strong>{order.customer_name}</strong> · {order.customer_phone}</p><p>{addressSummary(order.shipping_address_snapshot) || t('Address on file')}</p>{order.delivery_location_name && <p className="order-card__location-name"><MapPin size={13} /> {order.delivery_location_name}</p>}{typeof (order.shipping_address_snapshot as Record<string, unknown> | null)?.delivery_instructions === 'string' && <p><strong>{t('Delivery instructions')}:</strong> {(order.shipping_address_snapshot as Record<string, string>).delivery_instructions}</p>}</div>
@@ -491,7 +844,7 @@ export function AccountPage() {
                   {deliveryOtpLoadingOrder === order.id ? t('Sending…') : deliveryOtps[order.id] ? t('Send a new code') : t('Email delivery code')}
                 </button>
               </section>}
-              <div className="order-card__actions"><Link to={`/order-confirmation/${order.order_number}`} className="text-button">{t('View confirmation')}</Link><button type="button" className="text-button" onClick={() => openCase(order, null)}>{t('Report an order issue')}</button>{canCancel && <button type="button" className="text-button text-button--danger" onClick={() => void cancelOrder(order)} disabled={cancellingOrderId === order.id}><XCircle size={14} /> {t(cancellingOrderId === order.id ? 'Cancelling…' : 'Cancel order')}</button>}</div>
+              <div className="order-card__actions"><Link to={`/order-confirmation/${order.order_number}`} className="text-button">{t('View confirmation')}</Link><button type="button" className="text-button" onClick={() => openCase(order, null)}>{t('Report an order issue')}</button>{canCancel && <button type="button" className="text-button text-button--danger" onClick={() => openCancelDialog(order)}><XCircle size={14} /> {t('Cancel order')}</button>}{canRequestCancellation && <button type="button" className="text-button text-button--danger" onClick={() => openCancelDialog(order)}><XCircle size={14} /> {t('Request cancellation')}</button>}</div>
               {order.order_status === 'delivered' && <div className="order-card__review-actions" aria-label={t('Write a review')}>
                 {items.filter((item, index, all) => item.product_id && all.findIndex((candidate) => candidate.product_id === item.product_id) === index).map((item) => <ReviewComposer key={item.product_id} kind="product" targetId={item.product_id!} compact />)}
                 {[...new Set(items.map((item) => item.seller_id).filter((sellerId): sellerId is string => Boolean(sellerId)))].map((sellerId) => <ReviewComposer key={`seller-${sellerId}`} kind="seller" targetId={sellerId} compact />)}
@@ -570,5 +923,24 @@ export function AccountPage() {
       </div>}
       {!caseTarget && orders.length > 0 && <p className="account-panel__hint"><AlertCircle size={14} /> {t('To open a new case, expand an order in the Orders tab and choose an item.')}</p>}
     </section>}
+
+    {cancelTarget && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !cancellingOrderId) setCancelTarget(null) }}>
+      <section className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="cancel-order-dialog-title">
+        <header className="review-dialog__header">
+          <div><span className="eyebrow">{t(cancelTarget.order_number)}</span><h3 id="cancel-order-dialog-title">{t(canDirectlyCancelOrder(cancelTarget) ? 'Cancel this order' : 'Request a cancellation')}</h3></div>
+          <button type="button" className="review-dialog__close" aria-label={t('Close cancellation form')} onClick={() => setCancelTarget(null)} disabled={Boolean(cancellingOrderId)}><X size={20} /></button>
+        </header>
+        <form className="review-dialog__form" onSubmit={submitCancellation}>
+          <p className="form-help">{t(canDirectlyCancelOrder(cancelTarget) ? 'You can cancel the whole order or one item before fulfilment starts.' : 'After confirmation, send a reasoned request for marketplace review.')}</p>
+          <div className="form-field form-field--wide"><label htmlFor="cancel-scope">{t('What should be cancelled?')}</label><select id="cancel-scope" value={cancelScope} onChange={(event) => setCancelScope(event.target.value as 'all' | 'item')}><option value="all">{t('Whole order')}</option><option value="item" disabled={cancelDialogItems.length === 0}>{t('One item')}</option></select></div>
+          {cancelScope === 'item' && <>
+            <div className="form-field form-field--wide"><label htmlFor="cancel-item">{t('Product')} <span>*</span></label><select id="cancel-item" value={cancelItemId} onChange={(event) => setCancelItemId(event.target.value)} required><option value="">{t('Select a product')}</option>{cancelDialogItems.map((item) => <option key={item.id} value={item.id}>{item.product_name_snapshot} · {t('Remaining')} {itemRemainingQuantity(item)}</option>)}</select></div>
+            <div className="form-field form-field--wide"><label htmlFor="cancel-quantity">{t('Quantity')} <span>*</span></label><input id="cancel-quantity" type="number" min={1} max={maxCancelQuantity} value={cancelQuantity} onChange={(event) => setCancelQuantity(Number(event.target.value))} required /></div>
+          </>}
+          <div className="form-field form-field--wide"><label htmlFor="cancel-reason">{t('Reason')} {!canDirectlyCancelOrder(cancelTarget) && <span>*</span>}</label><textarea id="cancel-reason" rows={3} maxLength={2000} value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} required={!canDirectlyCancelOrder(cancelTarget)} placeholder={t('Tell us why you need to cancel.')} /></div>
+          <div className="dialog-actions"><button type="submit" className="button button--dark" disabled={Boolean(cancellingOrderId)}>{t(cancellingOrderId ? 'Submitting…' : canDirectlyCancelOrder(cancelTarget) ? 'Confirm cancellation' : 'Send cancellation request')}</button><button type="button" className="button button--outline" onClick={() => setCancelTarget(null)} disabled={Boolean(cancellingOrderId)}>{t('Keep order')}</button></div>
+        </form>
+      </section>
+    </div>}
   </div>
 }

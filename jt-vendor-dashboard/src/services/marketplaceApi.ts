@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut, ApiRequestError } from '../lib/apiClient'
+import { apiDelete, apiGet, apiPatch, apiPost, ApiRequestError } from '../lib/apiClient'
 import { applyVendorSession, completeGoogleCallback, startVendorGoogleRedirect, type GoogleBridgeResult } from '../lib/authService'
 import { getSession } from '../lib/authSession'
 import { fileToBase64, getVendorSignedFileUrl, publicFileUrl, removeVendorFile, uploadVendorFile } from '../lib/upload'
@@ -184,6 +184,18 @@ export async function markVendorNotificationsRead(_userId?: string): Promise<voi
 export async function listVendorPromotions(_sellerId?: string): Promise<VendorPromotion[]> {
   const response = await apiGet<{ promotions: VendorPromotion[] }>('/vendor/promotions')
   return response.promotions
+}
+
+export type VendorBannerRequest = Record<string, any>
+export async function listVendorBannerRequests(): Promise<VendorBannerRequest[]> {
+  const response = await apiGet<{ requests: VendorBannerRequest[] }>('/vendor/banner-requests')
+  return response.requests
+}
+export async function createVendorBannerRequest(input: Record<string, unknown>): Promise<void> {
+  await apiPost('/vendor/banner-requests', input)
+}
+export async function reviseVendorBannerRequest(id: string, input: Record<string, unknown>): Promise<void> {
+  await apiPatch(`/vendor/banner-requests/${encodeURIComponent(id)}`, input)
 }
 
 export async function uploadVendorPromotionImage(file: File): Promise<{ path: string; url: string }> {
@@ -380,12 +392,255 @@ export async function setProductStockBulk(
   })
 }
 
+/**
+ * Compatibility path only. The backend delegates this legacy order-level route
+ * to the guarded Suborder handover service; new callers should use
+ * markVendorSuborderReady instead.
+ */
 export async function markOrderReady(orderId: string, note?: string) {
   const response = await apiPost<{ pickup_status: string }>(`/vendor/orders/${encodeURIComponent(orderId)}/ready`, {
     note: note?.trim() || null,
   })
   if (!response.pickup_status) throw new Error('Order could not be marked ready for pickup.')
   return response.pickup_status
+}
+
+/* ------------------------------------------------------------------ */
+/* Suborder order management                                           */
+/* ------------------------------------------------------------------ */
+
+// The vendor Suborder endpoint caps pages at 50; keep a familiar page size.
+export const VENDOR_SUBORDERS_PAGE_SIZE = 20
+
+export type VendorSuborderWorkflow = 'food' | 'commerce'
+export type VendorSuborderTransitionTarget = 'accepted' | 'processing' | 'ready_for_dispatch'
+
+export type VendorSuborderItem = {
+  id: string
+  suborder_id: string
+  product_id: string
+  product_name_snapshot: string
+  sku_snapshot: string | null
+  quantity: number
+  remaining_quantity: number
+  cancelled_quantity: number
+  unit_price: number
+  gross_line_total: number
+  discount_amount: number
+  line_total: number
+  vendor_fulfillment_status: string
+  delivery_status: string | null
+  pickup_status: string | null
+  stock_unavailable_at: string | null
+  stock_arranged_deadline_at: string | null
+  stock_unavailable_note: string | null
+  vendor_note: string | null
+  workflow: VendorSuborderWorkflow
+}
+
+export type VendorSuborder = {
+  id: string
+  suborder_number: string
+  owner_type: string
+  owner_key: string
+  seller_name_snapshot: string
+  fulfillment_status: string
+  acceptance_status: string
+  accepted_at: string | null
+  acceptance_note: string | null
+  decline_reason: string | null
+  workflow: VendorSuborderWorkflow
+  item_subtotal: number
+  discount_amount: number
+  delivery_fee_allocated: number
+  cod_expected_amount: number
+  total: number
+  item_count: number
+  pickup_status: string | null
+  order: {
+    id: string
+    order_number: string | null
+    created_at: string | null
+  }
+  items: VendorSuborderItem[]
+}
+
+export type VendorSuborderListResponse = {
+  suborders: VendorSuborder[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export type VendorSuborderTimelineEntry = {
+  id: string
+  action: string
+  actor_role: string | null
+  previous_status: string | null
+  new_status: string | null
+  reason: string | null
+  created_at: string
+}
+
+export type VendorSuborderStockReport = {
+  id: string
+  order_item_id: string
+  quantity: number
+  reason: string
+  status: string
+  customer_decision: string | null
+  decision_note: string | null
+  decided_at: string | null
+}
+
+export type VendorSuborderDetailResponse = {
+  suborder: VendorSuborder
+  timeline: VendorSuborderTimelineEntry[]
+  stock_reports: VendorSuborderStockReport[]
+}
+
+export type VendorSuborderActionResponse = {
+  suborder_id: string
+  status: string
+  acceptance_status?: string | null
+  decline_reason?: string | null
+  pickup_status?: string | null
+}
+
+export type VendorSuborderStockReportResponse = {
+  replayed: boolean
+  report: {
+    id: string
+    status: string
+    quantity: number
+    reason: string
+  }
+}
+
+export function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `vendor-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function suborderActionPayload(input: { note?: string; idempotencyKey?: string }) {
+  const payload: { note?: string; idempotency_key: string } = {
+    idempotency_key: input.idempotencyKey || createIdempotencyKey(),
+  }
+  const note = input.note?.trim()
+  if (note) payload.note = note.slice(0, 1000)
+  return payload
+}
+
+/** Ownership of each Suborder is verified by the backend on every call. */
+export async function listVendorSuborders(options: {
+  page?: number
+  pageSize?: number
+  search?: string
+  status?: string
+  workflow?: VendorSuborderWorkflow | 'all'
+} = {}): Promise<VendorSuborderListResponse> {
+  const pageSize = Math.max(1, Math.min(50, options.pageSize ?? VENDOR_SUBORDERS_PAGE_SIZE))
+  const page = Math.max(0, Math.floor(options.page ?? 0))
+  const params = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+    search: options.search?.trim() ?? '',
+    status: options.status && options.status !== 'all' ? options.status : 'all',
+    workflow: options.workflow ?? 'all',
+  })
+  return apiGet<VendorSuborderListResponse>(`/vendor/suborders?${params.toString()}`)
+}
+
+export async function getVendorSuborder(suborderId: string): Promise<VendorSuborderDetailResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  return apiGet<VendorSuborderDetailResponse>(`/vendor/suborders/${encodeURIComponent(suborderId)}`)
+}
+
+export async function transitionVendorSuborder(
+  suborderId: string,
+  input: { target: VendorSuborderTransitionTarget; note?: string; idempotencyKey?: string },
+): Promise<VendorSuborderActionResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  return apiPost<VendorSuborderActionResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/transition`,
+    { ...suborderActionPayload(input), target: input.target },
+  )
+}
+
+export async function acceptVendorSuborder(
+  suborderId: string,
+  input: { note?: string; idempotencyKey?: string } = {},
+): Promise<VendorSuborderActionResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  return apiPost<VendorSuborderActionResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/accept`,
+    suborderActionPayload(input),
+  )
+}
+
+export async function declineVendorSuborder(
+  suborderId: string,
+  input: { reason: string; idempotencyKey?: string },
+): Promise<VendorSuborderActionResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  const reason = input.reason.trim()
+  if (reason.length < 3) throw new Error('Add a decline reason of at least 3 characters.')
+  return apiPost<VendorSuborderActionResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/decline`,
+    { reason: reason.slice(0, 1000), idempotency_key: input.idempotencyKey || createIdempotencyKey() },
+  )
+}
+
+export async function startVendorSuborderProcessing(
+  suborderId: string,
+  input: { note?: string; idempotencyKey?: string } = {},
+): Promise<VendorSuborderActionResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  return apiPost<VendorSuborderActionResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/processing`,
+    suborderActionPayload(input),
+  )
+}
+
+/** Preferred handover path; the backend also creates the vendor pickup record. */
+export async function markVendorSuborderReady(
+  suborderId: string,
+  input: { note?: string; idempotencyKey?: string } = {},
+): Promise<VendorSuborderActionResponse> {
+  if (!suborderId) throw new Error('Suborder could not be identified.')
+  return apiPost<VendorSuborderActionResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/ready`,
+    suborderActionPayload(input),
+  )
+}
+
+export async function reportVendorSuborderStock(
+  suborderId: string,
+  input: { orderItemId: string; quantity?: number; reason: string; idempotencyKey?: string },
+): Promise<VendorSuborderStockReportResponse> {
+  if (!suborderId || !input.orderItemId) throw new Error('Select an item before reporting unavailable stock.')
+  const reason = input.reason.trim()
+  if (reason.length < 3) throw new Error('Add a reason of at least 3 characters before reporting unavailable stock.')
+  const payload: { order_item_id: string; quantity?: number; reason: string; idempotency_key: string } = {
+    order_item_id: input.orderItemId,
+    reason: reason.slice(0, 500),
+    idempotency_key: input.idempotencyKey || createIdempotencyKey(),
+  }
+  if (input.quantity != null) {
+    if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 99) {
+      throw new Error('Quantity must be a whole number between 1 and 99.')
+    }
+    payload.quantity = input.quantity
+  }
+  return apiPost<VendorSuborderStockReportResponse>(
+    `/vendor/suborders/${encodeURIComponent(suborderId)}/stock-report`,
+    payload,
+  )
+}
+
+export async function markVendorNotificationRead(notificationId: string): Promise<void> {
+  if (!notificationId) return
+  await apiPost(`/customer/notifications/${encodeURIComponent(notificationId)}/read`)
 }
 
 export async function replyToCase(id: string, sellerResponse: string) {
@@ -427,6 +682,7 @@ export async function createVendorProduct(input: {
 
 export interface VendorVariantInput {
   id?: string | null
+  updated_at?: string | null
   option_label: string
   option_value: string
   sku?: string | null
@@ -447,31 +703,73 @@ export async function listVendorProductVariants(productId: string): Promise<Vend
   }))
 }
 
-export async function saveVendorProductVariants(productId: string, variants: VendorVariantInput[]) {
+function validateVariantInput(variant: VendorVariantInput) {
+  const label = variant.option_label.trim()
+  const value = variant.option_value.trim()
+  if (!label || !value) throw new Error('Every variant needs an option name and value.')
+  if (!Number.isInteger(variant.quantity) || variant.quantity < 0) throw new Error('Variant stock must be a whole number of zero or more.')
+  if (variant.price_override !== null && (!Number.isFinite(variant.price_override) || variant.price_override < 0)) throw new Error('Enter a valid variant price.')
+  return {
+    option_label: label,
+    option_value: value,
+    sku: variant.sku?.trim() || null,
+    price_override: variant.price_override,
+    attributes: variant.attributes ?? {},
+    image_url: variant.image_url ?? null,
+    quantity: variant.quantity,
+  }
+}
+
+type SavedVariant = { id: string; updated_at: string | null }
+
+async function createVendorVariant(productId: string, variant: VendorVariantInput): Promise<SavedVariant> {
+  return apiPost<SavedVariant>(
+    `/vendor/products/${encodeURIComponent(productId)}/variants`,
+    validateVariantInput(variant),
+  )
+}
+
+async function updateVendorVariant(productId: string, variant: VendorVariantInput): Promise<SavedVariant> {
+  return apiPatch<SavedVariant>(
+    `/vendor/products/variants/${encodeURIComponent(String(variant.id))}`,
+    { ...validateVariantInput(variant), product_id: productId, expected_updated_at: variant.updated_at ?? null },
+  )
+}
+
+export async function deactivateVendorVariant(productId: string, variantId: string, updatedAt?: string | null) {
+  await apiPatch(`/vendor/products/variants/${encodeURIComponent(variantId)}/deactivate`, {
+    product_id: productId,
+    expected_updated_at: updatedAt ?? null,
+  })
+}
+
+/** Saves only the variants the vendor actually edited; omitted variants are untouched. */
+export async function saveVendorProductVariants(
+  productId: string,
+  variants: VendorVariantInput[],
+  removedVariants: VendorVariantInput[] = [],
+): Promise<VendorVariantInput[]> {
   if (variants.length > 100) throw new Error('A product can have no more than 100 variants.')
   const seen = new Set<string>()
   for (const variant of variants) {
-    const label = variant.option_label.trim()
-    const value = variant.option_value.trim()
-    const key = `${label.toLocaleLowerCase()}::${value.toLocaleLowerCase()}`
-    if (!label || !value) throw new Error('Every variant needs an option name and value.')
+    const key = `${variant.option_label.trim().toLocaleLowerCase()}::${variant.option_value.trim().toLocaleLowerCase()}`
     if (seen.has(key)) throw new Error('Duplicate variant option and value. Please make each variant unique.')
     seen.add(key)
-    if (!Number.isInteger(variant.quantity) || variant.quantity < 0) throw new Error('Variant stock must be a whole number of zero or more.')
-    if (variant.price_override !== null && (!Number.isFinite(variant.price_override) || variant.price_override < 0)) throw new Error('Enter a valid variant price.')
+    validateVariantInput(variant)
   }
-  await apiPut(`/vendor/products/${encodeURIComponent(productId)}/variants`, {
-    variants: variants.map((variant) => ({
-      id: variant.id && !variant.id.startsWith('new-') ? variant.id : null,
-      option_label: variant.option_label.trim(),
-      option_value: variant.option_value.trim(),
-      sku: variant.sku?.trim() || null,
-      price_override: variant.price_override,
-      attributes: variant.attributes ?? {},
-      image_url: variant.image_url ?? null,
-      quantity: variant.quantity,
-    })),
-  })
+  const saved: VendorVariantInput[] = []
+  for (const variant of variants) {
+    const isExisting = Boolean(variant.id && !variant.id.startsWith('new-'))
+    const result = isExisting
+      ? await updateVendorVariant(productId, variant)
+      : await createVendorVariant(productId, variant)
+    saved.push({ ...variant, id: result.id, updated_at: result.updated_at })
+  }
+  for (const variant of removedVariants) {
+    if (!variant.id || variant.id.startsWith('new-')) continue
+    await deactivateVendorVariant(productId, variant.id, variant.updated_at)
+  }
+  return saved
 }
 
 export async function updateVendorProduct(productId: string, input: {

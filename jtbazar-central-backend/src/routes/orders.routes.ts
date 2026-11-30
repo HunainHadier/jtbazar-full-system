@@ -1,26 +1,43 @@
-import { randomUUID } from 'node:crypto';
 import {
-  CampaignStatus,
   DeliveryStatus,
   DriverAssignmentStatus,
-  InventoryMovementType,
-  NotificationAudience,
-  NotificationKind,
-  OrderSource,
   OrderStatus,
   OutboxChannel,
   PaymentMethod,
   PaymentStatus,
-  PublicationStatus,
   ReviewStatus,
   ReviewTarget,
   CaseKind,
   CaseStatus,
-  ModerationStatus,
+  ConfirmationStatus,
+  StockReportDecision,
 } from '@prisma/client';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { prisma } from '../config/database';
+import {
+  assertReplayFingerprint,
+  checkoutFingerprint,
+  executeCheckout,
+  isIdempotencyUniqueError,
+  newOrderNumber,
+  replayResponse,
+  type CheckoutBody,
+} from '../modules/checkout/checkout.service';
+import {
+  issueDeliveryQuote,
+  resolveDeliveryPricing,
+  type DeliveryQuoteResponse,
+} from '../modules/checkout/deliveryQuote';
+import { apiMoney } from '../modules/checkout/money';
+import {
+  applyCancellation,
+  createCancellationRequest,
+  decideOutOfStock,
+  decidePlatformTakeover,
+  getReplacementQuote,
+  type Actor,
+} from '../modules/orderManagement/orderManagement.service';
 import { requireAuth } from '../middleware/auth';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
@@ -28,11 +45,6 @@ import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 router.use(requireAuth);
-
-function money(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
-}
 
 function iso(value: Date | null): string | null {
   return value ? value.toISOString() : null;
@@ -47,18 +59,29 @@ function json(value: unknown): unknown {
   }
 }
 
+function asNumber(value: unknown): number | null {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 const addressSchema = z.object({
-  recipient_name: z.string().max(150).optional(),
-  phone: z.string().max(32).optional(),
-  address_line_1: z.string().max(240).optional(),
-  address_line_2: z.string().max(240).nullable().optional(),
-  city: z.string().max(120).optional(),
-  province: z.string().max(120).nullable().optional(),
-  postal_code: z.string().max(32).nullable().optional(),
-  delivery_instructions: z.string().max(500).nullable().optional(),
-  location_label: z.string().max(60).nullable().optional(),
+  recipient_name: z.string().trim().min(1).max(150),
+  phone: z.string().trim().min(1).max(32),
+  address_line_1: z.string().trim().min(1).max(240),
+  address_line_2: z.string().trim().max(240).nullable().optional(),
+  city: z.string().trim().min(1).max(120),
+  province: z.string().trim().max(120).nullable().optional(),
+  postal_code: z.string().trim().max(32).nullable().optional(),
+  delivery_instructions: z.string().trim().max(500).nullable().optional(),
+  location_label: z.string().trim().max(60).nullable().optional(),
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
+});
+
+const checkoutLineSchema = z.object({
+  product_id: z.string().uuid(),
+  variant_id: z.string().uuid().nullable().optional(),
+  quantity: z.number().int().min(1).max(99),
 });
 
 const placeOrderSchema = z.object({
@@ -67,12 +90,13 @@ const placeOrderSchema = z.object({
     customer_phone: z.string().trim().regex(/^(?:03\d{9}|\+923\d{9})$/, 'Enter exactly 03001234567 or +923001234567.'),
     customer_email: z.email().nullable().optional(),
     shipping_address: addressSchema,
-    items: z.array(z.object({
-      product_id: z.string().uuid(),
-      variant_id: z.string().uuid().nullable().optional(),
-      quantity: z.number().int().min(1).max(99),
-    })).min(1).max(50),
+    address_id: z.string().uuid().optional(),
+    items: z.array(checkoutLineSchema).min(1).max(50),
+    expected_lines: z.array(checkoutLineSchema.extend({
+      unit_price: z.number().min(0).nullable().optional(),
+    })).max(50).optional(),
     idempotency_key: z.string().trim().min(8).max(120),
+    delivery_quote_token: z.string().trim().max(2000).optional(),
     customer_note: z.string().trim().max(1000).nullable().optional(),
     delivery_lat: z.number().min(-90).max(90).nullable().optional(),
     delivery_lng: z.number().min(-180).max(180).nullable().optional(),
@@ -86,224 +110,21 @@ const placeOrderSchema = z.object({
   }),
 });
 
-function asNumber(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const radians = (value: number) => (value * Math.PI) / 180;
-  const dLat = radians(lat2 - lat1);
-  const dLng = radians(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.asin(Math.sqrt(a));
-}
-
-interface DeliveryQuote {
-  distance_km: number | null;
-  delivery_fee: number;
-  pricing_mode: 'standard' | 'distance';
-  currency: 'PKR';
-}
-
-async function isFreeDeliveryEnabled(): Promise<boolean> {
-  const setting = await prisma.appSetting.findUnique({ where: { key: 'store.free_delivery_enabled' } });
-  return setting?.value === true;
-}
-
-/**
- * Equivalent of the legacy get_delivery_fee_quote RPC. Distance slabs are kept
- * in AppSetting instead of a duplicate delivery_pricing_settings table.
- */
-async function deliveryQuote(lat: number | null, lng: number | null): Promise<DeliveryQuote> {
-  let standardFee = 250;
-  const [feeSetting, pricing] = await Promise.all([
-    prisma.appSetting.findUnique({ where: { key: 'store.delivery_fee' } }),
-    prisma.appSetting.findUnique({ where: { key: 'store.delivery_pricing' } }),
-  ]);
-  standardFee = money(asNumber(feeSetting?.value) ?? 250);
-
-  const pricingValue = pricing?.value;
-  if (
-    lat !== null &&
-    lng !== null &&
-    pricingValue &&
-    typeof pricingValue === 'object' &&
-    !Array.isArray(pricingValue)
-  ) {
-    const record = pricingValue as Record<string, unknown>;
-    const originLat = asNumber(record.origin_lat ?? record.originLat);
-    const originLng = asNumber(record.origin_lng ?? record.originLng);
-    const slabs = Array.isArray(record.slabs) ? record.slabs : [];
-    if (
-      originLat !== null &&
-      originLng !== null &&
-      originLat >= -90 && originLat <= 90 &&
-      originLng >= -180 && originLng <= 180 &&
-      slabs.length > 0
-    ) {
-      const km = haversineKm(originLat, originLng, lat, lng);
-      const parsedSlabs = slabs
-        .map((slab) => {
-          if (!slab || typeof slab !== 'object') return null;
-          const entry = slab as Record<string, unknown>;
-          const maxKm = asNumber(entry.max_km ?? entry.maxKm);
-          const fee = asNumber(entry.fee);
-          return maxKm !== null && fee !== null ? { maxKm, fee } : null;
-        })
-        .filter((slab): slab is { maxKm: number; fee: number } => slab !== null)
-        .sort((a, b) => a.maxKm - b.maxKm);
-      if (parsedSlabs.length > 0) {
-        const matched = parsedSlabs.find((slab) => km <= slab.maxKm) ?? parsedSlabs[parsedSlabs.length - 1];
-        return {
-          distance_km: money(km),
-          delivery_fee: money(matched.fee),
-          pricing_mode: 'distance',
-          currency: 'PKR',
-        };
-      }
-    }
-  }
-
-  return { distance_km: null, delivery_fee: standardFee, pricing_mode: 'standard', currency: 'PKR' };
-}
-
 router.get('/delivery-quote', asyncHandler(async (req, res) => {
   const lat = req.query.lat === undefined ? null : Number(req.query.lat);
   const lng = req.query.lng === undefined ? null : Number(req.query.lng);
-  if ((lat !== null && !Number.isFinite(lat)) || (lng !== null && !Number.isFinite(lng))) {
+  if (
+    (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+    (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) ||
+    (lat === null) !== (lng === null)
+  ) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Delivery coordinates are not valid.');
   }
-  res.json(await deliveryQuote(lat, lng));
+
+  const pricing = await resolveDeliveryPricing(prisma, lat, lng);
+  const response: DeliveryQuoteResponse = issueDeliveryQuote(req.auth!.userId, pricing, lat, lng);
+  res.json(response);
 }));
-
-interface PricedLine {
-  productId: string;
-  variantId: string | null;
-  sellerId: string | null;
-  sellerName: string | null;
-  name: string;
-  sku: string | null;
-  variantLabel: unknown;
-  productSnapshot: unknown;
-  quantity: number;
-  unitPrice: number;
-  lineTotal: number;
-}
-
-async function priceLines(userId: string, items: Array<{ product_id: string; variant_id?: string | null; quantity: number }>): Promise<PricedLine[]> {
-  const productIds = [...new Set(items.map((item) => item.product_id))];
-  const variantIds = [...new Set(items.map((item) => item.variant_id).filter((id): id is string => Boolean(id)))];
-  const now = new Date();
-
-  const [products, variants, inventories, campaigns] = await Promise.all([
-    prisma.product.findMany({
-      where: { id: { in: productIds } },
-      include: { seller: { select: { id: true, shopName: true } } },
-    }),
-    variantIds.length
-      ? prisma.productVariant.findMany({ where: { id: { in: variantIds } } })
-      : Promise.resolve([]),
-    prisma.inventory.findMany({
-      where: {
-        OR: [
-          { productId: { in: productIds }, variantId: null },
-          { productId: { in: productIds }, variantId: { in: variantIds } },
-        ],
-      },
-    }),
-    prisma.productCampaign.findMany({
-      where: {
-        status: CampaignStatus.ACTIVE,
-        items: { some: { productId: { in: productIds } } },
-        AND: [
-          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
-          { OR: [{ endsAt: null }, { endsAt: { gte: now } }] },
-        ],
-      },
-      include: { items: true },
-    }),
-  ]);
-
-  const productById = new Map(products.map((row) => [row.id, row]));
-  const variantById = new Map(variants.map((row) => [row.id, row]));
-  const inventoryByKey = new Map(inventories.map((row) => [`${row.productId}|${row.variantId ?? ''}`, row.quantity]));
-
-  const priced: PricedLine[] = [];
-  for (const item of items) {
-    const product = productById.get(item.product_id);
-    if (!product) throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'One or more products are no longer available.');
-    if (
-      product.publicationStatus !== PublicationStatus.PUBLISHED ||
-      product.moderationStatus !== ModerationStatus.APPROVED ||
-      product.vendorHidden
-    ) {
-      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'One or more products are no longer available.');
-    }
-    const ownSeller = await prisma.sellerProfile.findUnique({ where: { userId }, select: { id: true } });
-    if (ownSeller && product.sellerId === ownSeller.id) {
-      throw new ApiError(400, 'OWN_PRODUCT', 'You cannot purchase your own product.');
-    }
-
-    const variant = item.variant_id ? variantById.get(item.variant_id) : null;
-    if (item.variant_id && (!variant || variant.productId !== product.id || !variant.isActive)) {
-      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'A selected product option is no longer available.');
-    }
-
-    const stockKey = `${product.id}|${item.variant_id ?? ''}`;
-    const stock = inventoryByKey.get(stockKey);
-    const dailyAvailable = product.isDailyItem ? Math.min(product.dailyAvailableQuantity, stock ?? 0) : stock;
-    if (product.trackInventory && (dailyAvailable === undefined || dailyAvailable < item.quantity)) {
-      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Stock changed while you were checking out. Review your cart and try again.');
-    }
-    if (product.isDailyItem && product.dailyStatus !== 'AVAILABLE') {
-      throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Stock changed while you were checking out. Review your cart and try again.');
-    }
-
-    const baseUnit = money(variant?.priceOverride ?? product.price);
-    const productDiscount = money(product.discountPercent);
-    let bestLineTotal = money(baseUnit * (1 - productDiscount / 100) * item.quantity);
-
-    for (const campaign of campaigns) {
-      if (!campaign.items.some((entry) => entry.productId === product.id)) continue;
-      let candidate = bestLineTotal;
-      if (campaign.campaignType === 'FLASH_SALE' || campaign.campaignType === 'SEASONAL' || campaign.campaignType === 'CUSTOM') {
-        candidate = money(baseUnit * (1 - money(campaign.discountPercent) / 100) * item.quantity);
-      } else if (campaign.campaignType === 'BOGO') {
-        const group = Math.max(1, campaign.buyQuantity + campaign.getQuantity);
-        const free = Math.floor(item.quantity / group) * campaign.getQuantity;
-        candidate = money((item.quantity - free) * baseUnit);
-      } else if (campaign.campaignType === 'BUNDLE' && campaign.bundlePrice !== null) {
-        const sets = Math.floor(item.quantity / Math.max(1, campaign.buyQuantity));
-        const remainder = item.quantity - sets * campaign.buyQuantity;
-        candidate = money(sets * money(campaign.bundlePrice) + remainder * baseUnit);
-      }
-      bestLineTotal = Math.min(bestLineTotal, candidate);
-    }
-
-    priced.push({
-      productId: product.id,
-      variantId: item.variant_id ?? null,
-      sellerId: product.sellerId,
-      sellerName: product.seller?.shopName ?? null,
-      name: product.name,
-      sku: variant?.sku ?? product.sku,
-      variantLabel: variant ? { label: variant.optionLabel, value: variant.optionValue } : {},
-      productSnapshot: {
-        slug: product.slug,
-        shortDescription: product.shortDescription,
-        price: baseUnit,
-        discountPercent: productDiscount,
-      },
-      quantity: item.quantity,
-      unitPrice: money(bestLineTotal / item.quantity),
-      lineTotal: bestLineTotal,
-    });
-  }
-  return priced;
-}
 
 function mapOrder(row: {
   id: string;
@@ -319,6 +140,9 @@ function mapOrder(row: {
   discountAmount: unknown;
   total: unknown;
   orderStatus: OrderStatus;
+  confirmationStatus: ConfirmationStatus;
+  confirmedAt: Date | null;
+  confirmationNote: string | null;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   deliveryLat: unknown;
@@ -330,6 +154,7 @@ function mapOrder(row: {
   deliveryWindowEnd: string | null;
   deliveryNote: string | null;
   deliveryTimingConfirmedAt: Date | null;
+  pricingBreakdown?: unknown;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -342,15 +167,19 @@ function mapOrder(row: {
     shipping_address_snapshot: json(row.shippingAddress),
     customer_note: row.customerNote,
     currency: row.currency,
-    subtotal: money(row.subtotal),
-    delivery_fee: money(row.deliveryFee),
-    discount_amount: money(row.discountAmount),
-    total: money(row.total),
+    subtotal: apiMoney(row.subtotal),
+    delivery_fee: apiMoney(row.deliveryFee),
+    discount_amount: apiMoney(row.discountAmount),
+    total: apiMoney(row.total),
+    pricing_breakdown: json(row.pricingBreakdown ?? null),
     order_status: row.orderStatus.toLowerCase(),
+    confirmation_status: row.confirmationStatus.toLowerCase(),
+    confirmed_at: iso(row.confirmedAt),
+    confirmation_note: row.confirmationNote,
     payment_method: row.paymentMethod.toLowerCase(),
     payment_status: row.paymentStatus.toLowerCase(),
-    delivery_lat: row.deliveryLat === null ? null : money(row.deliveryLat),
-    delivery_lng: row.deliveryLng === null ? null : money(row.deliveryLng),
+    delivery_lat: asNumber(row.deliveryLat),
+    delivery_lng: asNumber(row.deliveryLng),
     delivery_location_name: row.deliveryLocationName,
     delivery_location_captured_at: iso(row.deliveryLocationCapturedAt),
     expected_delivery_date: row.expectedDeliveryDate ? row.expectedDeliveryDate.toISOString().slice(0, 10) : null,
@@ -377,9 +206,18 @@ function mapOrderItem(row: {
   quantity: number;
   unitPrice: unknown;
   lineTotal: unknown;
+  grossLineTotal?: unknown;
+  discountAmount?: unknown;
+  cancelledQuantity: number;
+  replacesOrderItemId?: string | null;
+  stockUnavailableAt?: Date | null;
+  stockArrangedDeadlineAt?: Date | null;
+  stockUnavailableNote?: string | null;
   vendorFulfillmentStatus: string;
   deliveryStatus: string;
+  suborder?: { id: string; suborderNumber: string; fulfillmentStatus: string } | null;
 }, imageUrl: string | null) {
+  const remaining = Math.max(0, row.quantity - row.cancelledQuantity);
   return {
     id: row.id,
     order_id: row.orderId,
@@ -393,10 +231,22 @@ function mapOrderItem(row: {
     variant_snapshot: json(row.variantSnapshot),
     product_snapshot: json(row.productSnapshot),
     quantity: row.quantity,
-    unit_price: money(row.unitPrice),
-    line_total: money(row.lineTotal),
+    remaining_quantity: remaining,
+    cancelled_quantity: row.cancelledQuantity,
+    gross_line_total: apiMoney(row.grossLineTotal ?? row.lineTotal),
+    discount_amount: apiMoney(row.discountAmount ?? 0),
+    unit_price: apiMoney(row.unitPrice),
+    line_total: apiMoney(row.lineTotal),
     vendor_fulfillment_status: row.vendorFulfillmentStatus.toLowerCase(),
     delivery_status: row.deliveryStatus.toLowerCase(),
+    suborder_id: row.suborder?.id ?? null,
+    suborder_number: row.suborder?.suborderNumber ?? null,
+    suborder_fulfillment_status: row.suborder?.fulfillmentStatus.toLowerCase() ?? null,
+    replaces_order_item_id: row.replacesOrderItemId ?? null,
+    stock_unavailable_at: iso(row.stockUnavailableAt ?? null),
+    stock_arranged_deadline_at: iso(row.stockArrangedDeadlineAt ?? null),
+    stock_unavailable_note: row.stockUnavailableNote ?? null,
+    can_cancel: remaining > 0,
   };
 }
 
@@ -419,145 +269,95 @@ async function orderWhere(userId: string, userEmail: string | null) {
     : { customerId: userId };
 }
 
-router.post('/', validate(placeOrderSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof placeOrderSchema>).body;
-  const userId = req.auth!.userId;
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
-  const normalizedPhone = body.customer_phone.startsWith('+') ? body.customer_phone : `+92${body.customer_phone.slice(1)}`;
+function customerActor(req: Request): Actor {
+  return { id: req.auth!.userId, role: 'CUSTOMER' };
+}
 
-  const existing = await prisma.order.findFirst({
-    where: { customerId: userId, idempotencyKey: body.idempotency_key },
+function requestActor(req: Request): Actor {
+  const roles = req.auth!.roles;
+  const role: Actor['role'] = roles.includes('ADMIN')
+    ? 'ADMIN'
+    : roles.includes('VENDOR')
+      ? 'VENDOR'
+      : roles.includes('DRIVER')
+        ? 'DRIVER'
+        : 'CUSTOMER';
+  return { id: req.auth!.userId, role };
+}
+
+function requestKey(req: Request): string | undefined {
+  const fromBody = (req.body as { idempotency_key?: unknown } | undefined)?.idempotency_key;
+  if (typeof fromBody === 'string' && fromBody.trim().length >= 8) return fromBody.trim().slice(0, 120);
+  const fromHeader = req.header('idempotency-key');
+  return fromHeader && fromHeader.trim().length >= 8 ? fromHeader.trim().slice(0, 120) : undefined;
+}
+
+async function ownedOrder(req: Request) {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { email: true } });
+  const order = await prisma.order.findFirst({
+    where: { id: req.params.id, ...(await orderWhere(req.auth!.userId, user.email)) },
   });
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  return order;
+}
+
+const suborderSelect = {
+  id: true,
+  suborderNumber: true,
+  fulfillmentStatus: true,
+} as const;
+
+const replaySelect = {
+  id: true,
+  orderNumber: true,
+  subtotal: true,
+  discountAmount: true,
+  deliveryFee: true,
+  total: true,
+  pricingBreakdown: true,
+  idempotencyResponse: true,
+  idempotencyFingerprint: true,
+} as const;
+
+async function findCheckoutByIdempotencyKey(userId: string, key: string) {
+  return prisma.order.findFirst({
+    where: { customerId: userId, idempotencyKey: key },
+    select: replaySelect,
+  });
+}
+
+router.post('/', validate(placeOrderSchema), asyncHandler(async (req, res) => {
+  const body = (req.parsed as z.infer<typeof placeOrderSchema>).body as CheckoutBody;
+  const userId = req.auth!.userId;
+  if ((body.delivery_lat == null) !== (body.delivery_lng == null)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Delivery coordinates are not valid.');
+  }
+  const fingerprint = checkoutFingerprint(userId, body);
+
+  const existing = await findCheckoutByIdempotencyKey(userId, body.idempotency_key);
   if (existing) {
-    res.json({
-      orderId: existing.id,
-      orderNumber: existing.orderNumber,
-      subtotal: money(existing.subtotal),
-      deliveryFee: money(existing.deliveryFee),
-      total: money(existing.total),
-      isNewOrder: false,
-    });
+    assertReplayFingerprint(existing, fingerprint);
+    res.json(replayResponse(existing));
     return;
   }
 
-  const lines = await priceLines(userId, body.items);
-  const subtotal = money(lines.reduce((sum, line) => sum + line.lineTotal, 0));
-  const quote = await deliveryQuote(body.delivery_lat ?? null, body.delivery_lng ?? null);
-  const fee = (await isFreeDeliveryEnabled()) ? 0 : quote.delivery_fee;
-  const total = money(subtotal + fee);
-  const orderNumber = `JT-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
-
-  const order = await prisma.$transaction(async (tx) => {
-    const created = await tx.order.create({
-      data: {
-        source: OrderSource.WEBSITE,
-        orderNumber,
-        platform: 'website',
-        customerId: userId,
-        customerName: body.customer_name,
-        customerPhone: normalizedPhone,
-        customerEmail: body.customer_email ?? user.email,
-        shippingAddress: body.shipping_address as object,
-        customerNote: body.customer_note ?? null,
-        subtotal,
-        deliveryFee: fee,
-        discountAmount: 0,
-        total,
-        orderStatus: OrderStatus.PENDING,
-        paymentMethod: PaymentMethod.COD,
-        paymentStatus: PaymentStatus.PENDING,
-        deliveryLat: body.delivery_lat ?? null,
-        deliveryLng: body.delivery_lng ?? null,
-        deliveryLocationName: body.delivery_location_name ?? null,
-        deliveryLocationCapturedAt: body.delivery_location_captured_at ? new Date(body.delivery_location_captured_at) : null,
-        idempotencyKey: body.idempotency_key,
-      },
-    });
-
-    for (const line of lines) {
-      await tx.orderItem.create({
-        data: {
-          orderId: created.id,
-          productId: line.productId,
-          variantId: line.variantId,
-          sellerId: line.sellerId,
-          productNameSnapshot: line.name.slice(0, 240),
-          skuSnapshot: line.sku?.slice(0, 120) ?? null,
-          variantSnapshot: line.variantLabel as object,
-          productSnapshot: line.productSnapshot as object,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          lineTotal: line.lineTotal,
-        },
-      });
-      const product = await tx.product.findUniqueOrThrow({ where: { id: line.productId }, select: { trackInventory: true } });
-      if (product.trackInventory) {
-        await tx.inventory.updateMany({
-          where: { productId: line.productId, variantId: line.variantId },
-          data: { quantity: { decrement: line.quantity } },
-        });
-        await tx.inventoryMovement.create({
-          data: {
-            productId: line.productId,
-            variantId: line.variantId,
-            quantityDelta: -line.quantity,
-            movementType: InventoryMovementType.SALE,
-            referenceId: created.id,
-            note: `Website order ${created.orderNumber}`,
-            actorId: userId,
-          },
-        });
+  let result;
+  try {
+    result = await prisma.$transaction((tx) =>
+      executeCheckout(tx, userId, body, fingerprint, newOrderNumber()));
+  } catch (error) {
+    if (isIdempotencyUniqueError(error)) {
+      const replayed = await findCheckoutByIdempotencyKey(userId, body.idempotency_key);
+      if (replayed) {
+        assertReplayFingerprint(replayed, fingerprint);
+        res.json(replayResponse(replayed));
+        return;
       }
     }
+    throw error;
+  }
 
-    await tx.paymentTransaction.create({
-      data: {
-        orderId: created.id,
-        provider: 'COD',
-        amount: total,
-        status: PaymentStatus.PENDING,
-        safeMetadata: { platform: 'website' },
-      },
-    });
-    await tx.notification.create({
-      data: {
-        userId,
-        kind: NotificationKind.ORDER,
-        title: 'Order placed',
-        body: `Order ${created.orderNumber} has been placed.`,
-        relatedOrderId: created.id,
-        audience: NotificationAudience.CUSTOMER,
-        linkUrl: `/order-confirmation/${created.orderNumber}`,
-      },
-    });
-    await tx.notificationOutbox.create({
-      data: {
-        channel: OutboxChannel.EMAIL,
-        dedupeKey: `order-placed:${created.id}`,
-        recipientUserId: userId,
-        recipientEmail: body.customer_email ?? user.email,
-        subject: `Order ${created.orderNumber} placed`,
-        payload: {
-          event: 'order_placed',
-          order_id: created.id,
-          order_number: created.orderNumber,
-          total: created.total,
-          item_count: lines.length,
-          platform: 'website',
-        },
-      },
-    });
-    return created;
-  });
-
-  res.status(201).json({
-    orderId: order.id,
-    orderNumber: order.orderNumber,
-    subtotal: money(order.subtotal),
-    deliveryFee: money(order.deliveryFee),
-    total: money(order.total),
-    isNewOrder: true,
-  });
+  res.status(201).json(result);
 }));
 
 router.get('/', asyncHandler(async (req, res) => {
@@ -579,7 +379,11 @@ router.get('/by-number/:orderNumber', asyncHandler(async (req, res) => {
     res.json({ order: null });
     return;
   }
-  const items = await prisma.orderItem.findMany({ where: { orderId: row.id }, orderBy: { createdAt: 'asc' } });
+  const items = await prisma.orderItem.findMany({
+    where: { orderId: row.id },
+    include: { suborder: { select: suborderSelect } },
+    orderBy: { createdAt: 'asc' },
+  });
   const images = await itemImageUrls(items.map((item) => item.productId).filter((id): id is string => Boolean(id)));
   res.json({
     order: {
@@ -603,6 +407,7 @@ router.get('/items', asyncHandler(async (req, res) => {
   });
   const rows = await prisma.orderItem.findMany({
     where: { orderId: { in: allowed.map((order) => order.id) } },
+    include: { suborder: { select: suborderSelect } },
     orderBy: { createdAt: 'asc' },
   });
   const images = await itemImageUrls(rows.map((item) => item.productId).filter((id): id is string => Boolean(id)));
@@ -621,9 +426,125 @@ router.get('/:id/items', asyncHandler(async (req, res) => {
     select: { id: true },
   });
   if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
-  const rows = await prisma.orderItem.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'asc' } });
+  const rows = await prisma.orderItem.findMany({
+    where: { orderId: order.id },
+    include: { suborder: { select: suborderSelect } },
+    orderBy: { createdAt: 'asc' },
+  });
   const images = await itemImageUrls(rows.map((item) => item.productId).filter((id): id is string => Boolean(id)));
   res.json({ items: rows.map((row) => mapOrderItem(row, row.productId ? images.get(row.productId) ?? null : null)) });
+}));
+
+router.get('/:id/management', asyncHandler(async (req, res) => {
+  const order = await ownedOrder(req);
+  const [suborders, items, events, cancellationRequests, stockReports, platformTakeovers] = await Promise.all([
+    prisma.suborder.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'asc' } }),
+    prisma.orderItem.findMany({
+      where: { orderId: order.id },
+      include: { suborder: { select: suborderSelect } },
+      orderBy: { createdAt: 'asc' },
+    }),
+    prisma.orderEvent.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'asc' } }),
+    prisma.orderCancellationRequest.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } }),
+    prisma.stockUnavailableReport.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } }),
+    prisma.platformTakeover.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } }),
+  ]);
+  const images = await itemImageUrls(items.map((item) => item.productId).filter((id): id is string => Boolean(id)));
+  res.json({
+    order: mapOrder(order),
+    suborders: suborders.map((row) => ({
+      id: row.id,
+      suborder_number: row.suborderNumber,
+      owner_type: row.ownerType,
+      owner_key: row.ownerKey,
+      seller_id: row.sellerId,
+      seller_name_snapshot: row.sellerNameSnapshot,
+      item_subtotal: apiMoney(row.itemSubtotal),
+      discount_amount: apiMoney(row.discountAmount),
+      delivery_fee_allocated: apiMoney(row.deliveryFeeAllocated),
+      cod_expected_amount: apiMoney(row.codExpectedAmount),
+      total: apiMoney(row.total),
+      item_count: row.itemCount,
+      fulfillment_status: row.fulfillmentStatus.toLowerCase(),
+      acceptance_status: row.acceptanceStatus.toLowerCase(),
+      accepted_at: iso(row.acceptedAt),
+      acceptance_note: row.acceptanceNote,
+      decline_reason: row.declineReason,
+    })),
+    items: items.map((row) => mapOrderItem(row, row.productId ? images.get(row.productId) ?? null : null)),
+    timeline: events.map((row) => ({
+      id: row.id,
+      action: row.action.toLowerCase(),
+      actor_id: row.actorId,
+      actor_role: row.actorRole.toLowerCase(),
+      previous_status: row.previousStatus,
+      new_status: row.newStatus,
+      reason: row.reason,
+      metadata: json(row.metadata),
+      suborder_id: row.suborderId,
+      order_item_id: row.orderItemId,
+      created_at: row.createdAt.toISOString(),
+    })),
+    cancellation_requests: cancellationRequests.map((row) => ({
+      id: row.id,
+      suborder_id: row.suborderId,
+      order_item_id: row.orderItemId,
+      quantity: row.quantity,
+      request_type: row.requestType.toLowerCase(),
+      requester_role: row.requesterRole.toLowerCase(),
+      reason: row.reason,
+      status: row.status.toLowerCase(),
+      decision_note: row.decisionNote,
+      created_at: row.createdAt.toISOString(),
+      decided_at: iso(row.decidedAt),
+      completed_at: iso(row.completedAt),
+    })),
+    stock_reports: stockReports.map((row) => ({
+      id: row.id,
+      suborder_id: row.suborderId,
+      order_item_id: row.orderItemId,
+      quantity: row.quantity,
+      reason: row.reason,
+      status: row.status.toLowerCase(),
+      customer_decision: row.customerDecision?.toLowerCase() ?? null,
+      decision_note: row.decisionNote,
+      replacement_product_id: row.replacementProductId,
+      replacement_variant_id: row.replacementVariantId,
+      replacement_quantity: row.replacementQuantity,
+      replacement_unit_price: row.replacementUnitPrice == null ? null : apiMoney(row.replacementUnitPrice),
+      restock_eta: iso(row.restockEta),
+      created_at: row.createdAt.toISOString(),
+      decided_at: iso(row.decidedAt),
+    })),
+    customer_confirmation: {
+      status: order.confirmationStatus.toLowerCase(),
+      confirmed_at: iso(order.confirmedAt),
+      note: order.confirmationNote,
+    },
+    platform_takeovers: platformTakeovers.map((row) => ({
+      id: row.id,
+      order_item_id: row.orderItemId,
+      from_suborder_id: row.fromSuborderId,
+      to_suborder_id: row.toSuborderId,
+      quantity: row.quantity,
+      reason: row.reason,
+      source_reference: row.sourceReference,
+      source_product_id: row.sourceProductId,
+      source_variant_id: row.sourceVariantId,
+      sourcing_cost: apiMoney(row.sourcingCost),
+      original_unit_price: apiMoney(row.originalUnitPrice),
+      approved_unit_price: apiMoney(row.approvedUnitPrice),
+      margin: apiMoney(row.margin),
+      specification_changed: row.specificationChanged,
+      price_changed: row.priceChanged,
+      customer_approval_required: row.customerApprovalRequired,
+      status: row.status.toLowerCase(),
+      customer_decision_note: row.customerDecisionNote,
+      customer_decided_at: iso(row.customerDecidedAt),
+      created_at: row.createdAt.toISOString(),
+      completed_at: iso(row.completedAt),
+    })),
+  });
 }));
 
 router.post('/delivery-otp-eligible', asyncHandler(async (req, res) => {
@@ -644,33 +565,205 @@ router.post('/delivery-otp-eligible', asyncHandler(async (req, res) => {
   res.json({ orderIds: [...new Set(rows.map((row) => row.orderId))] });
 }));
 
-router.post('/:id/cancel', asyncHandler(async (req, res) => {
+const cancelBodySchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(3).max(500).optional(),
+    items: z.array(z.object({
+      order_item_id: z.string().uuid(),
+      quantity: z.number().int().min(1).max(99).optional(),
+    })).max(50).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+const cancellationRequestSchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(3).max(500),
+    items: z.array(z.object({
+      order_item_id: z.string().uuid(),
+      quantity: z.number().int().min(1).max(99).optional(),
+    })).max(1).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+async function ownedStockReport(req: Request) {
+  const report = await prisma.stockUnavailableReport.findUnique({ where: { id: req.params.reportId } });
+  if (!report) throw new ApiError(404, 'NOT_FOUND', 'Stock report not found.');
   const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { email: true } });
   const order = await prisma.order.findFirst({
-    where: { id: req.params.id, ...(await orderWhere(req.auth!.userId, user.email)) },
-    include: { assignments: { select: { status: true } } },
+    where: { id: report.orderId, ...(await orderWhere(req.auth!.userId, user.email)) },
+    select: { id: true },
   });
-  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
-  const cancellable: OrderStatus[] = [OrderStatus.PENDING, OrderStatus.CONFIRMED];
-  if (!cancellable.includes(order.orderStatus)) {
-    throw new ApiError(400, 'ORDER_NOT_CANCELLABLE', 'This order can no longer be cancelled.');
+  if (!order) throw new ApiError(404, 'NOT_FOUND', 'Stock report not found.');
+  return report;
+}
+
+function stockDecision(value: string): StockReportDecision {
+  const map: Record<string, StockReportDecision> = {
+    remove: StockReportDecision.REMOVE,
+    replace: StockReportDecision.REPLACE,
+    wait: StockReportDecision.WAIT,
+    cancel_all: StockReportDecision.CANCEL_ALL,
+  };
+  const decision = map[value];
+  if (!decision) throw new ApiError(400, 'VALIDATION_ERROR', 'Unknown stock decision.');
+  return decision;
+}
+
+router.post('/:id/cancel', validate(cancelBodySchema), asyncHandler(async (req, res) => {
+  const order = await ownedOrder(req);
+  const b = (req.parsed as z.infer<typeof cancelBodySchema>).body;
+  const result = await prisma.$transaction((tx) => applyCancellation(tx, {
+    orderId: order.id,
+    actor: customerActor(req),
+    reason: b.reason ?? 'Cancelled by customer',
+    lines: b.items ?? [],
+    idempotencyKey: b.idempotency_key ?? requestKey(req),
+    mode: 'direct',
+  }));
+  res.json({
+    cancelled: true,
+    replayed: result.replayed,
+    parent_status: result.parentStatus?.toLowerCase() ?? null,
+    cancelled_lines: result.cancelledLines,
+    totals: result.totals ? {
+      subtotal: apiMoney(result.totals.subtotal),
+      discount_amount: apiMoney(result.totals.discount),
+      delivery_fee: apiMoney(result.totals.deliveryFee),
+      total: apiMoney(result.totals.total),
+    } : null,
+  });
+}));
+
+router.post('/:id/cancellation-requests', validate(cancellationRequestSchema), asyncHandler(async (req, res) => {
+  const order = await ownedOrder(req);
+  const b = (req.parsed as z.infer<typeof cancellationRequestSchema>).body;
+  const result = await prisma.$transaction((tx) => createCancellationRequest(tx, {
+    orderId: order.id,
+    actor: customerActor(req),
+    reason: b.reason,
+    lines: b.items ?? [],
+    idempotencyKey: b.idempotency_key ?? requestKey(req),
+  }));
+  res.status(result.replayed ? 200 : 201).json({
+    replayed: result.replayed,
+    request: {
+      id: result.request.id,
+      order_id: result.request.orderId,
+      order_item_id: result.request.orderItemId,
+      quantity: result.request.quantity,
+      request_type: result.request.requestType.toLowerCase(),
+      reason: result.request.reason,
+      status: result.request.status.toLowerCase(),
+      created_at: result.request.createdAt.toISOString(),
+    },
+  });
+}));
+
+const replacementQuoteSchema = z.object({
+  query: z.object({
+    product_id: z.string().uuid(),
+    variant_id: z.string().uuid().optional(),
+  }),
+});
+
+router.get('/stock-reports/:reportId/replacement-quote', validate(replacementQuoteSchema), asyncHandler(async (req, res) => {
+  await ownedStockReport(req);
+  const { product_id, variant_id } = (req.parsed as z.infer<typeof replacementQuoteSchema>).query;
+  const quote = await prisma.$transaction((tx) => getReplacementQuote(tx, {
+    productId: product_id,
+    variantId: variant_id ?? null,
+  }));
+  res.json(quote);
+}));
+
+const stockDecisionSchema = z.object({
+  body: z.object({
+    decision: z.enum(['remove', 'replace', 'wait', 'cancel_all']),
+    note: z.string().trim().max(1000).optional(),
+    quantity: z.number().int().min(1).max(99).optional(),
+    replacement_product_id: z.string().uuid().optional(),
+    replacement_variant_id: z.string().uuid().optional(),
+    approved_unit_price: z.number().min(0).optional(),
+    accept_price_change: z.boolean().optional(),
+    restock_eta: z.string().min(4).max(40).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+router.post('/stock-reports/:reportId/decision', validate(stockDecisionSchema), asyncHandler(async (req, res) => {
+  await ownedStockReport(req);
+  const b = (req.parsed as z.infer<typeof stockDecisionSchema>).body;
+  const result = await prisma.$transaction((tx) => decideOutOfStock(tx, {
+    reportId: req.params.reportId,
+    actor: customerActor(req),
+    decision: stockDecision(b.decision),
+    note: b.note ?? null,
+    quantity: b.quantity ?? null,
+    replacementProductId: b.replacement_product_id ?? null,
+    replacementVariantId: b.replacement_variant_id ?? null,
+    approvedUnitPrice: b.approved_unit_price ?? null,
+    acceptPriceChange: b.accept_price_change === true,
+    restockEta: b.restock_eta ?? null,
+    idempotencyKey: b.idempotency_key ?? requestKey(req),
+  }));
+  res.json({ replayed: result.replayed, report: {
+    id: result.report.id,
+    status: result.report.status.toLowerCase(),
+    customer_decision: result.report.customerDecision?.toLowerCase() ?? null,
+    decision_note: result.report.decisionNote,
+    decided_at: result.report.decidedAt?.toISOString() ?? null,
+  } });
+}));
+
+async function ownedPlatformTakeover(req: Request) {
+  const takeover = await prisma.platformTakeover.findUnique({
+    where: { id: req.params.takeoverId },
+    include: { order: { select: { customerId: true, customerEmail: true } } },
+  });
+  if (!takeover) throw new ApiError(404, 'NOT_FOUND', 'Platform takeover not found.');
+  const user = await prisma.user.findUniqueOrThrow({
+    where: { id: req.auth!.userId },
+    select: { id: true, email: true },
+  });
+  const owned = await prisma.order.findFirst({
+    where: { id: takeover.orderId, ...(await orderWhere(user.id, user.email)) },
+    select: { id: true },
+  });
+  if (!owned) throw new ApiError(404, 'NOT_FOUND', 'Platform takeover not found.');
+  return takeover;
+}
+
+const takeoverDecisionSchema = z.object({
+  body: z.object({
+    decision: z.enum(['approve', 'decline']),
+    note: z.string().trim().max(1000).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+router.post('/takeovers/:takeoverId/decision', validate(takeoverDecisionSchema), asyncHandler(async (req, res) => {
+  const actor = requestActor(req);
+  if (actor.role !== 'CUSTOMER') {
+    throw new ApiError(403, 'FORBIDDEN', 'Only the customer may decide on a platform takeover.');
   }
-  if (order.assignments.some((assignment) => assignment.status === DriverAssignmentStatus.PICKED_UP)) {
-    throw new ApiError(400, 'ORDER_NOT_CANCELLABLE', 'This order is already out for delivery.');
-  }
-  await prisma.$transaction([
-    prisma.order.update({ where: { id: order.id }, data: { orderStatus: OrderStatus.CANCELLED } }),
-    prisma.orderCancellationRequest.create({
-      data: {
-        orderId: order.id,
-        requestedBy: req.auth!.userId,
-        requesterRole: 'CUSTOMER',
-        requestType: 'CANCEL_ORDER',
-        reason: 'Cancelled by customer',
-      },
-    }),
-  ]);
-  res.json({ cancelled: true });
+  await ownedPlatformTakeover(req);
+  const b = (req.parsed as z.infer<typeof takeoverDecisionSchema>).body;
+  const result = await prisma.$transaction((tx) => decidePlatformTakeover(tx, {
+    takeoverId: req.params.takeoverId,
+    actor,
+    decision: b.decision,
+    note: b.note ?? null,
+    idempotencyKey: b.idempotency_key ?? requestKey(req),
+  }));
+  res.json({ replayed: result.replayed, takeover: {
+    id: result.takeover.id,
+    status: result.takeover.status.toLowerCase(),
+    customer_decision_note: result.takeover.customerDecisionNote,
+    customer_decided_at: iso(result.takeover.customerDecidedAt),
+    completed_at: iso(result.takeover.completedAt),
+  } });
 }));
 
 router.post('/:id/delivery-otp/request', asyncHandler(async (req, res) => {
@@ -762,8 +855,8 @@ async function mapCase(row: {
     product_sku: item?.skuSnapshot ?? null,
     product_variant: item ? json(item.variantSnapshot) : null,
     product_quantity: item?.quantity ?? null,
-    product_unit_price: item ? money(item.unitPrice) : null,
-    product_line_total: item ? money(item.lineTotal) : null,
+    product_unit_price: item ? apiMoney(item.unitPrice) : null,
+    product_line_total: item ? apiMoney(item.lineTotal) : null,
     product_image_url: item?.productId ? images.get(item.productId) ?? null : null,
     evidence_url: evidencePath ? `/api/v1/customer/evidence-url?path=${encodeURIComponent(evidencePath)}` : null,
   };

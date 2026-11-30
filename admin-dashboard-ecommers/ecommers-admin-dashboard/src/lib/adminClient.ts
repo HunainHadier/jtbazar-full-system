@@ -4,7 +4,6 @@ import {
   apiGet,
   apiPatch,
   apiPost,
-  apiPut,
   type ApiRequestError,
 } from './apiClient'
 import { getAdminSession } from './authService'
@@ -387,6 +386,216 @@ function bodyValue(body: any): AnyRow {
   return normalize(body ?? {}) as AnyRow
 }
 
+export type OrderManagementInput = { target: string; reason: string; idempotencyKey?: string | null }
+export type SuborderManagementInput = OrderManagementInput & { note?: string | null }
+export type CancellationReviewInput = { approve: boolean; reason: string; idempotencyKey?: string | null }
+export type OrderItemStockInput = {
+  unavailable: boolean
+  note?: string | null
+  quantity?: number | null
+  arrangeDays?: number | null
+  idempotencyKey?: string | null
+}
+export type OrderItemCancelInput = { reason: string; quantity?: number | null; idempotencyKey?: string | null }
+export type ConsolidateOrderInput = { note?: string | null; idempotencyKey?: string | null }
+export type CodCollectionInput = { amounts: Array<{ id: string; amount: number }>; idempotencyKey?: string | null }
+export type CustomerConfirmationInput = {
+  outcome: 'confirmed' | 'declined' | 'not_reachable'
+  reason?: string | null
+  deliveryDate?: string | null
+  windowStart?: string | null
+  windowEnd?: string | null
+  idempotencyKey?: string | null
+}
+export type SuborderAcceptanceInput = { reason?: string | null; idempotencyKey?: string | null }
+export type PlatformTakeoverQuoteInput = { productId: string; variantId?: string | null }
+export type PlatformTakeoverInput = {
+  orderItemId: string
+  quantity: number
+  reason: string
+  sourceReference: string
+  sourceProductId: string
+  sourceVariantId?: string | null
+  sourcingCost: number
+  sellingPrice: number
+  idempotencyKey?: string | null
+}
+
+export async function getAdminOrderManagementRest(orderId: string): Promise<Record<string, any>> {
+  return normalize(await apiGet<AnyRow>(`/admin/orders/${orderId}/management`)) as Record<string, any>
+}
+
+export async function listManualOrderCustomers(search: string): Promise<AnyRow[]> {
+  const payload = await apiGet<AnyRow>(`/admin/customers${queryString({ search, page: 0, page_size: 50 })}`)
+  return asArray(payload?.items)
+}
+
+export async function getManualOrderProduct(productId: string): Promise<AnyRow> {
+  return normalize(await apiGet<AnyRow>(`/admin/products/${productId}`)) as AnyRow
+}
+
+export async function listManualOrders(search: string, page: number, pageSize: number): Promise<{ items: AnyRow[]; count: number }> {
+  const payload = await apiGet<AnyRow>(`/admin/manual-orders${queryString({ search, page, page_size: pageSize })}`)
+  return { items: asArray(payload?.items), count: Number(payload?.count ?? 0) }
+}
+
+export async function getManualOrderRest(id: string): Promise<AnyRow> {
+  return normalize(await apiGet<AnyRow>(`/admin/manual-orders/${id}`)) as AnyRow
+}
+
+export async function listManualOrderDraftsRest(): Promise<AnyRow[]> {
+  const payload = await apiGet<AnyRow>(`/admin/manual-orders/drafts${queryString({ page: 0, page_size: 50 })}`)
+  return asArray(payload?.items)
+}
+
+export async function convertManualOrderDraftRest(id: string, body: AnyRow): Promise<AnyRow> {
+  return normalize(await apiPost(`/admin/manual-orders/drafts/${id}/convert`, body)) as AnyRow
+}
+
+export async function quoteManualOrderRest(body: AnyRow): Promise<AnyRow> {
+  return normalize(await apiPost('/admin/manual-orders/quote', body)) as AnyRow
+}
+
+export async function saveManualOrderRest(body: AnyRow, draft = false): Promise<AnyRow> {
+  return normalize(await apiPost(draft ? '/admin/manual-orders/drafts' : '/admin/manual-orders', body)) as AnyRow
+}
+
+export async function updateManualOrderDraftRest(id: string, body: AnyRow): Promise<AnyRow> {
+  return normalize(await apiPatch(`/admin/manual-orders/drafts/${id}`, body)) as AnyRow
+}
+
+export async function transitionAdminOrderRest(orderId: string, input: OrderManagementInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/transition`, {
+    target: input.target,
+    reason: input.reason,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function transitionAdminSuborderRest(suborderId: string, input: SuborderManagementInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/suborders/${suborderId}/transition`, {
+    target: input.target,
+    reason: input.reason,
+    note: input.note ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function reviewAdminCancellationRequestRest(requestId: string, input: CancellationReviewInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/cancellation-requests/${requestId}/review`, {
+    approve: input.approve,
+    reason: input.reason,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function listAdminStockReportsRest(params: Record<string, unknown> = {}): Promise<{ items: AnyRow[]; count: number }> {
+  const result = await apiGet<AnyRow>(`/admin/orders/stock-reports${queryString(params)}`)
+  const items = asArray(result?.items)
+  return { items, count: Number(result?.count ?? items.length) }
+}
+
+export async function closeAdminStockReportRest(reportId: string, input: { reason: string; idempotencyKey?: string | null }): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/stock-reports/${reportId}/close`, {
+    reason: input.reason,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function setAdminOrderItemStockRest(itemId: string, input: OrderItemStockInput): Promise<Record<string, any>> {
+  return normalize(await apiPatch(`/admin/orders/items/${itemId}/stock`, {
+    unavailable: input.unavailable,
+    note: input.note ?? undefined,
+    quantity: input.quantity ?? undefined,
+    arrange_days: input.arrangeDays ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function cancelAdminOrderItemRest(itemId: string, input: OrderItemCancelInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/items/${itemId}/cancel`, {
+    reason: input.reason,
+    quantity: input.quantity ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function consolidateAdminOrderRest(orderId: string, input: ConsolidateOrderInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/consolidate`, {
+    note: input.note ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function collectAdminCodRest(orderId: string, input: CodCollectionInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/cod-collection`, {
+    amounts: input.amounts,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function confirmAdminCustomerOrderRest(orderId: string, input: { note?: string | null; deliveryDate?: string | null; windowStart?: string | null; windowEnd?: string | null; idempotencyKey?: string | null }): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/confirm`, {
+    delivery_date: input.deliveryDate ?? undefined,
+    window_start: input.windowStart ?? undefined,
+    window_end: input.windowEnd ?? undefined,
+    note: input.note ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function rejectAdminCustomerOrderRest(orderId: string, input: { reason: string; idempotencyKey?: string | null }): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/reject`, {
+    reason: input.reason,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function recordAdminCustomerConfirmationRest(orderId: string, input: CustomerConfirmationInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/customer-confirmation`, {
+    outcome: input.outcome,
+    reason: input.reason ?? undefined,
+    delivery_date: input.deliveryDate ?? undefined,
+    window_start: input.windowStart ?? undefined,
+    window_end: input.windowEnd ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function acceptAdminSuborderRest(suborderId: string, input: SuborderAcceptanceInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/suborders/${suborderId}/accept`, {
+    reason: input.reason ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function declineAdminSuborderRest(suborderId: string, input: SuborderAcceptanceInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/suborders/${suborderId}/decline`, {
+    reason: input.reason ?? undefined,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
+export async function getAdminTakeoverQuoteRest(orderId: string, input: PlatformTakeoverQuoteInput): Promise<Record<string, any>> {
+  const query = new URLSearchParams({ product_id: input.productId })
+  if (input.variantId) query.set('variant_id', input.variantId)
+  return normalize(await apiGet<AnyRow>(`/admin/orders/${orderId}/takeover-quote?${query.toString()}`)) as Record<string, any>
+}
+
+export async function createAdminPlatformTakeoverRest(orderId: string, input: PlatformTakeoverInput): Promise<Record<string, any>> {
+  return normalize(await apiPost(`/admin/orders/${orderId}/takeover`, {
+    order_item_id: input.orderItemId,
+    quantity: input.quantity,
+    reason: input.reason,
+    source_reference: input.sourceReference,
+    source_product_id: input.sourceProductId,
+    ...(input.sourceVariantId ? { source_variant_id: input.sourceVariantId } : {}),
+    sourcing_cost: input.sourcingCost,
+    selling_price: input.sellingPrice,
+    idempotency_key: input.idempotencyKey ?? undefined,
+  })) as Record<string, any>
+}
+
 async function writeRow(table: string, method: 'insert' | 'update' | 'delete' | 'upsert', body: AnyRow, filters: Filter[]): Promise<AnyRow[]> {
   const id = filterValue(filters, 'id')
   const productId = filterValue(filters, 'product_id')
@@ -455,20 +664,14 @@ async function writeRow(table: string, method: 'insert' | 'update' | 'delete' | 
 
   if (table === 'product_variants') {
     if (!productId) throw new Error('A product is required to save variants.')
+    const expectedUpdatedAt = body.expected_updated_at ?? body.updated_at ?? null
+    const payload = { ...body, product_id: productId, expected_updated_at: expectedUpdatedAt }
     if (method === 'delete') {
-      await apiDelete(`/admin/products/variants/${id}`)
+      await apiPatch(`/admin/products/variants/${id}/deactivate`, { product_id: productId, expected_updated_at: expectedUpdatedAt })
       return []
     }
-    const existing = await apiGet<AnyRow>(`/admin/products/${productId}`)
-    const variants = asArray(existing.variants).map((row) => normalize(row) as AnyRow)
-    if (id) {
-      const index = variants.findIndex((row) => String(row.id) === String(id))
-      if (index >= 0) variants[index] = { ...variants[index], ...body, id }
-      else variants.push({ ...body, id })
-    } else {
-      variants.push(body)
-    }
-    return asArray(await apiPut(`/admin/products/${productId}/variants`, { variants }))
+    if (id) return asArray(await apiPatch(`/admin/products/variants/${id}`, payload))
+    return asArray(await apiPost(`/admin/products/${productId}/variants`, payload))
   }
 
   if (table === 'product_inventory' || table === 'inventory') {
@@ -981,9 +1184,18 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
     case 'admin_confirm_customer_order': {
       const decision = String(p('decision') ?? 'confirmed')
       if (decision === 'confirmed' || decision === 'confirm') {
-        return [normalize(await apiPost(`/admin/orders/${p('order_id')}/confirm`, { note: p('note') ?? null }))]
+        return [await confirmAdminCustomerOrderRest(String(p('order_id')), {
+          note: p('note') ?? null,
+          deliveryDate: p('delivery_date') ?? null,
+          windowStart: p('window_start') ?? null,
+          windowEnd: p('window_end') ?? null,
+          idempotencyKey: p('idempotency_key') ?? null,
+        })]
       }
-      return [normalize(await apiPost(`/admin/orders/${p('order_id')}/reject`, { reason: p('note') || 'Order rejected.' }))]
+      return [await rejectAdminCustomerOrderRest(String(p('order_id')), {
+        reason: String(p('note') || 'Order rejected.'),
+        idempotencyKey: p('idempotency_key') ?? null,
+      })]
     }
 
     case 'admin_list_vendor_pickups': {
@@ -996,7 +1208,10 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
       return asArray(await apiGet('/admin/orders/pickups/overdue'))
 
     case 'admin_mark_vendor_picked_up':
-      return [normalize(await apiPost(`/admin/vendor-pickups/${p('pickup_id')}/collected`))]
+      return [normalize(await apiPost(`/admin/vendor-pickups/${p('pickup_id')}/collected`, {
+        idempotency_key: p('idempotency_key') ?? undefined,
+        note: p('note') ?? undefined,
+      }))]
 
     case 'admin_adjust_inventory': {
       const row = await findInventoryByAdjustmentId(String(p('inventory_id')))
@@ -1099,12 +1314,14 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
 
     case 'admin_confirm_orders_with_delivery_batch': {
       const orderIds = Array.isArray(p('order_ids')) ? p('order_ids') : []
+      const batchKey = p('idempotency_key') ? String(p('idempotency_key')) : null
       for (const orderId of orderIds) {
-        await apiPost(`/admin/orders/${orderId}/confirm`, {
-          delivery_date: p('expected_delivery_date') ?? undefined,
-          window_start: p('delivery_window_start') ?? null,
-          window_end: p('delivery_window_end') ?? null,
+        await confirmAdminCustomerOrderRest(String(orderId), {
+          deliveryDate: p('expected_delivery_date') ?? null,
+          windowStart: p('delivery_window_start') ?? null,
+          windowEnd: p('delivery_window_end') ?? null,
           note: p('delivery_note') ?? null,
+          idempotencyKey: batchKey ? `${batchKey}:${orderId}` : null,
         })
       }
       const batch = await apiPost<AnyRow>('/admin/orders/batches/combined', {
@@ -1136,7 +1353,27 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
       return asArray(await apiPost(`/admin/orders/batches/${p('batch_id')}/assign-driver`, { driver_user_id: p('driver_user_id') })).length
 
     case 'admin_cancel_order_item':
-      return [normalize(await apiPost(`/admin/orders/items/${p('item_id')}/cancel`, { reason: p('reason') }))]
+      return [await cancelAdminOrderItemRest(String(p('item_id')), {
+        reason: String(p('reason') ?? ''),
+        quantity: p('quantity') ?? null,
+        idempotencyKey: p('idempotency_key') ?? null,
+      })]
+
+    case 'admin_mark_order_item_stock_unavailable':
+      return [await setAdminOrderItemStockRest(String(p('item_id')), {
+        unavailable: true,
+        note: p('note') ?? null,
+        quantity: p('quantity') ?? null,
+        arrangeDays: p('arrange_days') ?? 7,
+        idempotencyKey: p('idempotency_key') ?? null,
+      })]
+
+    case 'admin_clear_order_item_stock_unavailable':
+      return [await setAdminOrderItemStockRest(String(p('item_id')), {
+        unavailable: false,
+        note: p('note') ?? null,
+        idempotencyKey: p('idempotency_key') ?? null,
+      })]
 
     case 'admin_update_store_settings':
       return normalize(await apiPatch('/admin/store-settings', p('settings')))

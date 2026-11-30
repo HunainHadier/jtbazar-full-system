@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import {
   AuditAction,
   BannerCampaignType,
   CaseStatus,
   DailyStatus,
+  FulfillmentAcceptanceStatus,
   InventoryMovementType,
   MfaFactorType,
   ModerationStatus,
@@ -31,7 +32,15 @@ import { requireVendor } from '../middleware/vendor';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
 import { currentUser } from '../modules/auth/service';
-import { saveBase64Upload, removeUpload, uploadSignature } from '../modules/storage/localStorage';
+import {
+  isFoodSuborder,
+  markSuborderReady,
+  recordFulfillmentAcceptance,
+  reportOutOfStock,
+  transitionSuborder,
+  type Actor,
+} from '../modules/orderManagement/orderManagement.service';
+import { saveBase64Upload, removeUpload, readUpload, uploadSignature } from '../modules/storage/localStorage';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -61,6 +70,25 @@ function lower(value: unknown): string | null {
 
 function ownershipOr404(condition: boolean, message = 'Record not found or you do not have permission to access it.'): void {
   if (!condition) throw new ApiError(404, 'NOT_FOUND', message);
+}
+
+function vendorActor(req: Request): Actor {
+  return { id: req.auth!.userId, role: 'VENDOR' };
+}
+
+function requestKey(req: Request): string | undefined {
+  const fromBody = (req.body as { idempotency_key?: unknown } | undefined)?.idempotency_key;
+  if (typeof fromBody === 'string' && fromBody.trim().length >= 8) return fromBody.trim().slice(0, 120);
+  const fromHeader = req.header('idempotency-key');
+  return fromHeader && fromHeader.trim().length >= 8 ? fromHeader.trim().slice(0, 120) : undefined;
+}
+
+function foodFlags(items: Array<Record<string, any>>) {
+  return items.map((item) => ({
+    foodUnitPrice: item.product?.foodUnitPrice ?? null,
+    isDailyItem: item.product?.isDailyItem === true,
+    isFoodCategory: item.product?.category?.isFoodCategory === true,
+  }));
 }
 
 async function vendorProfile(userId: string) {
@@ -562,105 +590,195 @@ router.get('/products/:id/variants', requireVendor, asyncHandler(async (req, res
       attributes: row.attributes,
       image_url: row.imageUrl,
       quantity: stock.get(row.id) ?? 0,
+      updated_at: row.updatedAt.toISOString(),
     })),
   });
 }));
 
-const variantsSchema = z.object({
+const vendorVariantWriteSchema = z.object({
   body: z.object({
-    variants: z.array(z.object({
-      id: z.string().nullable().optional(),
-      option_label: z.string().trim().min(1).max(80),
-      option_value: z.string().trim().min(1).max(120),
-      sku: z.string().trim().max(120).nullable().optional(),
-      price_override: z.number().min(0).max(1_000_000).nullable(),
-      attributes: z.record(z.string(), z.unknown()).default({}),
-      image_url: z.string().max(512).nullable().optional(),
-      quantity: z.number().int().min(0).max(1_000_000),
-    })).max(100),
+    option_label: z.string().trim().min(1).max(80),
+    option_value: z.string().trim().min(1).max(120),
+    sku: z.string().trim().max(120).nullable().optional(),
+    price_override: z.number().min(0).max(1_000_000).nullable(),
+    attributes: z.record(z.string(), z.unknown()).default({}),
+    image_url: z.string().max(512).nullable().optional(),
+    quantity: z.number().int().min(0).max(1_000_000),
+    expected_updated_at: z.string().nullable().optional(),
   }),
 });
 
-router.put('/products/:id/variants', requireVendor, validate(variantsSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof variantsSchema>).body;
+function vendorExpectedDate(value: unknown): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) throw new ApiError(400, 'VALIDATION_ERROR', 'The variant version is not valid.');
+  return parsed;
+}
+
+async function assertVendorVariantSkuAvailable(
+  tx: Prisma.TransactionClient,
+  sku: string | null | undefined,
+  productId: string,
+  excludeVariantId?: string,
+): Promise<void> {
+  if (!sku) return;
+  const conflict = await tx.productVariant.findFirst({
+    where: {
+      sku,
+      productId,
+      ...(excludeVariantId ? { id: { not: excludeVariantId } } : {}),
+    },
+    select: { id: true },
+  });
+  if (conflict) throw new ApiError(409, 'SKU_IN_USE', 'A variant with this SKU already exists.');
+}
+
+async function writeVendorVariantStock(
+  tx: Prisma.TransactionClient,
+  productId: string,
+  variantId: string,
+  quantity: number,
+  actorId: string,
+): Promise<void> {
+  const existing = await tx.inventory.findFirst({
+    where: { productId, variantId },
+    select: { id: true, quantity: true },
+  });
+  if (existing?.quantity === quantity) return;
+  if (existing) {
+    await tx.inventory.update({ where: { id: existing.id }, data: { quantity } });
+  } else {
+    await tx.inventory.create({ data: { productId, variantId, quantity } });
+  }
+  await tx.inventoryMovement.create({
+    data: {
+      productId,
+      variantId,
+      quantityDelta: quantity - (existing?.quantity ?? 0),
+      movementType: InventoryMovementType.ADJUSTMENT,
+      note: 'Vendor variant stock save',
+      actorId,
+    },
+  });
+}
+
+async function vendorOwnedProduct(productId: string, vendorId: string) {
   const product = await prisma.product.findFirst({
-    where: { id: req.params.id, sellerId: req.vendor!.id },
+    where: { id: productId, sellerId: vendorId },
     select: { id: true, commissionPercent: true },
   });
   ownershipOr404(Boolean(product));
+  return product!;
+}
 
-  const keys = body.variants.map((variant) => `${variant.option_label.toLowerCase()}::${variant.option_value.toLowerCase()}`);
-  if (new Set(keys).size !== keys.length) {
-    throw new ApiError(400, 'VALIDATION_ERROR', 'Duplicate variant option and value. Please make each variant unique.');
-  }
-  const skus = body.variants.map((variant) => variant.sku?.trim()).filter((sku): sku is string => Boolean(sku));
-  if (new Set(skus.map((sku) => sku.toLowerCase())).size !== skus.length) {
-    throw new ApiError(409, 'SKU_IN_USE', 'Variant SKUs must be unique.');
-  }
-
+router.post('/products/:id/variants', requireVendor, validate(vendorVariantWriteSchema), asyncHandler(async (req, res) => {
+  const product = await vendorOwnedProduct(req.params.id, req.vendor!.id);
+  const b = (req.parsed as z.infer<typeof vendorVariantWriteSchema>).body;
+  const multiplier = 1 + Number(product.commissionPercent) / 100;
   const saved = await prisma.$transaction(async (tx) => {
-    if (skus.length) {
-      const conflict = await tx.productVariant.findFirst({
-        where: { sku: { in: skus }, productId: { not: product!.id } },
-        select: { sku: true },
-      });
-      if (conflict) throw new ApiError(409, 'SKU_IN_USE', 'A variant with this SKU already exists.');
-    }
-    const keptIds: string[] = [];
-    for (const [index, variant] of body.variants.entries()) {
-      const multiplier = 1 + Number(product!.commissionPercent) / 100;
-      const data = {
-        optionLabel: variant.option_label,
-        optionValue: variant.option_value,
-        sku: variant.sku?.trim() || null,
-        priceOverride: variant.price_override == null ? null : Number((variant.price_override * multiplier).toFixed(2)),
-        attributes: variant.attributes as Prisma.InputJsonValue,
-        imageUrl: variant.image_url?.trim() || null,
-        sortOrder: index,
+    await assertVendorVariantSkuAvailable(tx, b.sku?.trim() || null, product.id);
+    const sortOrder = await tx.productVariant.count({ where: { productId: product.id } });
+    const row = await tx.productVariant.create({
+      data: {
+        productId: product.id,
+        optionLabel: b.option_label,
+        optionValue: b.option_value,
+        sku: b.sku?.trim() || null,
+        priceOverride: b.price_override == null ? null : Number((b.price_override * multiplier).toFixed(2)),
+        attributes: b.attributes as Prisma.InputJsonValue,
+        imageUrl: b.image_url?.trim() || null,
+        sortOrder,
         isActive: true,
-      };
-      let variantId = variant.id && !variant.id.startsWith('new-') ? variant.id : null;
-      if (variantId) {
-        const owned = await tx.productVariant.findFirst({ where: { id: variantId, productId: product!.id }, select: { id: true } });
-        ownershipOr404(Boolean(owned));
-        await tx.productVariant.update({ where: { id: variantId }, data });
-      } else {
-        const created = await tx.productVariant.create({ data: { productId: product!.id, ...data } });
-        variantId = created.id;
+      },
+    });
+    await writeVendorVariantStock(tx, product.id, row.id, b.quantity, req.auth!.userId);
+    await tx.auditLog.create({
+      data: { actorId: req.auth!.userId, action: AuditAction.INSERT, entity: 'ProductVariant', entityId: row.id, details: { product_id: product.id } },
+    });
+    return row;
+  });
+  res.status(201).json({ id: saved.id, updated_at: saved.updatedAt.toISOString() });
+}));
+
+const vendorVariantUpdateSchema = vendorVariantWriteSchema.extend({
+  body: vendorVariantWriteSchema.shape.body.extend({ product_id: z.string().uuid() }),
+});
+
+router.patch('/products/variants/:id', requireVendor, validate(vendorVariantUpdateSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof vendorVariantUpdateSchema>).body;
+  const product = await vendorOwnedProduct(b.product_id, req.vendor!.id);
+  const existing = await prisma.productVariant.findFirst({
+    where: { id: req.params.id, productId: product.id, isActive: true },
+    select: { id: true },
+  });
+  ownershipOr404(Boolean(existing));
+  const expected = vendorExpectedDate(b.expected_updated_at);
+  const multiplier = 1 + Number(product.commissionPercent) / 100;
+  const saved = await prisma.$transaction(async (tx) => {
+    await assertVendorVariantSkuAvailable(tx, b.sku?.trim() || null, product.id, req.params.id);
+    const result = await tx.productVariant.updateMany({
+      where: {
+        id: req.params.id,
+        productId: product.id,
+        isActive: true,
+        ...(expected ? { updatedAt: expected } : {}),
+      },
+      data: {
+        optionLabel: b.option_label,
+        optionValue: b.option_value,
+        sku: b.sku?.trim() || null,
+        priceOverride: b.price_override == null ? null : Number((b.price_override * multiplier).toFixed(2)),
+        attributes: b.attributes as Prisma.InputJsonValue,
+        imageUrl: b.image_url?.trim() || null,
+      },
+    });
+    if (!result.count) {
+      const current = await tx.productVariant.findFirst({ where: { id: req.params.id }, select: { productId: true, updatedAt: true, isActive: true } });
+      if (!current || current.productId !== product.id || !current.isActive) {
+        throw new ApiError(404, 'NOT_FOUND', 'Variant not found for this product.');
       }
-      keptIds.push(variantId!);
-      const existingInventory = await tx.inventory.findFirst({
-        where: { productId: product!.id, variantId },
-        select: { id: true, quantity: true },
-      });
-      if (!existingInventory || existingInventory.quantity !== variant.quantity) {
-        if (existingInventory) {
-          await tx.inventory.update({ where: { id: existingInventory.id }, data: { quantity: variant.quantity } });
-        } else {
-          await tx.inventory.create({ data: { productId: product!.id, variantId, quantity: variant.quantity } });
-        }
-        await tx.inventoryMovement.create({
-          data: {
-            productId: product!.id,
-            variantId,
-            quantityDelta: variant.quantity - (existingInventory?.quantity ?? 0),
-            movementType: InventoryMovementType.ADJUSTMENT,
-            note: 'Vendor variant stock save',
-            actorId: req.auth!.userId,
-          },
-        });
-      }
+      throw new ApiError(409, 'CONFLICT', 'This variant changed while you were editing it. Refresh and try again.');
     }
-    await tx.productVariant.updateMany({
-      where: { productId: product!.id, id: { notIn: keptIds } },
+    await writeVendorVariantStock(tx, product.id, req.params.id, b.quantity, req.auth!.userId);
+    await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'ProductVariant', entityId: req.params.id } });
+    const row = await tx.productVariant.findUnique({ where: { id: req.params.id }, select: { updatedAt: true } });
+    return row;
+  });
+  res.json({ id: req.params.id, updated_at: saved?.updatedAt.toISOString() ?? null });
+}));
+
+router.patch('/products/variants/:id/deactivate', requireVendor, validate(z.object({ body: z.object({
+  product_id: z.string().uuid(),
+  expected_updated_at: z.string().nullable().optional(),
+}) })), asyncHandler(async (req, res) => {
+  const b = (req.parsed as { body: { product_id: string; expected_updated_at?: string | null } }).body;
+  const product = await vendorOwnedProduct(b.product_id, req.vendor!.id);
+  const existing = await prisma.productVariant.findFirst({
+    where: { id: req.params.id, productId: product.id, isActive: true },
+    select: { id: true },
+  });
+  ownershipOr404(Boolean(existing));
+  const expected = vendorExpectedDate(b.expected_updated_at);
+  await prisma.$transaction(async (tx) => {
+    const result = await tx.productVariant.updateMany({
+      where: {
+        id: req.params.id,
+        productId: product.id,
+        isActive: true,
+        ...(expected ? { updatedAt: expected } : {}),
+      },
       data: { isActive: false },
     });
-    await tx.auditLog.create({
-      data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'ProductVariant', entityId: product!.id, details: { count: keptIds.length } },
-    });
-    return tx.productVariant.findMany({ where: { id: { in: keptIds } }, orderBy: { sortOrder: 'asc' } });
+    if (!result.count) {
+      const current = await tx.productVariant.findFirst({ where: { id: req.params.id }, select: { productId: true, updatedAt: true, isActive: true } });
+      if (!current || current.productId !== product.id || !current.isActive) {
+        throw new ApiError(404, 'NOT_FOUND', 'Variant not found for this product.');
+      }
+      throw new ApiError(409, 'CONFLICT', 'This variant changed while you were editing it. Refresh and try again.');
+    }
+    await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'ProductVariant', entityId: req.params.id, details: { is_active: false } } });
   });
-  res.json({ saved: saved.length });
+  res.status(204).send();
 }));
 
 // Product media ------------------------------------------------------------
@@ -1079,12 +1197,318 @@ router.get('/orders/pickup-statuses', requireVendor, validate(pickupStatusSchema
   res.json({ statuses: rows.map((row) => ({ order_id: row.orderId, status: lower(row.status) })) });
 }));
 
+function mapVendorItem(row: Record<string, any>) {
+  const remaining = Math.max(0, row.quantity - row.cancelledQuantity);
+  return {
+    id: row.id,
+    suborder_id: row.suborderId,
+    product_id: row.productId,
+    product_name_snapshot: row.productNameSnapshot,
+    sku_snapshot: row.skuSnapshot,
+    quantity: row.quantity,
+    remaining_quantity: remaining,
+    cancelled_quantity: row.cancelledQuantity,
+    unit_price: decimal(row.unitPrice),
+    gross_line_total: decimal(row.grossLineTotal ?? row.lineTotal),
+    discount_amount: decimal(row.discountAmount),
+    line_total: decimal(row.lineTotal),
+    vendor_fulfillment_status: lower(row.vendorFulfillmentStatus),
+    delivery_status: lower(row.deliveryStatus),
+    pickup_status: row.pickups?.[0] ? lower(row.pickups[0].status) : null,
+    stock_unavailable_at: iso(row.stockUnavailableAt),
+    stock_arranged_deadline_at: iso(row.stockArrangedDeadlineAt),
+    stock_unavailable_note: row.stockUnavailableNote,
+    vendor_note: row.vendorNote,
+    workflow: isFoodSuborder(foodFlags([row])) ? 'food' : 'commerce',
+  };
+}
+
+function mapVendorSuborder(row: Record<string, any>) {
+  const items = row.items ?? [];
+  return {
+    id: row.id,
+    suborder_number: row.suborderNumber,
+    owner_type: row.ownerType,
+    owner_key: row.ownerKey,
+    seller_name_snapshot: row.sellerNameSnapshot,
+    fulfillment_status: lower(row.fulfillmentStatus),
+    acceptance_status: lower(row.acceptanceStatus),
+    accepted_at: iso(row.acceptedAt ?? null),
+    acceptance_note: row.acceptanceNote ?? null,
+    decline_reason: row.declineReason ?? null,
+    workflow: isFoodSuborder(foodFlags(items)) ? 'food' : 'commerce',
+    item_subtotal: decimal(row.itemSubtotal),
+    discount_amount: decimal(row.discountAmount),
+    delivery_fee_allocated: decimal(row.deliveryFeeAllocated),
+    cod_expected_amount: decimal(row.codExpectedAmount),
+    total: decimal(row.total),
+    item_count: row.itemCount,
+    pickup_status: row.pickups?.[0] ? lower(row.pickups[0].status) : null,
+    order: {
+      id: row.orderId,
+      order_number: row.order?.orderNumber ?? null,
+      created_at: iso(row.order?.createdAt ?? null),
+    },
+    items: items.map(mapVendorItem),
+  };
+}
+
+const suborderQuery = z.object({
+  query: z.object({
+    page: z.coerce.number().int().min(0).default(0),
+    page_size: z.coerce.number().int().min(1).max(50).default(20),
+    search: z.string().trim().max(120).default(''),
+    status: z.string().trim().max(40).default('all'),
+    workflow: z.enum(['all', 'food', 'commerce']).default('all'),
+  }),
+});
+
+router.get('/suborders', requireVendor, validate(suborderQuery), asyncHandler(async (req, res) => {
+  const q = (req.parsed as z.infer<typeof suborderQuery>).query;
+  const where: Prisma.SuborderWhereInput = { sellerId: req.vendor!.id };
+  if (q.search) {
+    where.OR = [
+      { suborderNumber: { contains: q.search } },
+      { sellerNameSnapshot: { contains: q.search } },
+      { order: { orderNumber: { contains: q.search } } },
+    ];
+  }
+  if (q.status !== 'all') {
+    const status = q.status.toUpperCase();
+    if (!Object.values(VendorFulfillmentStatus).includes(status as VendorFulfillmentStatus)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Unknown fulfilment status.');
+    }
+    where.fulfillmentStatus = status as VendorFulfillmentStatus;
+  }
+  const foodFilter: Prisma.SuborderWhereInput = {
+    items: {
+      some: {
+        product: {
+          OR: [
+            { isDailyItem: true },
+            { foodUnitPrice: { not: null } },
+            { category: { isFoodCategory: true } },
+          ],
+        },
+      },
+    },
+  };
+  if (q.workflow === 'food') Object.assign(where, foodFilter);
+  if (q.workflow === 'commerce') where.NOT = foodFilter;
+  const include = {
+    order: { select: { orderNumber: true, orderStatus: true, confirmationStatus: true, createdAt: true } },
+    items: {
+      include: {
+        product: { select: { isDailyItem: true, foodUnitPrice: true, category: { select: { isFoodCategory: true } } } },
+      },
+      orderBy: { createdAt: 'asc' as const },
+    },
+    pickups: { where: { sellerId: req.vendor!.id }, select: { status: true }, take: 1 },
+  };
+  const [rows, total] = await Promise.all([
+    prisma.suborder.findMany({ where, include, orderBy: { createdAt: 'desc' }, skip: q.page * q.page_size, take: q.page_size }),
+    prisma.suborder.count({ where }),
+  ]);
+  res.json({ suborders: rows.map(mapVendorSuborder), total, page: q.page, page_size: q.page_size });
+}));
+
+async function ownedVendorSuborder(req: Request) {
+  const suborder = await prisma.suborder.findFirst({ where: { id: req.params.id, sellerId: req.vendor!.id } });
+  ownershipOr404(Boolean(suborder));
+  return suborder!;
+}
+
+router.get('/suborders/:id', requireVendor, asyncHandler(async (req, res) => {
+  const owned = await ownedVendorSuborder(req);
+  const suborder = await prisma.suborder.findUnique({
+    where: { id: owned.id },
+    include: {
+      order: { select: { orderNumber: true, orderStatus: true, confirmationStatus: true, createdAt: true } },
+      items: {
+        include: {
+          product: { select: { isDailyItem: true, foodUnitPrice: true, category: { select: { isFoodCategory: true } } } },
+        },
+        orderBy: { createdAt: 'asc' },
+      },
+      pickups: { where: { sellerId: req.vendor!.id }, orderBy: { updatedAt: 'desc' } },
+      events: { orderBy: { createdAt: 'asc' }, take: 100 },
+      stockReports: { orderBy: { createdAt: 'desc' }, take: 50 },
+    },
+  });
+  res.json({
+    suborder: mapVendorSuborder(suborder!),
+    timeline: suborder!.events.map((event) => ({
+      id: event.id,
+      action: lower(event.action),
+      actor_role: lower(event.actorRole),
+      previous_status: event.previousStatus,
+      new_status: event.newStatus,
+      reason: event.reason,
+      created_at: event.createdAt.toISOString(),
+    })),
+    stock_reports: suborder!.stockReports.map((report) => ({
+      id: report.id,
+      order_item_id: report.orderItemId,
+      quantity: report.quantity,
+      reason: report.reason,
+      status: lower(report.status),
+      customer_decision: lower(report.customerDecision),
+      decision_note: report.decisionNote,
+      decided_at: iso(report.decidedAt),
+    })),
+  });
+}));
+
+const suborderNoteSchema = z.object({
+  body: z.object({
+    note: z.string().trim().max(1000).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+const suborderTransitionSchema = z.object({
+  body: z.object({
+    target: z.enum(['accepted', 'processing', 'ready_for_dispatch']),
+    note: z.string().trim().max(1000).optional(),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+const VENDOR_TARGETS: Record<string, VendorFulfillmentStatus> = {
+  accepted: VendorFulfillmentStatus.ACCEPTED,
+  processing: VendorFulfillmentStatus.PROCESSING,
+  ready_for_dispatch: VendorFulfillmentStatus.READY_FOR_DISPATCH,
+};
+
+async function transitionVendorSuborder(req: Request, target: VendorFulfillmentStatus, note?: string | null) {
+  const owned = await ownedVendorSuborder(req);
+  const updated = await prisma.$transaction((tx) => transitionSuborder(tx, {
+    suborderId: owned.id,
+    target,
+    actor: vendorActor(req),
+    reason: `Vendor moved Suborder ${owned.suborderNumber} to ${target.toLowerCase()}`,
+    note: note ?? null,
+    idempotencyKey: requestKey(req),
+  }));
+  return updated;
+}
+
+async function acceptVendorSuborder(req: Request, note?: string | null) {
+  const owned = await ownedVendorSuborder(req);
+  const result = await prisma.$transaction((tx) => recordFulfillmentAcceptance(tx, {
+    suborderId: owned.id,
+    outcome: FulfillmentAcceptanceStatus.ACCEPTED,
+    actor: vendorActor(req),
+    reason: note ?? 'Vendor accepted fulfilment responsibility',
+    idempotencyKey: requestKey(req),
+  }));
+  return result.suborder;
+}
+
+router.post('/suborders/:id/transition', requireVendor, validate(suborderTransitionSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof suborderTransitionSchema>).body;
+  const updated = b.target === 'accepted'
+    ? await acceptVendorSuborder(req, b.note ?? null)
+    : await transitionVendorSuborder(req, VENDOR_TARGETS[b.target]!, b.note ?? null);
+  res.json({
+    suborder_id: updated.id,
+    status: lower(updated.fulfillmentStatus),
+    order_status: null,
+  });
+}));
+
+router.post('/suborders/:id/accept', requireVendor, validate(suborderNoteSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof suborderNoteSchema>).body;
+  const updated = await acceptVendorSuborder(req, b.note ?? null);
+  res.json({ suborder_id: updated.id, status: lower(updated.fulfillmentStatus) });
+}));
+
+const suborderDeclineSchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(3).max(1000),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+router.post('/suborders/:id/decline', requireVendor, validate(suborderDeclineSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof suborderDeclineSchema>).body;
+  const owned = await ownedVendorSuborder(req);
+  const result = await prisma.$transaction((tx) => recordFulfillmentAcceptance(tx, {
+    suborderId: owned.id,
+    outcome: FulfillmentAcceptanceStatus.DECLINED,
+    actor: vendorActor(req),
+    reason: b.reason,
+    idempotencyKey: requestKey(req),
+  }));
+  res.json({ replayed: result.replayed, suborder_id: result.suborder.id, status: lower(result.suborder.fulfillmentStatus) });
+}));
+
+router.post('/suborders/:id/processing', requireVendor, validate(suborderNoteSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof suborderNoteSchema>).body;
+  const updated = await transitionVendorSuborder(req, VendorFulfillmentStatus.PROCESSING, b.note ?? null);
+  res.json({ suborder_id: updated.id, status: lower(updated.fulfillmentStatus) });
+}));
+
+router.post('/suborders/:id/ready', requireVendor, validate(suborderNoteSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof suborderNoteSchema>).body;
+  const owned = await ownedVendorSuborder(req);
+  const updated = await prisma.$transaction((tx) => markSuborderReady(tx, {
+    suborderId: owned.id,
+    actor: vendorActor(req),
+    note: b.note ?? null,
+    idempotencyKey: requestKey(req),
+  }));
+  await audit(req.auth!.userId, AuditAction.UPDATE, 'VendorPickup', owned.id, { action: 'suborder_ready' });
+  res.json({ suborder_id: updated.id, status: lower(updated.fulfillmentStatus), pickup_status: 'ready_for_pickup' });
+}));
+
+const stockReportSchema = z.object({
+  body: z.object({
+    order_item_id: z.string().uuid(),
+    quantity: z.number().int().min(1).max(99).optional(),
+    reason: z.string().trim().min(3).max(500),
+    idempotency_key: z.string().trim().min(8).max(120).optional(),
+  }).passthrough(),
+});
+
+router.post('/suborders/:id/stock-report', requireVendor, validate(stockReportSchema), asyncHandler(async (req, res) => {
+  const b = (req.parsed as z.infer<typeof stockReportSchema>).body;
+  const owned = await ownedVendorSuborder(req);
+  const item = await prisma.orderItem.findFirst({
+    where: { id: b.order_item_id, suborderId: owned.id, sellerId: req.vendor!.id },
+    select: { quantity: true, cancelledQuantity: true },
+  });
+  ownershipOr404(Boolean(item));
+  const quantity = b.quantity ?? Math.max(0, item!.quantity - item!.cancelledQuantity);
+  const result = await prisma.$transaction((tx) => reportOutOfStock(tx, {
+    suborderId: owned.id,
+    orderItemId: b.order_item_id,
+    sellerId: req.vendor!.id,
+    actor: vendorActor(req),
+    quantity,
+    reason: b.reason,
+    idempotencyKey: requestKey(req),
+  }));
+  res.status(result.replayed ? 200 : 201).json({
+    replayed: result.replayed,
+    report: {
+      id: result.report.id,
+      status: lower(result.report.status),
+      quantity: result.report.quantity,
+      reason: result.report.reason,
+    },
+  });
+}));
+
+// Backward-compatible order-level route. It now delegates to the guarded
+// Suborder handover service instead of mutating item/pickup rows directly.
 router.post('/orders/:id/ready', requireVendor, asyncHandler(async (req, res) => {
   const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : null;
   const items = await prisma.orderItem.findMany({
     where: { orderId: req.params.id, sellerId: req.vendor!.id },
     select: {
       id: true,
+      suborderId: true,
       vendorFulfillmentStatus: true,
       order: { select: { confirmationStatus: true, orderStatus: true } },
     },
@@ -1097,36 +1521,27 @@ router.post('/orders/:id/ready', requireVendor, asyncHandler(async (req, res) =>
   if (!active.length) {
     throw new ApiError(400, 'INVALID_STATUS', 'This order item is cancelled.');
   }
-  const existing = await prisma.vendorPickup.findUnique({
-    where: { orderId_sellerId: { orderId: req.params.id, sellerId: req.vendor!.id } },
-    select: { status: true },
-  });
-  if (existing && [VendorPickupStatus.PICKED_UP, VendorPickupStatus.CANCELLED].some((status) => status === existing!.status)) {
-    throw new ApiError(400, 'INVALID_STATUS', 'This order can no longer be marked ready for pickup.');
+  const suborderIds = [...new Set(active.map((item) => item.suborderId).filter((id): id is string => Boolean(id)))];
+  if (!suborderIds.length) {
+    throw new ApiError(400, 'INVALID_STATUS', 'This order has no vendor Suborder to hand over.');
   }
-  const [pickup] = await prisma.$transaction([
-    prisma.vendorPickup.upsert({
-      where: { orderId_sellerId: { orderId: req.params.id, sellerId: req.vendor!.id } },
-      create: {
-        orderId: req.params.id,
-        sellerId: req.vendor!.id,
-        status: VendorPickupStatus.READY_FOR_PICKUP,
-        readyAt: new Date(),
-        vendorNote: note,
-      },
-      update: {
-        status: VendorPickupStatus.READY_FOR_PICKUP,
-        readyAt: new Date(),
-        vendorNote: note,
-      },
-    }),
-    ...active.map((item) => prisma.orderItem.update({
-      where: { id: item.id },
-      data: { vendorFulfillmentStatus: VendorFulfillmentStatus.PROCESSING, vendorNote: note, vendorUpdatedAt: new Date() },
-    })),
-  ]);
-  await audit(req.auth!.userId, AuditAction.UPDATE, 'VendorPickup', pickup.id, { order_id: req.params.id });
-  res.json({ pickup_status: lower(pickup.status) });
+  const updated = await prisma.$transaction(async (tx) => {
+    const rows = [];
+    for (const suborderId of suborderIds) {
+      rows.push(await markSuborderReady(tx, {
+        suborderId,
+        actor: vendorActor(req),
+        note,
+        idempotencyKey: requestKey(req) ? `${requestKey(req)}:${suborderId}` : undefined,
+      }));
+    }
+    return rows;
+  });
+  await audit(req.auth!.userId, AuditAction.UPDATE, 'VendorPickup', req.params.id, { suborder_ids: suborderIds });
+  res.json({
+    pickup_status: 'ready_for_pickup',
+    suborders: updated.map((row) => ({ id: row.id, status: lower(row.fulfillmentStatus) })),
+  });
 }));
 
 router.get('/cases', requireVendor, asyncHandler(async (req, res) => {
@@ -1252,6 +1667,8 @@ function promotionData(body: z.infer<typeof promotionSchema>['body']) {
     discountPercent: body.discount_percent,
     startDate: body.start_date ? new Date(body.start_date) : null,
     endDate: body.end_date ? new Date(body.end_date) : null,
+    startsAt: body.start_date ? new Date(body.start_date) : null,
+    endsAt: body.end_date ? new Date(body.end_date) : null,
     isPlatformWide: false,
     status: PromotionStatus.PENDING_REVIEW,
     displayPosition: positionMap[body.display_position],
@@ -1302,6 +1719,136 @@ router.delete('/promotions/:id', requireVendor, asyncHandler(async (req, res) =>
   }
   await audit(req.auth!.userId, AuditAction.DELETE, 'Promotion', row!.id, { images_removed: paths.length });
   res.json({ deleted: true });
+}));
+
+const bannerRequestSchema = z.object({ body: z.object({
+  title: z.string().trim().min(3).max(240),
+  description: z.string().trim().min(1).max(5000),
+  desktop_image_url: z.string().regex(/^\/files\/shop-images\/[A-Za-z0-9._/-]+$/).max(512),
+  mobile_image_url: z.string().regex(/^\/files\/shop-images\/[A-Za-z0-9._/-]+$/).max(512).nullable().optional(),
+  cta_text: z.string().trim().min(1).max(120),
+  cta_destination: z.string().regex(/^\/(?!\/)[A-Za-z0-9/_?=&%.-]*$/).max(512),
+  placement: z.enum(['hero_banner', 'top_promo']),
+  starts_at: z.string().datetime(),
+  ends_at: z.string().datetime(),
+  campaign_id: z.string().uuid().nullable().optional(),
+  product_ids: z.array(z.string().uuid()).max(100).default([]),
+  vendor_notes: z.string().max(2000).optional(),
+  status: z.enum(['draft', 'submitted']).optional(),
+}) });
+
+function bannerRequestPayload(body: z.infer<typeof bannerRequestSchema>['body']) {
+  const startsAt = new Date(body.starts_at);
+  const endsAt = new Date(body.ends_at);
+  if (endsAt <= startsAt) throw new ApiError(400, 'VALIDATION_ERROR', 'End date must be after start date.');
+  return {
+    title: body.title, description: body.description,
+    desktopImageUrl: body.desktop_image_url, mobileImageUrl: body.mobile_image_url ?? null,
+    ctaText: body.cta_text, ctaDestination: body.cta_destination,
+    placement: body.placement === 'top_promo' ? PromotionPosition.TOP_PROMO : PromotionPosition.HERO_BANNER,
+    startsAt, endsAt, campaignId: body.campaign_id ?? null,
+    productIds: body.product_ids as Prisma.InputJsonValue, vendorNotes: body.vendor_notes || null,
+  };
+}
+
+async function assertOwnedBannerAsset(url: string | null | undefined, userId: string) {
+  if (!url) return;
+  const storageKey = url.replace('/files/shop-images/', '');
+  const asset = await prisma.storageObject.findFirst({ where: { bucket: 'shop-images', storageKey, ownerUserId: userId, status: 'ACTIVE' }, select: { id: true, mimeType: true } });
+  if (!asset) throw new ApiError(400, 'VALIDATION_ERROR', 'Banner artwork must be uploaded to your own JTBazar shop image storage.');
+  const file = await readUpload('shop-images', storageKey);
+  const bytes = file.buffer;
+  const mimeType = asset.mimeType;
+  const validImage = mimeType === 'image/jpeg'
+    ? bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+    : mimeType === 'image/png'
+      ? bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+      : mimeType === 'image/webp'
+        ? bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+        : mimeType === 'image/avif'
+          ? bytes.length >= 12 && bytes.toString('ascii', 4, 8) === 'ftyp' && /^(avif|avis)$/.test(bytes.toString('ascii', 8, 12))
+          : false;
+  if (!validImage) throw new ApiError(400, 'INVALID_FILE_TYPE', 'Banner image bytes do not match a supported image format.');
+}
+
+function mapBannerRequest(row: Record<string, any>) {
+  return {
+    id: row.id, title: row.title, description: row.description,
+    desktop_image_url: row.desktopImageUrl, mobile_image_url: row.mobileImageUrl,
+    cta_text: row.ctaText, cta_destination: row.ctaDestination,
+    placement: lower(row.placement), starts_at: iso(row.startsAt), ends_at: iso(row.endsAt),
+    campaign_id: row.campaignId, product_ids: asArray(row.productIds), vendor_notes: row.vendorNotes,
+    status: lower(row.status), admin_feedback: row.adminFeedback,
+    reviewed_at: iso(row.reviewedAt), created_at: iso(row.createdAt),
+    resulting_promotion: row.resultingPromotion ? mapPromotion(row.resultingPromotion) : null,
+    history: (row.events ?? []).map((event: Record<string, any>) => ({
+      action: event.action, from_status: lower(event.fromStatus), to_status: lower(event.toStatus),
+      reason: event.reason, actor_role: lower(event.actorRole), created_at: iso(event.createdAt),
+    })),
+  };
+}
+
+router.get('/banner-requests', requireVendor, asyncHandler(async (req, res) => {
+  const rows = await prisma.vendorBannerRequest.findMany({
+    where: { sellerId: req.vendor!.id }, orderBy: { createdAt: 'desc' },
+    include: { events: { orderBy: { createdAt: 'asc' } }, resultingPromotion: true }, take: 100,
+  });
+  res.json({ requests: rows.map((row) => mapBannerRequest(row as unknown as Record<string, any>)) });
+}));
+
+router.post('/banner-requests', requireVendor, validate(bannerRequestSchema), asyncHandler(async (req, res) => {
+  const body = (req.parsed as z.infer<typeof bannerRequestSchema>).body;
+  const data = bannerRequestPayload(body);
+  await assertOwnedBannerAsset(data.desktopImageUrl, req.auth!.userId);
+  await assertOwnedBannerAsset(data.mobileImageUrl, req.auth!.userId);
+  if (data.campaignId) {
+    const campaign = await prisma.productCampaign.findUnique({ where: { id: data.campaignId }, include: { items: { select: { productId: true, product: { select: { sellerId: true } } } } } });
+    if (!campaign || !campaign.items.length || campaign.items.some((item) => item.product.sellerId !== req.vendor!.id)
+      || body.product_ids.some((productId) => !campaign.items.some((item) => item.productId === productId))) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The linked campaign must only target your products.');
+    }
+  }
+  if (body.product_ids.length) {
+    const count = await prisma.product.count({ where: { id: { in: body.product_ids }, sellerId: req.vendor!.id, publicationStatus: PublicationStatus.PUBLISHED } });
+    if (count !== new Set(body.product_ids).size) throw new ApiError(400, 'VALIDATION_ERROR', 'Select only your published products.');
+  }
+  const row = await prisma.$transaction(async (tx) => {
+    const created = await tx.vendorBannerRequest.create({ data: {
+      ...data, sellerId: req.vendor!.id, createdById: req.auth!.userId, status: body.status === 'draft' ? 'DRAFT' : 'SUBMITTED',
+    }, include: { events: true } });
+    await tx.vendorBannerRequestEvent.create({ data: { requestId: created.id, actorId: req.auth!.userId, actorRole: 'VENDOR', action: body.status === 'draft' ? 'DRAFT_SAVED' : 'SUBMITTED', toStatus: body.status === 'draft' ? 'DRAFT' : 'SUBMITTED', snapshot: data as unknown as Prisma.InputJsonObject } });
+    await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.INSERT, entity: 'VendorBannerRequest', entityId: created.id } });
+    return created;
+  });
+  res.status(201).json({ request: mapBannerRequest(row as unknown as Record<string, any>) });
+}));
+
+router.patch('/banner-requests/:id', requireVendor, validate(bannerRequestSchema), asyncHandler(async (req, res) => {
+  const body = (req.parsed as z.infer<typeof bannerRequestSchema>).body;
+  const id = req.params.id;
+  const existing = await prisma.vendorBannerRequest.findFirst({ where: { id, sellerId: req.vendor!.id } });
+  ownershipOr404(Boolean(existing));
+  if (!['DRAFT', 'REJECTED', 'CHANGES_REQUESTED'].includes(existing!.status)) throw new ApiError(409, 'INVALID_STATE', 'Only draft or returned requests can be revised.');
+  const data = bannerRequestPayload(body);
+  await assertOwnedBannerAsset(data.desktopImageUrl, req.auth!.userId);
+  await assertOwnedBannerAsset(data.mobileImageUrl, req.auth!.userId);
+  if (data.campaignId) {
+    const campaign = await prisma.productCampaign.findUnique({ where: { id: data.campaignId }, include: { items: { select: { productId: true, product: { select: { sellerId: true } } } } } });
+    if (!campaign || !campaign.items.length || campaign.items.some((item) => item.product.sellerId !== req.vendor!.id)
+      || body.product_ids.some((productId) => !campaign.items.some((item) => item.productId === productId))) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The linked campaign must only target your products.');
+    }
+  }
+  if (body.product_ids.length) {
+    const count = await prisma.product.count({ where: { id: { in: body.product_ids }, sellerId: req.vendor!.id, publicationStatus: PublicationStatus.PUBLISHED } });
+    if (count !== new Set(body.product_ids).size) throw new ApiError(400, 'VALIDATION_ERROR', 'Select only your published products.');
+  }
+  const row = await prisma.$transaction(async (tx) => {
+    const updated = await tx.vendorBannerRequest.update({ where: { id }, data: { ...data, status: 'SUBMITTED', adminFeedback: null, reviewedAt: null, reviewedById: null }, include: { events: true } });
+    await tx.vendorBannerRequestEvent.create({ data: { requestId: id, actorId: req.auth!.userId, actorRole: 'VENDOR', action: 'RESUBMITTED', fromStatus: existing!.status, toStatus: 'SUBMITTED', snapshot: data as unknown as Prisma.InputJsonObject } });
+    return updated;
+  });
+  res.json({ request: mapBannerRequest(row as unknown as Record<string, any>) });
 }));
 
 router.get('/reviews', requireVendor, asyncHandler(async (req, res) => {
