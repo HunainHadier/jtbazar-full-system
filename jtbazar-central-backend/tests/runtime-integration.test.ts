@@ -695,7 +695,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     })).rejects.toThrow(/coupon/i);
   });
 
-  it('MIGRATION: trackInventory=false active orders are excluded from reservation recovery', async () => {
+  it('MIGRATION: reverses non-tracked backfill while preserving tracked stock and reservations', async () => {
     const tracked = await createFixtureProduct({
       label: `reservation-tracked-${randomUUID()}`,
       price: 500,
@@ -714,27 +714,26 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
 
     await prisma.inventory.updateMany({
       where: { productId: untracked.id, variantId: null },
-      data: { reservedQuantity: 2 },
+      data: { quantity: 7, reservedQuantity: 2 },
     });
 
-    const migrationPath = path.join(
-      process.cwd(),
-      'prisma',
-      'migrations',
-      '20261208000000_inventory_reservation_backfill_track_inventory',
-      'migration.sql',
-    );
-    const migrationSql = await fs.readFile(migrationPath, 'utf8');
-    const statements = migrationSql
-      .split(/;\s*(?:\r?\n|$)/)
-      .map((statement) => statement.trim())
-      .filter((statement) => /^UPDATE\s+/i.test(statement.replace(/^--[^\n]*\n?/gm, '')));
+    const readStatements = async (relativePath: string) => {
+      const migrationPath = path.join(process.cwd(), 'prisma', 'migrations', relativePath, 'migration.sql');
+      const migrationSql = await fs.readFile(migrationPath, 'utf8');
+      return migrationSql
+        .split(/;\s*(?:\r?\n|$)/)
+        .map((statement) => statement.trim())
+        .filter((statement) => /^UPDATE\s+/i.test(statement.replace(/^--[^\n]*\n?/gm, '')));
+    };
 
-    for (const statement of statements) {
+    const previousCorrection = await readStatements('20261208000000_inventory_reservation_backfill_track_inventory');
+    const finalCorrection = await readStatements('20261209000000_reverse_untracked_inventory_backfill');
+
+    for (const statement of [...previousCorrection, ...finalCorrection]) {
       await prisma.$executeRawUnsafe(`${statement};`);
     }
-    // Re-running the corrective statements must not double-count reservations.
-    for (const statement of statements) {
+    // Re-running the corrective statements must not subtract or reserve twice.
+    for (const statement of [...previousCorrection, ...finalCorrection]) {
       await prisma.$executeRawUnsafe(`${statement};`);
     }
 
@@ -745,6 +744,8 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       where: { productId: untracked.id, variantId: null },
     });
     expect(trackedStock.reservedQuantity).toBe(1);
+    expect(trackedStock.quantity).toBe(5);
+    expect(untrackedStock.quantity).toBe(5);
     expect(untrackedStock.reservedQuantity).toBe(0);
   });
 
