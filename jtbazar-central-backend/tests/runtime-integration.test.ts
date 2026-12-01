@@ -178,6 +178,7 @@ async function createFixtureProduct(opts: {
   sellerId?: string | null;
   commissionPercent?: number;
   discountPercent?: number | string;
+  trackInventory?: boolean;
 }) {
   const slug = `audit-${opts.label}-${randomUUID()}`;
   const product = await prisma.product.create({
@@ -189,7 +190,7 @@ async function createFixtureProduct(opts: {
       sellerId: opts.sellerId ?? null,
       publicationStatus: 'PUBLISHED',
       moderationStatus: 'APPROVED',
-      trackInventory: true,
+      trackInventory: opts.trackInventory ?? true,
       vendorBasePrice: opts.price,
       commissionPercent: opts.commissionPercent ?? 10,
       discountPercent: opts.discountPercent ?? 0,
@@ -692,6 +693,59 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       items: [{ product_id: product.id, quantity: 1 }],
       extra: { coupon_code: 'audit-coupon10' },
     })).rejects.toThrow(/coupon/i);
+  });
+
+  it('MIGRATION: trackInventory=false active orders are excluded from reservation recovery', async () => {
+    const tracked = await createFixtureProduct({
+      label: `reservation-tracked-${randomUUID()}`,
+      price: 500,
+      stock: 5,
+      trackInventory: true,
+    });
+    const untracked = await createFixtureProduct({
+      label: `reservation-untracked-${randomUUID()}`,
+      price: 500,
+      stock: 5,
+      trackInventory: false,
+    });
+
+    await placeOrder({ items: [{ product_id: tracked.id, quantity: 1 }] });
+    await placeOrder({ items: [{ product_id: untracked.id, quantity: 2 }] });
+
+    await prisma.inventory.updateMany({
+      where: { productId: untracked.id, variantId: null },
+      data: { reservedQuantity: 2 },
+    });
+
+    const migrationPath = path.join(
+      process.cwd(),
+      'prisma',
+      'migrations',
+      '20261208000000_inventory_reservation_backfill_track_inventory',
+      'migration.sql',
+    );
+    const migrationSql = await fs.readFile(migrationPath, 'utf8');
+    const statements = migrationSql
+      .split(/;\s*(?:\r?\n|$)/)
+      .map((statement) => statement.trim())
+      .filter((statement) => /^UPDATE\s+/i.test(statement.replace(/^--[^\n]*\n?/gm, '')));
+
+    for (const statement of statements) {
+      await prisma.$executeRawUnsafe(`${statement};`);
+    }
+    // Re-running the corrective statements must not double-count reservations.
+    for (const statement of statements) {
+      await prisma.$executeRawUnsafe(`${statement};`);
+    }
+
+    const trackedStock = await prisma.inventory.findFirstOrThrow({
+      where: { productId: tracked.id, variantId: null },
+    });
+    const untrackedStock = await prisma.inventory.findFirstOrThrow({
+      where: { productId: untracked.id, variantId: null },
+    });
+    expect(trackedStock.reservedQuantity).toBe(1);
+    expect(untrackedStock.reservedQuantity).toBe(0);
   });
 
   it('FIX: concurrent sale decrements never drive inventory negative', async () => {
