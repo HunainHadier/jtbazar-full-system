@@ -6,6 +6,7 @@ vi.mock('../src/config/database', () => ({
   disconnectDatabase: vi.fn(),
   prisma: {
     $transaction: vi.fn(),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     refreshToken: { findFirst: vi.fn() },
     user: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
     sellerProfile: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
@@ -355,6 +356,62 @@ describe('Vendor API contracts', () => {
       { row: 2, name: 'Foreign conflict', sku: 'FOREIGN-1', price: 100, provided_fields: [] },
     ] });
     expect(foreign.body.results[0]).toMatchObject({ ok: false, message: 'SKU belongs to another vendor.' });
+  });
+
+  it('unchanged CSV retry preserves approved moderation status', async () => {
+    db.product.findFirst.mockResolvedValueOnce({
+      id: productId, categoryId: null, name: 'CSV approved', vendorBasePrice: 100,
+      description: null, shortDescription: '', weightGrams: null, inventories: [{ quantity: 0, reservedQuantity: 0 }],
+    }).mockResolvedValueOnce(null);
+    const input = { rows: [{ row: 2, name: 'CSV approved', sku: 'APPROVED-RETRY', price: 100, provided_fields: [] }] };
+    const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send(input);
+    expect(response.status).toBe(200);
+    expect(db.product.update.mock.calls.at(-1)?.[0].data).not.toHaveProperty('moderationStatus');
+  });
+
+  it('stock-only CSV update preserves approved moderation status', async () => {
+    db.product.findFirst.mockResolvedValueOnce({
+      id: productId, categoryId: null, name: 'CSV stock', vendorBasePrice: 100,
+      description: null, shortDescription: '', weightGrams: null, inventories: [{ quantity: 5, reservedQuantity: 0 }],
+    }).mockResolvedValueOnce(null);
+    const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+      { row: 2, name: 'CSV stock', sku: 'STOCK-ONLY', price: 100, stock_quantity: 5, provided_fields: ['stock_quantity'] },
+    ] });
+    expect(response.status).toBe(200);
+    expect(db.product.update.mock.calls.at(-1)?.[0].data).not.toHaveProperty('moderationStatus');
+  });
+
+  it('non-sensitive omitted CSV field updates preserve approved moderation status', async () => {
+    db.product.findFirst.mockResolvedValueOnce({
+      id: productId, categoryId: null, name: 'CSV approved', vendorBasePrice: 100,
+      description: null, shortDescription: '', weightGrams: null, inventories: [{ quantity: 0, reservedQuantity: 0 }],
+    }).mockResolvedValueOnce(null);
+    const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+      { row: 2, name: 'CSV approved', sku: 'NON-SENSITIVE', price: 100, provided_fields: [] },
+    ] });
+    expect(response.status).toBe(200);
+    expect(db.product.update.mock.calls.at(-1)?.[0].data).not.toHaveProperty('moderationStatus');
+  });
+
+  it('sensitive CSV product field changes follow pending-review policy', async () => {
+    db.product.findFirst.mockResolvedValueOnce({
+      id: productId, categoryId: null, name: 'Old name', vendorBasePrice: 100,
+      description: null, shortDescription: '', weightGrams: null, inventories: [{ quantity: 0, reservedQuantity: 0 }],
+    }).mockResolvedValueOnce(null);
+    const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+      { row: 2, name: 'Sensitive name', sku: 'SENSITIVE-CHANGE', price: 100, provided_fields: [] },
+    ] });
+    expect(response.status).toBe(200);
+    expect(db.product.update.mock.calls.at(-1)?.[0].data).toHaveProperty('moderationStatus', 'PENDING_REVIEW');
+  });
+
+  it('protected CSV moderation and approval fields cannot be overridden', async () => {
+    for (const protectedField of ['moderation_status', 'approved', 'publication_status', 'seller_id']) {
+      const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+        { row: 2, name: 'Protected CSV', sku: 'PROTECTED-FIELD', price: 100, provided_fields: [], [protectedField]: 'approved' },
+      ] });
+      expect(response.status).toBe(400);
+    }
   });
 
   it('paginates CSV export beyond the old 500 product cap', async () => {

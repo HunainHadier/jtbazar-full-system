@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { ApiError } from '../../middleware/errorHandler';
+import { availableQuantity } from '../inventory/inventory.service';
 
 export interface CartLineInput {
   productId: string;
@@ -252,7 +253,7 @@ function indexes(context: CatalogContext) {
   const products = new Map(context.products.map((row) => [row.id, row]));
   const variants = new Map(context.variants.map((row) => [row.id, row]));
   const inventories = new Map(
-    context.inventories.map((row) => [inventoryKey(row.productId, row.variantId), row.quantity]),
+    context.inventories.map((row) => [inventoryKey(row.productId, row.variantId), availableQuantity(row)]),
   );
   const activeVariantIds = new Map<string, Set<string>>();
   for (const product of context.products) {

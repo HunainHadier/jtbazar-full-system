@@ -713,7 +713,9 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       const inventory = await prisma.inventory.findFirstOrThrow({
         where: { productId: product.id, variantId: null },
       });
-      expect(inventory.quantity).toBe(0);
+      expect(inventory.quantity).toBe(1);
+      expect(inventory.reservedQuantity).toBe(1);
+      expect(inventory.quantity - inventory.reservedQuantity).toBe(0);
 
       const movements = await prisma.inventoryMovement.findMany({
         where: { productId: product.id, movementType: 'SALE' },
@@ -975,7 +977,8 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     expect(replay.body.replayed).toBe(true);
 
     const after = await prisma.inventory.findFirstOrThrow({ where: { productId: product.id, variantId: null } });
-    expect(after.quantity - before.quantity).toBe(1);
+    expect(after.quantity).toBe(before.quantity);
+    expect(after.reservedQuantity).toBe(before.reservedQuantity - 1);
     const returns = await prisma.inventoryMovement.count({
       where: { productId: product.id, movementType: 'RETURN', referenceId: placed.orderId },
     });
@@ -1998,7 +2001,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       expect(saved.status).toBe(201);
       expect(saved.body.status).toBe('DRAFT');
       expect(await prisma.order.count({ where: { manualIdempotencyKey: key } })).toBe(0);
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 3 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 3, reservedQuantity: 0 });
 
       const replay = await request(app)
         .post('/api/v1/admin/manual-orders/drafts')
@@ -2049,7 +2052,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
         .post(`/api/v1/admin/orders/${orderId}/confirm`)
         .set('Authorization', auth)
         .send({ note: 'audit-customer-confirmed-by-phone' })).status).toBe(200);
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 5 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 5, reservedQuantity: 0 });
 
       expect((await request(app)
         .post(`/api/v1/vendor/suborders/${suborder.id}/accept`)
@@ -2058,7 +2061,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       const reserved = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
       expect(reserved.manualStockReserved).toBe(true);
       expect(reserved.orderStatus).toBe('CONFIRMED');
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 3 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 5, reservedQuantity: 2 });
       expect(await prisma.inventoryMovement.count({ where: { referenceId: orderId, movementType: 'SALE' } })).toBe(1);
       expect(await prisma.orderEvent.count({ where: { orderId, action: 'MANUAL_STOCK_RESERVED' } })).toBe(1);
 
@@ -2067,7 +2070,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
         .set('Authorization', await bearer(vendorId, ['VENDOR']))
         .send({ note: 'audit-vendor-accepted-again' });
       expect([200, 409]).toContain(repeatedAcceptance.status);
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 3 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 5, reservedQuantity: 2 });
 
       const item = await prisma.orderItem.findFirstOrThrow({ where: { orderId } });
       const cancelled = await request(app)
@@ -2075,7 +2078,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
         .set('Authorization', auth)
         .send({ quantity: 1, reason: 'audit-customer-cancelled-one-unit' });
       expect(cancelled.status).toBe(200);
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 4 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 5, reservedQuantity: 1 });
     });
 
     it('MANUAL-4: insufficient stock returns a structured error and never makes inventory negative', async () => {
@@ -2270,8 +2273,8 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       expect((await request(app).post(`/api/v1/admin/orders/suborders/${platformSuborder.id}/accept`)
         .set('Authorization', auth).send({ reason: 'audit-platform-accepted' })).status).toBe(200);
       expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).manualStockReserved).toBe(true);
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: vendorProduct.id } })).toMatchObject({ quantity: 3 });
-      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: platformProduct.id } })).toMatchObject({ quantity: 2 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: vendorProduct.id } })).toMatchObject({ quantity: 4, reservedQuantity: 1 });
+      expect(await prisma.inventory.findFirstOrThrow({ where: { productId: platformProduct.id } })).toMatchObject({ quantity: 3, reservedQuantity: 1 });
     });
   });
 });

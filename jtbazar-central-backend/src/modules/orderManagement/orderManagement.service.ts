@@ -21,12 +21,13 @@ import {
   StockReportStatus,
   VendorFulfillmentStatus,
   VendorPickupStatus,
-  type Prisma,
+  Prisma,
 } from '@prisma/client';
 import { ApiError } from '../../middleware/errorHandler';
 import { priceLines, reserveStock } from '../checkout/checkout.service';
 import { apiMoney, decimal, money, sumMoney } from '../checkout/money';
 import { enqueueRealtimeEvent } from '../realtime/events';
+import { availableQuantity, consumeInventoryReservation, releaseInventoryReservation, restockInventory } from '../inventory/inventory.service';
 
 export type Tx = Prisma.TransactionClient;
 
@@ -574,6 +575,49 @@ export async function transitionSuborder(
       ...(input.note ? { vendorNote: input.note.slice(0, 1000), vendorUpdatedAt: new Date() } : {}),
     },
   });
+  const terminalStockTargets = new Set<VendorFulfillmentStatus>([
+    VendorFulfillmentStatus.DELIVERED,
+    VendorFulfillmentStatus.CANCELLED,
+    VendorFulfillmentStatus.FAILED,
+    VendorFulfillmentStatus.RETURNED,
+  ]);
+  if (terminalStockTargets.has(input.target)) {
+    const items = await tx.orderItem.findMany({
+      where: { suborderId: suborder.id },
+      select: { id: true, productId: true, variantId: true, quantity: true, cancelledQuantity: true },
+    });
+    for (const item of items) {
+      const quantity = remainingQuantity(item);
+      if (!item.productId || quantity <= 0) continue;
+      const product = await tx.product.findUnique({ where: { id: item.productId }, select: { trackInventory: true } });
+      if (!product?.trackInventory) continue;
+      if (input.target === VendorFulfillmentStatus.DELIVERED) {
+        if (await consumeInventoryReservation(tx, { productId: item.productId, variantId: item.variantId, quantity })) {
+          await tx.inventoryMovement.create({ data: {
+            productId: item.productId, variantId: item.variantId, quantityDelta: -quantity,
+            movementType: InventoryMovementType.SALE, referenceId: suborder.orderId,
+            note: `Delivered order ${suborder.orderId}`, actorId: input.actor.role === 'SYSTEM' ? null : input.actor.id,
+          } });
+        }
+      } else if (input.target === VendorFulfillmentStatus.RETURNED
+        && suborder.fulfillmentStatus === VendorFulfillmentStatus.DELIVERED) {
+        if (await restockInventory(tx, { productId: item.productId, variantId: item.variantId, quantity })) {
+          await tx.inventoryMovement.create({ data: {
+            productId: item.productId, variantId: item.variantId, quantityDelta: quantity,
+            movementType: InventoryMovementType.RETURN, referenceId: suborder.orderId,
+            note: `Returned order ${suborder.orderId}`, actorId: input.actor.role === 'SYSTEM' ? null : input.actor.id,
+          } });
+        }
+      } else if (await releaseInventoryReservation(tx, { productId: item.productId, variantId: item.variantId, quantity })) {
+        await tx.inventoryMovement.create({ data: {
+          productId: item.productId, variantId: item.variantId, quantityDelta: quantity,
+          movementType: InventoryMovementType.RETURN, referenceId: suborder.orderId,
+          note: `${input.target === VendorFulfillmentStatus.CANCELLED ? 'Cancelled' : input.target === VendorFulfillmentStatus.FAILED ? 'Failed' : 'Returned'} order ${suborder.orderId}`,
+          actorId: input.actor.role === 'SYSTEM' ? null : input.actor.id,
+        } });
+      }
+    }
+  }
   await recordEvent(tx, {
     orderId: suborder.orderId,
     suborderId: suborder.id,
@@ -1134,9 +1178,9 @@ export async function createPlatformTakeover(
         productId: input.sourceProductId,
         variantId: input.sourceVariantId ?? null,
       },
-      select: { quantity: true },
+      select: { quantity: true, reservedQuantity: true },
     });
-    if (!sourceStock || sourceStock.quantity < input.quantity) {
+    if (!sourceStock || availableQuantity(sourceStock) < input.quantity) {
       fail(409, 'INSUFFICIENT_STOCK', 'The confirmed source does not have enough stock for this takeover.', {
         product_id: input.sourceProductId,
         variant_id: input.sourceVariantId ?? null,
@@ -1371,10 +1415,12 @@ async function releaseInventory(
     select: { trackInventory: true },
   });
   if (!product?.trackInventory) return;
-  await tx.inventory.updateMany({
-    where: { productId: item.productId, variantId: item.variantId },
-    data: { quantity: { increment: quantity } },
+  const released = await releaseInventoryReservation(tx, {
+    productId: item.productId,
+    variantId: item.variantId,
+    quantity,
   });
+  if (!released) return;
   await tx.inventoryMovement.create({
     data: {
       productId: item.productId,
@@ -1397,15 +1443,17 @@ async function deductInventory(
     select: { trackInventory: true },
   });
   if (product?.trackInventory) {
-    const updated = await tx.inventory.updateMany({
-      where: {
-        productId: input.productId,
-        variantId: input.variantId,
-        quantity: { gte: input.quantity },
-      },
-      data: { quantity: { decrement: input.quantity } },
-    });
-    if (updated.count !== 1) {
+    const variantWhere = input.variantId === null
+      ? Prisma.sql`variantId IS NULL`
+      : Prisma.sql`variantId = ${input.variantId}`;
+    const updated = await tx.$executeRaw(Prisma.sql`
+      UPDATE Inventory
+      SET quantity = quantity - ${input.quantity}, updatedAt = NOW(6)
+      WHERE productId = ${input.productId}
+        AND ${variantWhere}
+        AND quantity - reservedQuantity >= ${input.quantity}
+    `);
+    if (updated !== 1) {
       fail(409, 'INSUFFICIENT_STOCK', 'Replacement stock changed. Review availability and try again.', {
         product_id: input.productId,
         variant_id: input.variantId,

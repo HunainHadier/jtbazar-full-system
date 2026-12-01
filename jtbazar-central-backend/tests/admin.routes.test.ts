@@ -18,6 +18,7 @@ vi.mock('../src/config/database', () => {
   const db = new Proxy(
     {
       $transaction: vi.fn(),
+      $executeRaw: vi.fn().mockResolvedValue(1),
       checkDatabase: vi.fn(),
       disconnectDatabase: vi.fn(),
     } as Record<string, unknown>,
@@ -92,6 +93,7 @@ const itemId = '66666666-6666-4666-8666-666666666666';
 const caseId = '77777777-7777-4777-8777-777777777777';
 const otherProductId = '88888888-8888-4888-8888-888888888888';
 const inventoryId = '99999999-9999-4999-8999-999999999999';
+const buyerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 function token(overrides: Partial<Parameters<typeof signAccessToken>[0]> = {}) {
   return `Bearer ${signAccessToken({
@@ -606,7 +608,6 @@ describe('Admin catalogue and merchandising contract details', () => {
       .set('Authorization', token())
       .send({ inventory_id: inventoryId, quantity: 10, note: 'Stock count' });
     expect(response.status).toBe(200);
-    expect(db.inventory.update).toHaveBeenCalledWith({ where: { id: inventoryId }, data: { quantity: 10 } });
     expect(db.inventoryMovement.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ productId, quantityDelta: 5 }),
     }));
@@ -798,6 +799,98 @@ describe('Admin operations contract details', () => {
     expect(db.notificationOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ channel: 'EMAIL', recipientEmail: 'customer@example.test' }),
     }));
+  });
+
+  it('seller document selection returns only cnic_front', async () => {
+    db.sellerProfile.findUnique.mockResolvedValue({
+      id: sellerId, documentPath: 'vendor-documents/business.pdf',
+      cnicFrontPath: 'vendor-documents/front.jpg', cnicBackPath: 'vendor-documents/back.jpg',
+    });
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=cnic_front`)
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body.url).toContain('path=front.jpg');
+    expect(response.body.url).not.toContain('back.jpg');
+  });
+
+  it('seller document selection returns only cnic_back', async () => {
+    db.sellerProfile.findUnique.mockResolvedValue({
+      id: sellerId, documentPath: 'vendor-documents/business.pdf',
+      cnicFrontPath: 'vendor-documents/front.jpg', cnicBackPath: 'vendor-documents/back.jpg',
+    });
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=cnic_back`)
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body.url).toContain('path=back.jpg');
+    expect(response.body.url).not.toContain('front.jpg');
+  });
+
+  it('seller document selection returns only the business document', async () => {
+    db.sellerProfile.findUnique.mockResolvedValue({
+      id: sellerId, documentPath: 'vendor-documents/business.pdf',
+      cnicFrontPath: 'vendor-documents/front.jpg', cnicBackPath: 'vendor-documents/back.jpg',
+    });
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=business_document`)
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body.url).toContain('path=business.pdf');
+  });
+
+  it('invalid seller document types return validation errors', async () => {
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=tax_certificate`)
+      .set('Authorization', token());
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('missing requested seller document does not fall back to another document', async () => {
+    db.sellerProfile.findUnique.mockResolvedValue({
+      id: sellerId, documentPath: 'vendor-documents/business.pdf',
+      cnicFrontPath: null, cnicBackPath: 'vendor-documents/back.jpg',
+    });
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=cnic_front`)
+      .set('Authorization', token());
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('NOT_FOUND');
+  });
+
+  it('seller private documents remain protected from unauthenticated access', async () => {
+    const response = await request(app)
+      .get(`/api/v1/admin/sellers/${sellerId}/document-url?document_type=business_document`);
+    expect(response.status).toBe(401);
+  });
+
+  it('product notification URL uses the encoded slug route', async () => {
+    db.product.findUnique.mockResolvedValue({ id: productId, slug: 'phone & camera' });
+    db.user.findMany.mockResolvedValue([{ id: buyerId }]);
+    db.notification.createMany.mockResolvedValue({ count: 1 });
+    const response = await request(app)
+      .post('/api/v1/admin/notifications/broadcast')
+      .set('Authorization', token())
+      .send({ product_id: productId, recipient_user_ids: [buyerId], title: 'New deal', body: 'View the product' });
+    expect(response.status).toBe(200);
+    const data = db.notification.createMany.mock.calls.at(-1)?.[0].data;
+    expect(data[0].linkUrl).toBe('/products/phone%20%26%20camera');
+    expect(data[0].linkUrl).not.toContain('/slug/');
+    expect(data[0].linkUrl).not.toContain('/products/slug/product-name');
+  });
+
+  it('product notification missing slug follows safe null-link behaviour', async () => {
+    db.product.findUnique.mockResolvedValue({ id: productId, slug: '' });
+    db.user.findMany.mockResolvedValue([{ id: buyerId }]);
+    db.notification.createMany.mockResolvedValue({ count: 1 });
+    const response = await request(app)
+      .post('/api/v1/admin/notifications/broadcast')
+      .set('Authorization', token())
+      .send({ product_id: productId, recipient_user_ids: [buyerId], title: 'Update', body: 'Check details' });
+    expect(response.status).toBe(200);
+    const data = db.notification.createMany.mock.calls.at(-1)?.[0].data;
+    expect(data[0].linkUrl).toBeNull();
   });
 
   it('issues a signed case-evidence URL only for a listed path', async () => {

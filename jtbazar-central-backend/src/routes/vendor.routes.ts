@@ -41,6 +41,7 @@ import {
   type Actor,
 } from '../modules/orderManagement/orderManagement.service';
 import { saveBase64Upload, removeUpload, readUpload, uploadSignature } from '../modules/storage/localStorage';
+import { availableQuantity, setPhysicalStock } from '../modules/inventory/inventory.service';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -353,11 +354,11 @@ router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) 
   const rows: any[] = [];
   for (let skip = 0; skip < count; skip += 500) {
     rows.push(...await prisma.product.findMany({ where, orderBy: { id: 'asc' }, skip, take: 500,
-      include: { category: { select: { name: true, isFoodCategory: true } }, inventories: { select: { quantity: true, lowStockThreshold: true } } } }));
+      include: { category: { select: { name: true, isFoodCategory: true } }, inventories: { select: { quantity: true, reservedQuantity: true, lowStockThreshold: true } } } }));
   }
   res.json({ products: rows.map(p => ({ name: p.name, sku: p.sku, category: p.category?.name ?? '', category_id: p.categoryId, is_food_category: p.category?.isFoodCategory ?? false, moderation_status: String(p.moderationStatus).toLowerCase(), vendor_hidden: p.vendorHidden, description: p.description ?? '',
     short_description: p.shortDescription, price: Number(p.vendorBasePrice), weight_grams: p.weightGrams,
-    stock_quantity: p.inventories.reduce((sum: number, inventory: { quantity: number }) => sum + inventory.quantity, 0),
+    stock_quantity: p.inventories.reduce((sum: number, inventory: { quantity: number; reservedQuantity?: number }) => sum + availableQuantity(inventory), 0),
     low_stock_threshold: p.inventories.reduce((threshold: number | null, inventory: { lowStockThreshold: number | null }) => inventory.lowStockThreshold == null ? threshold : threshold == null ? inventory.lowStockThreshold : Math.min(threshold, inventory.lowStockThreshold), null) })) });
 }));
 
@@ -393,7 +394,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
         // Serialize CSV SKU resolution per seller, so concurrent retries re-read
         // the row created by the preceding transaction instead of duplicating it.
         await tx.sellerProfile.findUnique({ where: { id: seller.id }, select: { id: true } });
-        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, name: true, vendorBasePrice: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true } } } });
+        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, name: true, vendorBasePrice: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true, reservedQuantity: true } } } });
         const other = await tx.product.findFirst({ where: { sku: input.sku, ...(existing ? { id: { not: existing.id } } : {}) }, select: { sellerId: true } });
         if (other) throw new Error(other.sellerId === seller.id ? 'SKU is already used by another product in your catalog.' : 'SKU belongs to another vendor.');
         const categoryInput = input.provided_fields.includes('category') ? input.category : undefined;
@@ -402,7 +403,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
         const categoryId = categoryInput === undefined ? existing?.categoryId ?? null : category?.id ?? null;
         await assertVendorProductCategory(seller.id, categoryId);
         if (input.provided_fields.includes('stock_quantity')) {
-          const currentStock = existing?.inventories.reduce((sum, inventory) => sum + inventory.quantity, 0) ?? 0;
+          const currentStock = existing?.inventories.reduce((sum, inventory) => sum + availableQuantity(inventory), 0) ?? 0;
           if (input.stock_quantity !== currentStock) throw new Error('Stock is read-only in CSV. Adjust inventory in the vendor inventory workflow.');
         }
         const rate = await commissionRate(categoryId);
@@ -706,7 +707,7 @@ router.get('/products/:id/variants', requireVendor, asyncHandler(async (req, res
     prisma.productVariant.findMany({ where: { productId: product!.id, isActive: true }, orderBy: { sortOrder: 'asc' }, take: 100 }),
     prisma.inventory.findMany({ where: { productId: product!.id, variantId: { not: null } }, take: 1000 }),
   ]);
-  const stock = new Map(inventory.map((row) => [row.variantId, row.quantity]));
+  const stock = new Map(inventory.map((row) => [row.variantId, availableQuantity(row)]));
   const multiplier = 1 + Number(product!.commissionPercent) / 100;
   res.json({
     variants: variants.map((row) => ({
@@ -770,19 +771,15 @@ async function writeVendorVariantStock(
 ): Promise<void> {
   const existing = await tx.inventory.findFirst({
     where: { productId, variantId },
-    select: { id: true, quantity: true },
+    select: { id: true, quantity: true, reservedQuantity: true },
   });
-  if (existing?.quantity === quantity) return;
-  if (existing) {
-    await tx.inventory.update({ where: { id: existing.id }, data: { quantity } });
-  } else {
-    await tx.inventory.create({ data: { productId, variantId, quantity } });
-  }
+  const updated = await setPhysicalStock(tx, { productId, variantId, quantity });
+  if (existing && existing.quantity === updated.quantity) return;
   await tx.inventoryMovement.create({
     data: {
       productId,
       variantId,
-      quantityDelta: quantity - (existing?.quantity ?? 0),
+      quantityDelta: updated.quantity - (existing?.quantity ?? 0),
       movementType: InventoryMovementType.ADJUSTMENT,
       note: 'Vendor variant stock save',
       actorId,
@@ -1030,6 +1027,7 @@ router.get('/inventory', requireVendor, validate(inventoryQuery), asyncHandler(a
       productId: true,
       variantId: true,
       quantity: true,
+      reservedQuantity: true,
       lowStockThreshold: true,
       updatedAt: true,
       product: { select: { name: true } },
@@ -1041,7 +1039,9 @@ router.get('/inventory', requireVendor, validate(inventoryQuery), asyncHandler(a
       id: row.id,
       product_id: row.productId,
       variant_id: row.variantId,
-      quantity: row.quantity,
+      quantity: availableQuantity(row),
+      on_hand_quantity: row.quantity,
+      reserved_quantity: row.reservedQuantity,
       low_stock_threshold: row.lowStockThreshold,
       updated_at: row.updatedAt.toISOString(),
       product_name: row.product.name,
@@ -1074,19 +1074,15 @@ async function setStock(
   }
   const existing = await tx.inventory.findFirst({
     where: { productId: product!.id, variantId },
-    select: { id: true, quantity: true },
+    select: { id: true, quantity: true, reservedQuantity: true },
   });
-  if (existing) {
-    await tx.inventory.update({ where: { id: existing.id }, data: { quantity: body.quantity } });
-  } else {
-    await tx.inventory.create({ data: { productId: product!.id, variantId, quantity: body.quantity } });
-  }
-  if (!existing || existing.quantity !== body.quantity) {
+  const updated = await setPhysicalStock(tx, { productId: product!.id, variantId, quantity: body.quantity });
+  if (!existing || existing.quantity !== updated.quantity) {
     await tx.inventoryMovement.create({
       data: {
         productId: product!.id,
         variantId,
-        quantityDelta: body.quantity - (existing?.quantity ?? 0),
+        quantityDelta: updated.quantity - (existing?.quantity ?? 0),
         movementType: InventoryMovementType.ADJUSTMENT,
         note: body.note || 'Vendor stock update',
         actorId: userId,
@@ -1143,16 +1139,16 @@ router.post('/inventory/adjust', requireVendor, validate(adjustSchema), asyncHan
   const body = (req.parsed as z.infer<typeof adjustSchema>).body;
   const row = await prisma.inventory.findFirst({
     where: { id: body.inventory_id, product: { sellerId: req.vendor!.id } },
-    select: { productId: true, variantId: true, quantity: true },
+    select: { productId: true, variantId: true, quantity: true, reservedQuantity: true },
   });
   ownershipOr404(Boolean(row));
   await prisma.$transaction(async (tx) => {
-    await tx.inventory.update({ where: { id: body.inventory_id }, data: { quantity: body.quantity } });
+    const updated = await setPhysicalStock(tx, { productId: row!.productId, variantId: row!.variantId, quantity: body.quantity });
     await tx.inventoryMovement.create({
       data: {
         productId: row!.productId,
         variantId: row!.variantId,
-        quantityDelta: body.quantity - row!.quantity,
+        quantityDelta: updated.quantity - row!.quantity,
         movementType: InventoryMovementType.ADJUSTMENT,
         note: body.note || 'Vendor inventory adjustment',
         actorId: req.auth!.userId,

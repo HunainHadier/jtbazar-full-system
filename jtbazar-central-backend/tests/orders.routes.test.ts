@@ -2,6 +2,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tx = {
+  $executeRaw: vi.fn(),
   order: { create: vi.fn() },
   suborder: { create: vi.fn() },
   orderItem: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
@@ -24,6 +25,7 @@ vi.mock('../src/config/database', () => ({
   disconnectDatabase: vi.fn(),
   prisma: {
     $transaction: vi.fn(),
+    $executeRaw: vi.fn(),
     refreshToken: { findFirst: vi.fn() },
     appSetting: { findUnique: vi.fn() },
     user: { findUniqueOrThrow: vi.fn() },
@@ -178,6 +180,7 @@ beforeEach(() => {
   tx.productVariant.findMany.mockResolvedValue([]);
   tx.inventory.findMany.mockResolvedValue([]);
   tx.inventory.updateMany.mockResolvedValue({ count: 1 });
+  tx.$executeRaw.mockResolvedValue(1);
   tx.productCampaign.findMany.mockResolvedValue([]);
   tx.sellerProfile.findUnique.mockResolvedValue(null);
   db.product.findMany.mockResolvedValue([productRow()]);
@@ -556,20 +559,14 @@ describe('Order API contracts', () => {
     tx.inventory.findMany.mockResolvedValue([{ productId, variantId: null, quantity: 2 }]);
     tx.product.findUnique.mockResolvedValueOnce({ trackInventory: true });
     tx.inventory.updateMany.mockResolvedValueOnce({ count: 0 });
+    tx.$executeRaw.mockResolvedValueOnce(0);
     const raced = await request(app)
       .post('/api/v1/orders')
       .set('Authorization', auth())
       .send(placeOrderBody({ items: [{ product_id: productId, quantity: 2 }] }));
     expect(raced.status).toBe(409);
     expect(raced.body.error.code).toBe('INSUFFICIENT_STOCK');
-    expect(tx.inventory.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        productId,
-        variantId: null,
-        quantity: { gte: 2 },
-      }),
-      data: { quantity: { decrement: 2 } },
-    }));
+    expect(tx.$executeRaw).toHaveBeenCalled();
     expect(tx.inventoryMovement.create).not.toHaveBeenCalled();
     expect(tx.paymentTransaction.create).not.toHaveBeenCalled();
   });

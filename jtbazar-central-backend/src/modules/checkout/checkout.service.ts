@@ -22,6 +22,7 @@ import { ApiError } from '../../middleware/errorHandler';
 import { resolveDeliveryPricing, verifyDeliveryQuote } from './deliveryQuote';
 import { enqueueRealtimeEvent } from '../realtime/events';
 import { apiMoney, decimal, money, percent, sumMoney, type Money } from './money';
+import { availableQuantity, reserveInventory } from '../inventory/inventory.service';
 
 type CheckoutClient = Prisma.TransactionClient;
 
@@ -342,7 +343,7 @@ export async function priceLines(
 
   const productById = new Map(products.map((row) => [row.id, row]));
   const variantById = new Map(variants.map((row) => [row.id, row]));
-  const inventoryByKey = new Map(inventories.map((row) => [`${row.productId}|${row.variantId ?? ''}`, row.quantity]));
+  const inventoryByKey = new Map(inventories.map((row) => [`${row.productId}|${row.variantId ?? ''}`, availableQuantity(row)]));
   const demandByKey = new Map<string, number>();
   for (const item of items) {
     const key = `${item.product_id}|${item.variant_id ?? ''}`;
@@ -596,15 +597,8 @@ export async function reserveStock(
       select: { trackInventory: true },
     });
     if (!product?.trackInventory) continue;
-    const updated = await client.inventory.updateMany({
-      where: {
-        productId: demand.productId,
-        variantId: demand.variantId,
-        quantity: { gte: demand.quantity },
-      },
-      data: { quantity: { decrement: demand.quantity } },
-    });
-    if (updated.count !== 1) {
+    const reserved = await reserveInventory(client, demand);
+    if (!reserved) {
       throw new ApiError(409, 'INSUFFICIENT_STOCK', 'Stock changed while reserving this order. Review availability and try again.', {
         product_id: demand.productId,
         variant_id: demand.variantId,

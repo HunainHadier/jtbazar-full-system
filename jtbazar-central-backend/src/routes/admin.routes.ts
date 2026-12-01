@@ -96,6 +96,7 @@ import {
 } from '../modules/orderManagement/orderManagement.service';
 import { enqueueStorageCleanup, processCleanupJobs, productMediaBucket } from '../modules/storage/cleanup';
 import { assertNotProtected } from '../config/protectedIds';
+import { availableQuantity, setPhysicalStock } from '../modules/inventory/inventory.service';
 import { requireAdmin } from '../middleware/admin';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
@@ -285,7 +286,7 @@ router.get(
       prisma.product.count({ where: { moderationStatus: ModerationStatus.PENDING_REVIEW } }),
       prisma.case.count({ where: { status: { in: [CaseStatus.OPEN, CaseStatus.SELLER_RESPONDED, CaseStatus.UNDER_REVIEW] } } }),
       prisma.supportTicket.count({ where: { status: { in: [SupportTicketStatus.OPEN, SupportTicketStatus.IN_PROGRESS] } } }),
-      prisma.inventory.count({ where: { quantity: { lte: 5 } } }),
+      prisma.inventory.count({ where: { OR: [{ quantity: { lte: 5 } }] } }),
       prisma.order.findMany({ where: { createdAt: { gte: monthStart } }, select: { total: true, subtotal: true, deliveryFee: true, discountAmount: true, orderStatus: true } }),
       prisma.refundRecord.findMany({ where: { status: RefundStatus.PENDING }, select: { amount: true } }),
       prisma.settlementItem.findMany({ select: { payoutAmount: true, commissionAmount: true } }),
@@ -869,11 +870,9 @@ router.post(
     if (b.product_id && b.product_id !== productId) throw new ApiError(400, 'VALIDATION_ERROR', 'Product ID mismatch.');
     const result = await prisma.$transaction(async (tx) => {
       const current = await tx.inventory.findFirst({ where: { productId, variantId: b.variant_id ?? null } });
-      const inventory = current
-        ? await tx.inventory.update({ where: { id: current.id }, data: { quantity: b.quantity } })
-        : await tx.inventory.create({ data: { productId, variantId: b.variant_id ?? null, quantity: b.quantity } });
+      const inventory = await setPhysicalStock(tx, { productId, variantId: b.variant_id ?? null, quantity: b.quantity });
       await tx.inventoryMovement.create({
-        data: { productId, variantId: b.variant_id ?? null, quantityDelta: b.quantity - (current?.quantity ?? 0), movementType: InventoryMovementType.ADJUSTMENT, referenceId: inventory.id, note: b.note ?? 'Admin stock update', actorId: actor(req) },
+        data: { productId, variantId: b.variant_id ?? null, quantityDelta: inventory.quantity - (current?.quantity ?? 0), movementType: InventoryMovementType.ADJUSTMENT, referenceId: inventory.id, note: b.note ?? 'Admin stock update', actorId: actor(req) },
       });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Inventory', entityId: inventory.id, details: { quantity: b.quantity } } });
       return inventory;
@@ -2659,14 +2658,12 @@ async function adjustInventory(
     current = await tx.inventory.findFirst({ where: { productId, variantId } });
   }
   if (!productId) throw new ApiError(400, 'VALIDATION_ERROR', 'A product or inventory record is required.');
-  const inventory = current
-    ? await tx.inventory.update({ where: { id: current.id }, data: { quantity: input.quantity } })
-    : await tx.inventory.create({ data: { productId, variantId, quantity: input.quantity } });
+  const inventory = await setPhysicalStock(tx, { productId, variantId, quantity: input.quantity });
   await tx.inventoryMovement.create({
     data: {
       productId,
       variantId,
-      quantityDelta: input.quantity - (current?.quantity ?? 0),
+      quantityDelta: inventory.quantity - (current?.quantity ?? 0),
       movementType: InventoryMovementType.ADJUSTMENT,
       referenceId: inventory.id,
       note: input.note ?? 'Admin stock adjustment',
@@ -3018,7 +3015,7 @@ router.post('/notifications/broadcast', validate(z.object({ body: z.object({
   if (b.product_id) {
     const product = await prisma.product.findUnique({ where: { id: b.product_id }, select: { id: true, slug: true } });
     if (!product) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
-    productSlug = product.slug;
+    productSlug = typeof product.slug === 'string' && product.slug.trim() ? product.slug.trim() : null;
   }
   const recipients = await prisma.user.findMany({ where: { id: { in: b.recipient_user_ids } }, select: { id: true } });
   await prisma.$transaction(async (tx) => {

@@ -884,6 +884,7 @@ model Inventory {
   productId         String   @db.Char(36)
   variantId         String?  @db.Char(36)
   quantity          Int      @default(0)
+  reservedQuantity  Int      @default(0)
   lowStockThreshold Int?
   updatedAt         DateTime @updatedAt @db.DateTime(6)
 

@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { ApiError } from '../../middleware/errorHandler';
+import { availableQuantity } from '../inventory/inventory.service';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -282,7 +283,7 @@ async function mapProducts(rows: Array<{
   }
   const inventoryKey = (productId: string, variantId: string | null) => `${productId}|${variantId ?? ''}`;
   const inventoryByKey = new Map(
-    inventories.map((item) => [inventoryKey(item.productId, item.variantId), item.quantity] as const),
+    inventories.map((item) => [inventoryKey(item.productId, item.variantId), availableQuantity(item)] as const),
   );
   const shopsById = new Map(shops.map((shop) => [shop.id, shop]));
 
