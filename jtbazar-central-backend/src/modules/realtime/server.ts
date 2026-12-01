@@ -12,6 +12,20 @@ let io: SocketServer | null = null;
 let timer: NodeJS.Timeout | null = null;
 let redisPub: ReturnType<typeof createClient> | null = null;
 let redisSub: ReturnType<typeof createClient> | null = null;
+let redisReady = false;
+let redisConfigured = false;
+
+export function validateRedisUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!['redis:', 'rediss:'].includes(parsed.protocol)) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
 
 function allowedOrigins(): string[] {
   const raw = env.SOCKET_ALLOWED_ORIGINS.trim() || env.CORS_ALLOWED_ORIGINS.trim();
@@ -45,22 +59,31 @@ export function createRealtimeServer(httpServer: HttpServer): SocketServer {
     cors: origins.length ? { origin: origins, credentials: true } : { origin: false },
   });
   if (env.REDIS_URL.trim()) {
-    try {
-      const parsed = new URL(env.REDIS_URL.trim());
-      if (!['redis:', 'rediss:'].includes(parsed.protocol)) throw new Error('REDIS_URL must use redis:// or rediss://');
-    } catch (error) {
-      throw error instanceof Error ? error : new Error('Invalid REDIS_URL');
-    }
-    redisPub = createClient({ url: env.REDIS_URL.trim() });
+    redisConfigured = true;
+    const redisUrl = validateRedisUrl(env.REDIS_URL);
+    if (!redisUrl) throw new Error('REDIS_URL must use redis:// or rediss://');
+    redisPub = createClient({ url: redisUrl });
     redisSub = redisPub.duplicate();
-    redisPub.on('error', (error) => logger.error('Socket Redis publisher connection error', { reason: error instanceof Error ? error.name : 'RedisError' }));
-    redisSub.on('error', (error) => logger.error('Socket Redis subscriber connection error', { reason: error instanceof Error ? error.name : 'RedisError' }));
+    redisPub.on('error', (error) => {
+      redisReady = false;
+      logger.error('Socket Redis publisher connection error', { reason: error instanceof Error ? error.name : 'RedisError' });
+    });
+    redisSub.on('error', (error) => {
+      redisReady = false;
+      logger.error('Socket Redis subscriber connection error', { reason: error instanceof Error ? error.name : 'RedisError' });
+    });
+    redisPub.on('ready', () => logger.info('Socket Redis publisher connected'));
+    redisSub.on('ready', () => logger.info('Socket Redis subscriber connected'));
+    redisPub.on('reconnecting', () => logger.warn('Socket Redis publisher reconnecting'));
+    redisSub.on('reconnecting', () => logger.warn('Socket Redis subscriber reconnecting'));
     void Promise.all([redisPub.connect(), redisSub.connect()])
       .then(() => {
         io!.adapter(createAdapter(redisPub!, redisSub!));
+        redisReady = true;
         logger.info('Socket.IO Redis adapter enabled');
       })
       .catch((error) => {
+        redisReady = false;
         logger.error('Socket.IO Redis adapter unavailable', { reason: error instanceof Error ? error.name : 'RedisConnectionError' });
       });
   } else {
@@ -172,6 +195,12 @@ async function dispatchBatch(): Promise<void> {
 function startRealtimeDispatcher() {
   if (timer) return;
   timer = setInterval(() => { void dispatchBatch().catch((error) => logger.error('Realtime dispatcher failed', { error: error instanceof Error ? error.message : 'Unknown error' })); }, 5_000);
+}
+
+export function realtimeRedisStatus() {
+  return redisConfigured
+    ? { configured: true, ready: redisReady }
+    : { configured: false, ready: true };
 }
 
 export function stopRealtimeServer(): Promise<void> {

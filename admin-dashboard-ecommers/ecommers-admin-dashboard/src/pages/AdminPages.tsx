@@ -464,7 +464,6 @@ function Overview() {
       void getAdminClient().removeChannel(channel)
     }
   }, [])
-
   useEffect(() => {
     let cancelled = false
     async function loadFinance() {
@@ -1749,6 +1748,32 @@ function Orders() {
       void getAdminClient().removeChannel(channel)
     }
   }, [])
+  useEffect(() => {
+    let active = true
+    let socketRefreshTimer: number | null = null
+    const onRealtime = (event: Event) => {
+      if (!active) return
+      const detail = (event as CustomEvent<{ name?: string }>).detail
+      if (!detail?.name) return
+      if (![
+        'admin.order.created',
+        'admin.order.updated',
+        'admin.order.status.changed',
+        'admin.vendor.order.updated',
+      ].includes(detail.name)) return
+      if (socketRefreshTimer !== null) window.clearTimeout(socketRefreshTimer)
+      socketRefreshTimer = window.setTimeout(() => {
+        refreshOrdersRef.current(true)
+        void loadOverdueVendorsRef.current()
+      }, 150)
+    }
+    window.addEventListener('jtbazar-admin-realtime', onRealtime)
+    return () => {
+      active = false
+      if (socketRefreshTimer !== null) window.clearTimeout(socketRefreshTimer)
+      window.removeEventListener('jtbazar-admin-realtime', onRealtime)
+    }
+  }, [])
   async function openCancelItem(orderId: string, item: any) { setCancelItemTarget({ orderId, item }); setCancelItemReason(''); setCancelItemResult(null) }
   async function confirmCancelItem() {
     if (!cancelItemTarget || cancelItemBusy) return
@@ -2433,6 +2458,30 @@ function OrderDetailPage({ orderId }: { orderId: string }) {
   }
 
   useEffect(() => { void load() }, [orderId])
+  useEffect(() => {
+    let active = true
+    let timer: number | null = null
+    const onRealtime = (event: Event) => {
+      if (!active) return
+      const detail = (event as CustomEvent<{ name?: string; payload?: { order_id?: string } }>).detail
+      if (!detail?.name) return
+      if (![
+        'admin.order.created',
+        'admin.order.updated',
+        'admin.order.status.changed',
+        'admin.vendor.order.updated',
+      ].includes(detail.name)) return
+      if (detail.payload?.order_id && detail.payload.order_id !== orderId) return
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => { void load() }, 150)
+    }
+    window.addEventListener('jtbazar-admin-realtime', onRealtime)
+    return () => {
+      active = false
+      if (timer !== null) window.clearTimeout(timer)
+      window.removeEventListener('jtbazar-admin-realtime', onRealtime)
+    }
+  }, [orderId])
   if (loading) return <div className="admin-content"><Loading /></div>
   if (error || !detail) return <div className="admin-content"><ErrorState message={error ?? 'Order not found.'} retry={load} /></div>
   const { order, items } = detail

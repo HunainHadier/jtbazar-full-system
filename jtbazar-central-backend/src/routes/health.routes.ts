@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { checkDatabase } from '../config/database';
+import { realtimeRedisStatus } from '../modules/realtime/server';
 
 const router = Router();
 
@@ -16,11 +17,12 @@ router.get('/', async (_req, res) => {
 
 router.get('/ready', async (_req, res) => {
   const db = await checkDatabase();
-  if (db.status !== 'up') {
-    res.status(503).json({ status: 'not_ready', checks: { db } });
+  const redis = realtimeRedisStatus();
+  if (db.status !== 'up' || (redis.configured && !redis.ready)) {
+    res.status(503).json({ status: 'not_ready', checks: { db, redis } });
     return;
   }
-  res.status(200).json({ status: 'ready', checks: { db } });
+  res.status(200).json({ status: 'ready', checks: { db, redis } });
 });
 
 export default router;
