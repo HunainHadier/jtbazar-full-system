@@ -58,6 +58,7 @@ let accessTokenMemory = safeGet(ACCESS_TOKEN_KEY)
 let refreshTokenMemory = safeGet(REFRESH_TOKEN_KEY)
 let refreshInFlight: Promise<SessionTokens> | null = null
 let tokensChangedListener: ((tokens: SessionTokens) => void) | null = null
+const accessTokenListeners = new Set<(accessToken: string | null) => void>()
 
 /** Keep the React session in sync when the API client rotates tokens. */
 export function onStoredTokensChanged(listener: (tokens: SessionTokens) => void): () => void {
@@ -65,6 +66,15 @@ export function onStoredTokensChanged(listener: (tokens: SessionTokens) => void)
   return () => {
     if (tokensChangedListener === listener) tokensChangedListener = null
   }
+}
+
+export function onStoredAccessTokenChanged(listener: (accessToken: string | null) => void): () => void {
+  accessTokenListeners.add(listener)
+  return () => accessTokenListeners.delete(listener)
+}
+
+function notifyAccessTokenChanged(): void {
+  for (const listener of accessTokenListeners) listener(accessTokenMemory)
 }
 
 export function getStoredSession(): { accessToken: string | null; refreshToken: string | null } {
@@ -76,6 +86,7 @@ export function storeSession(session: SessionTokens): void {
   refreshTokenMemory = session.refreshToken
   safeSet(ACCESS_TOKEN_KEY, session.accessToken)
   safeSet(REFRESH_TOKEN_KEY, session.refreshToken)
+  notifyAccessTokenChanged()
 }
 
 export function clearSession(): void {
@@ -83,6 +94,7 @@ export function clearSession(): void {
   refreshTokenMemory = null
   safeRemove(ACCESS_TOKEN_KEY)
   safeRemove(REFRESH_TOKEN_KEY)
+  notifyAccessTokenChanged()
 }
 
 const SESSION_END_CODES = new Set(['SESSION_REVOKED', 'ACCOUNT_NOT_ACTIVE', 'ACCOUNT_DELETED'])

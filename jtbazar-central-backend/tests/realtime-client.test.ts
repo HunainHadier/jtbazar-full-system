@@ -3,8 +3,12 @@ import * as customerApi from '@customer-api-client';
 import * as vendorApi from '@vendor-api-client';
 import * as adminApi from '@admin-api-client';
 
-const socketMock = vi.hoisted(() => ({ current: null as any }));
-vi.mock('socket.io-client', () => ({ io: vi.fn(() => socketMock.current) }));
+const socketMock = vi.hoisted(() => ({ current: null as any, options: null as any }));
+vi.mock('socket.io-client', () => ({ io: vi.fn((_url: string, options: any) => {
+  socketMock.options = options;
+  socketMock.current.auth = options.auth;
+  return socketMock.current;
+}) }));
 
 const cases = [
   ['customer', 'jtbazar-realtime'],
@@ -35,9 +39,11 @@ for (const [name, eventName] of cases) {
         on(name: string, handler: (...args: any[]) => void) { this.handlers[name] = handler; return this; },
         onAny(handler: (...args: any[]) => void) { this.anyHandler = handler; return this; },
         emit: vi.fn(),
-        disconnect() { this.connected = false; },
+        connect: vi.fn(),
+        disconnect: vi.fn(function (this: any) { this.connected = false; }),
       };
       socketMock.current = socket;
+      socketMock.options = null;
       vi.stubGlobal('window', {
         dispatchEvent: (event: CustomEvent) => { dispatched.push(event); return true; },
         setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
@@ -86,6 +92,51 @@ for (const [name, eventName] of cases) {
       expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh'))).toHaveLength(1);
       expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ Authorization: 'Bearer access-token' });
       expect(fetchMock.mock.calls[2][1]?.headers).toEqual({ Authorization: 'Bearer refreshed-token' });
+    });
+
+    it('uses the latest stored token in Socket.IO auth after API refresh and on reconnection', async () => {
+      const getAuthPayload = (auth: any) => new Promise<Record<string, unknown>>((resolveAuth) => auth(resolveAuth));
+      expect(typeof socketMock.options.auth).toBe('function');
+      expect((await getAuthPayload(socket.auth)).token).toBe('access-token');
+
+      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
+        accessToken: 'fresh-access-token', refreshToken: 'fresh-refresh-token', expiresInSeconds: 900,
+        refreshExpiresInSeconds: 3600, aal: 'aal1', mfaVerified: false,
+      }), { status: 200 }));
+      await apis[name].refreshSession();
+
+      expect(socket.auth).toBe(socketMock.options.auth);
+      expect((await getAuthPayload(socket.auth)).token).toBe('fresh-access-token');
+      expect((await getAuthPayload(socketMock.options.auth)).token).toBe('fresh-access-token');
+    });
+
+    it('refreshes an access token rejected during socket connect and reconnects once', async () => {
+      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
+        accessToken: 'fresh-access-token', refreshToken: 'fresh-refresh-token', expiresInSeconds: 900,
+        refreshExpiresInSeconds: 3600, aal: 'aal1', mfaVerified: false,
+      }), { status: 200 }));
+      socket.handlers.connect_error(new Error('INVALID_ACCESS_TOKEN'));
+      await vi.waitFor(() => expect(socket.connect).toHaveBeenCalledTimes(1));
+      const payload = await new Promise<Record<string, unknown>>((resolveAuth) => socket.auth(resolveAuth));
+      expect(payload.token).toBe('fresh-access-token');
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears socket authentication and disconnects when the API session is cleared', () => {
+      apis[name].clearSession();
+      expect(socket.auth).toEqual({ token: '' });
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('disconnects after a failed auth refresh and does not retry in a loop', async () => {
+      vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ error: { code: 'REFRESH_FAILED' } }), { status: 401 }));
+      socket.handlers.connect_error(new Error('INVALID_ACCESS_TOKEN'));
+      await vi.waitFor(() => expect(socket.disconnect).toHaveBeenCalledTimes(1));
+      socket.handlers.connect_error(new Error('INVALID_ACCESS_TOKEN'));
+      await Promise.resolve();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(socket.connect).not.toHaveBeenCalled();
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
     });
 
     it('cancels an in-flight page after disconnect', async () => {

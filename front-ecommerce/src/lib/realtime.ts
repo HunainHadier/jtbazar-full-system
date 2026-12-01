@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client'
-import { API_BASE_URL, getStoredSession, refreshSession } from './apiClient'
+import { API_BASE_URL, getStoredSession, onStoredAccessTokenChanged, refreshSession } from './apiClient'
 import { monotonicCursor, parseRealtimeSequence, shouldContinueRecovery } from './realtimeCursor.ts'
 
 type RealtimeEnvelope = { id: string; sequence: string; name: string; payload: unknown; createdAt?: string }
@@ -11,6 +11,48 @@ let recovering: Promise<void> | null = null
 let recoveryTimer: number | null = null
 let recoveryRetryDelay = 500
 let recoveryGeneration = 0
+let socketAuthRefreshAttempted = false
+
+const socketAuth = (callback: (data: any) => void): void => {
+  callback({ token: getStoredSession().accessToken ?? '' })
+}
+
+onStoredAccessTokenChanged((token) => {
+  if (!token) {
+    disconnectRealtime()
+    return
+  }
+  if (socket) socket.auth = socketAuth
+})
+
+function handleSocketConnectError(error: Error): void {
+  const activeSocket = socket
+  if (!activeSocket) return
+  const message = error.message ?? ''
+  if (/SESSION_REVOKED|ACCOUNT_NOT_ACTIVE|ACCOUNT_DELETED|UNAUTHENTICATED/.test(message)) {
+    disconnectRealtime()
+    return
+  }
+  if (!message.includes('INVALID_ACCESS_TOKEN')) return
+  const failedToken = getStoredSession().accessToken
+  if (!failedToken || socketAuthRefreshAttempted) {
+    disconnectRealtime()
+    return
+  }
+
+  socketAuthRefreshAttempted = true
+  void refreshSession().then((session) => {
+    if (socket !== activeSocket) return
+    if (!session.accessToken || session.accessToken === failedToken) {
+      disconnectRealtime()
+      return
+    }
+    activeSocket.auth = socketAuth
+    activeSocket.connect()
+  }).catch(() => {
+    if (socket === activeSocket) disconnectRealtime()
+  })
+}
 
 export async function recoverRealtimeEvents(): Promise<void> {
   if (!socket?.connected || !getStoredSession().accessToken) return
@@ -101,10 +143,16 @@ export function receiveRealtimeEvent(event: RealtimeEnvelope): void {
 
 export function connectRealtime(): void {
   const token = getStoredSession().accessToken
-  if (!token || socket?.connected) return
+  if (!token) return
+  if (socket) {
+    socket.auth = socketAuth
+    if (!socket.connected && !socket.active) socket.connect()
+    return
+  }
   const origin = API_BASE_URL.replace(/\/api\/v1$/, '')
-  socket = io(origin, { auth: { token }, transports: ['websocket', 'polling'], reconnection: true })
-  socket.on('connect', () => { void recoverRealtimeEvents() })
+  socket = io(origin, { auth: socketAuth, transports: ['websocket', 'polling'], reconnection: true })
+  socket.on('connect', () => { socketAuthRefreshAttempted = false; void recoverRealtimeEvents() })
+  socket.on('connect_error', handleSocketConnectError)
   socket.onAny((name, event: RealtimeEnvelope) => receiveRealtimeEvent({ ...event, name }))
 }
 
@@ -114,6 +162,8 @@ export function disconnectRealtime(): void {
   recoveryTimer = null
   recovering = null
   recoveryRetryDelay = 500
+  socketAuthRefreshAttempted = false
+  if (socket) socket.auth = { token: '' }
   socket?.disconnect()
   socket = null
   seen.clear()

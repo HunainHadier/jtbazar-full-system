@@ -1,11 +1,20 @@
 declare module '@customer-api-client' {
   export function storeSession(session: any): void;
+  export function clearSession(): void;
+  export function refreshSession(): Promise<any>;
+  export function onStoredAccessTokenChanged(listener: (accessToken: string | null) => void): () => void;
 }
 declare module '@vendor-api-client' {
   export function storeSession(session: any): void;
+  export function clearSession(): void;
+  export function refreshSession(): Promise<any>;
+  export function onStoredAccessTokenChanged(listener: (accessToken: string | null) => void): () => void;
 }
 declare module '@admin-api-client' {
   export function storeSession(session: any): void;
+  export function clearSession(): void;
+  export function refreshSession(): Promise<any>;
+  export function onStoredAccessTokenChanged(listener: (accessToken: string | null) => void): () => void;
 }
 declare module '@customer-realtime-client' {
   export function connectRealtime(): void;
