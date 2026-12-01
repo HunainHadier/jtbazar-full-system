@@ -40,7 +40,7 @@ import {
   VendorBannerRequestStatus,
   VendorFulfillmentStatus,
   VendorPickupStatus,
-  type Prisma,
+  Prisma,
 } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../config/database';
@@ -1532,11 +1532,13 @@ router.patch('/sellers/:id/review', validate(z.object({ body: z.object({
 }) }).passthrough()), asyncHandler(async (req, res) => {
   const id = idParam(req);
   const b = body(req);
-  const seller = await prisma.sellerProfile.findUnique({ where: { id }, select: { userId: true } });
+  const seller = await prisma.sellerProfile.findUnique({ where: { id }, select: { userId: true, status: true, reviewedAt: true, user: { select: { email: true, fullName: true } } } });
   if (!seller) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
   const status = upper(b.status) as SellerStatus;
   if (status === SellerStatus.SUSPENDED) assertNotProtected(seller.userId);
-  const updated = await prisma.$transaction(async (tx) => {
+  const outcome = await prisma.$transaction(async (tx) => {
+    const current = await tx.sellerProfile.findUnique({ where: { id }, select: { status: true, reviewedAt: true } });
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
     const row = await tx.sellerProfile.update({
       where: { id },
       data: { status, rejectionReason: status === SellerStatus.REJECTED || status === SellerStatus.SUSPENDED ? requiredText(b.reason, 'reason', 1000) : null, reviewedById: actor(req), reviewedAt: new Date() },
@@ -1547,10 +1549,22 @@ router.patch('/sellers/:id/review', validate(z.object({ body: z.object({
     } else if (status === SellerStatus.APPROVED) {
       await tx.user.update({ where: { id: seller.userId }, data: { status: 'ACTIVE', suspensionReason: null, suspendedById: null, suspendedAt: null } }).catch(() => undefined);
     }
+    const emailTransition = current.status !== status && (status === SellerStatus.APPROVED || status === SellerStatus.REJECTED);
+    if (emailTransition && seller.user.email) {
+      const event = status === SellerStatus.APPROVED ? 'seller_approved' : 'seller_rejected';
+      await tx.notificationOutbox.create({ data: {
+        channel: OutboxChannel.EMAIL,
+        dedupeKey: `seller-review:${id}:${status}:${current.reviewedAt?.getTime() ?? 'initial'}`,
+        recipientUserId: seller.userId,
+        recipientEmail: seller.user.email,
+        subject: status === SellerStatus.APPROVED ? 'Your JTBazar seller application was approved' : 'Your JTBazar seller application needs an update',
+        payload: { event, name: seller.user.fullName ?? 'Seller', message: status === SellerStatus.APPROVED ? 'Your seller application has been approved. You can now access your vendor dashboard.' : `Your seller application was not approved. Reason: ${requiredText(b.reason, 'reason', 1000)}` },
+      } });
+    }
     await tx.auditLog.create({ data: { actorId: actor(req), action: status === SellerStatus.SUSPENDED ? AuditAction.SUSPEND : AuditAction.UPDATE, entity: 'SellerProfile', entityId: id, details: { status: lower(status) } } });
-    return row;
-  });
-  res.json(serialize(updated));
+    return { row, emailQueued: emailTransition && Boolean(seller.user.email) };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  res.json({ seller: serialize(outcome.row), email_delivery: outcome.emailQueued ? 'queued' : 'not_queued' });
 }));
 
 router.patch('/sellers/:id/lock', validate(z.object({ body: z.object({ locked: z.boolean(), reason: z.string().max(1000).optional() }) }).passthrough()), asyncHandler(async (req, res) => {
@@ -2965,13 +2979,10 @@ router.post('/push/test', validate(z.object({ body: z.object({
     select: { userId: true, token: true, platform: true },
     take: 500,
   });
-  await prisma.$transaction(async (tx) => {
-    for (const item of tokens) {
-      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: item.userId, payload: { token: item.token, platform: item.platform, title: b.title, body: b.body } });
-    }
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'PushTest', entityId: 'bulk', details: { recipients: tokens.length } } });
-  });
-  res.json({ queued: tokens.length });
+  await prisma.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'PushTest', entityId: 'bulk', details: { recipients: tokens.length, delivery: 'unavailable' } } });
+  throw new ApiError(503, 'PUSH_DELIVERY_UNAVAILABLE', tokens.length
+    ? 'Push tokens are registered, but no central push provider is configured. No delivery was queued.'
+    : 'No registered push token was found for the selected account.');
 }));
 
 router.post('/notifications', validate(z.object({ body: z.object({
@@ -2989,9 +3000,6 @@ router.post('/notifications', validate(z.object({ body: z.object({
       kind: (b.kind ? upper(b.kind) : NotificationKind.SYSTEM) as NotificationKind,
       audience: NotificationAudience.CUSTOMER,
     })) });
-    for (const row of recipients) {
-      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: row.id, payload: { title: b.title, body: b.body } });
-    }
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Notification', entityId: 'bulk', details: { recipients: recipients.length } } });
   });
   res.json({ created: recipients.length });
@@ -3003,19 +3011,18 @@ router.post('/notifications/broadcast', validate(z.object({ body: z.object({
   title: z.string().min(1).max(180), body: z.string().min(1).max(2000),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
+  let productSlug: string | null = null;
   if (b.product_id) {
-    const product = await prisma.product.findUnique({ where: { id: b.product_id }, select: { id: true } });
+    const product = await prisma.product.findUnique({ where: { id: b.product_id }, select: { id: true, slug: true } });
     if (!product) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+    productSlug = product.slug;
   }
   const recipients = await prisma.user.findMany({ where: { id: { in: b.recipient_user_ids } }, select: { id: true } });
   await prisma.$transaction(async (tx) => {
     await tx.notification.createMany({ data: recipients.map((row) => ({
       userId: row.id, title: b.title, body: b.body, kind: NotificationKind.STORE,
-      audience: NotificationAudience.CUSTOMER, linkUrl: b.product_id ? `/products/${b.product_id}` : null,
+      audience: NotificationAudience.CUSTOMER, linkUrl: productSlug ? `/products/slug/${productSlug}` : null,
     })) });
-    for (const row of recipients) {
-      await enqueueOutbox(tx, { channel: OutboxChannel.PUSH, recipientUserId: row.id, payload: { title: b.title, body: b.body, product_id: b.product_id ?? null } });
-    }
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'NotificationBroadcast', entityId: b.product_id ?? 'all', details: { recipients: recipients.length } } });
   });
   res.json({ created: recipients.length });

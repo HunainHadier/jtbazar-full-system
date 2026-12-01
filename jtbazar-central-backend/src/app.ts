@@ -19,11 +19,15 @@ export function createApp() {
 
   app.use('/api/v1', routes);
   app.use('/files', fileRoutes);
-  app.use('/files', express.static(path.resolve(env.LOCAL_STORAGE_DIR), {
-    fallthrough: true,
-    dotfiles: 'deny',
-    index: false,
-  }));
+  // Only buckets intended for catalog/storefront delivery are mounted
+  // anonymously. Private uploads are reachable through the signed routes only.
+  for (const bucket of ['product-images', 'product-videos', 'shop-images', 'public-media'] as const) {
+    app.use(`/files/${bucket}`, express.static(path.resolve(env.LOCAL_STORAGE_DIR, bucket), {
+      fallthrough: true,
+      dotfiles: 'deny',
+      index: false,
+    }));
+  }
 
   app.use(notFound);
   app.use(errorHandler);

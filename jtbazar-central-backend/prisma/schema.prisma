@@ -1836,7 +1836,7 @@ model NewsletterSubscriber {
 model SupportTicket {
   id             String              @id @default(uuid()) @db.Char(36)
   kind           SupportTicketKind
-  requesterId    String              @db.Char(36)
+  requesterId    String?             @db.Char(36)
   sellerId       String?             @db.Char(36)
   requesterName  String              @db.VarChar(120)
   requesterEmail String              @db.VarChar(254)
@@ -1847,7 +1847,7 @@ model SupportTicket {
   createdAt      DateTime            @default(now()) @db.DateTime(6)
   updatedAt      DateTime            @updatedAt @db.DateTime(6)
 
-  requester User             @relation("SupportRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  requester User?            @relation("SupportRequester", fields: [requesterId], references: [id], onDelete: SetNull)
   seller    SellerProfile?   @relation(fields: [sellerId], references: [id], onDelete: SetNull)
   messages  SupportMessage[]
 

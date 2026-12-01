@@ -5,23 +5,26 @@ import { usePageMeta } from '../hooks/usePageMeta'
 import { useStoreSettings } from '../hooks/useStoreSettings'
 import { supportDestination } from '../utils/support'
 import { useI18n } from '../i18n/LocaleContext'
+import { useAuth } from '../contexts/AuthContext'
+import { createAccountDeletionRequest, createGuestAccountDeletionRequest } from '../services/account/supportService'
 
 export function DeleteAccountPage() {
   const { t } = useI18n()
   const settings = useStoreSettings()
+  const { user } = useAuth()
   const [status, setStatus] = useState('')
   usePageMeta(t('Request account deletion'), t('Request deletion of your JTBazar account and associated personal information.'))
   const email = settings.supportEmail?.trim()
   const whatsapp = supportDestination(undefined, settings.supportWhatsapp)
   const canEmail = Boolean(email)
   const canWhatsApp = whatsapp.startsWith('https://')
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     const name = String(data.get('name') ?? '').trim()
     const accountEmail = String(data.get('email') ?? '').trim()
     const reason = String(data.get('reason') ?? '').trim()
-    const subject = t('JTBazar account deletion request')
     const body = [
       t('I am requesting deletion of my JTBazar account and associated personal data.'),
       '',
@@ -31,15 +34,14 @@ export function DeleteAccountPage() {
       '',
       t('Please verify my identity using a secure process before taking action and confirm when the request is completed.'),
     ].join('\\n')
-    if (canEmail) {
-      window.location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
-      setStatus(t('Your email app should open with the deletion request prepared. Send the email to submit your request.'))
-    } else if (canWhatsApp) {
-      const url = supportDestination(body, settings.supportWhatsapp)
-      window.open(url, '_blank', 'noopener,noreferrer')
-      setStatus(t('WhatsApp should open with your request prepared. Send the message to submit your request.'))
-    } else {
-      setStatus(t('Online support contact is not configured yet. Please use the Contact page to reach JTBazar.'))
+    try {
+      const ticket = user
+        ? await createAccountDeletionRequest(body, name)
+        : await createGuestAccountDeletionRequest({ requesterName: name, requesterEmail: accountEmail, message: body })
+      setStatus(`Request recorded for support review. Reference: ${ticket.id}. Status: ${ticket.status}. No account data has been deleted.`)
+      form.reset()
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : 'Your deletion request could not be recorded. Please retry.')
     }
   }
   return <div className="page-shell info-page">

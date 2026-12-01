@@ -1229,20 +1229,8 @@ export async function getVendorDocumentSignedUrl(
 }
 
 export async function reviewSellerApplication(id: string, status: Database['public']['Tables']['seller_profiles']['Row']['status'], reason?: string) {
-  const { data, error } = await getAdminClient().rpc('admin_review_seller', { p_seller_id: id, p_status: status, p_reason: reason ?? null })
-  assertError(error)
-  if (status === 'approved' || status === 'rejected') {
-    const event = status === 'approved' ? 'seller_approved' : 'seller_rejected'
-    const { data: emailData, error: emailError } = await getAdminClient().functions.invoke('commerce-email', {
-      body: { event, seller_profile_id: id },
-    })
-    return {
-      result: data,
-      email_sent: !emailError && (emailData as { sent?: boolean } | null)?.sent === true,
-      email_error: emailError?.message ?? ((emailData as { error?: string } | null)?.error ?? null),
-    }
-  }
-  return { result: data, email_sent: true }
+  const response = await apiPatch<{ seller: AdminSeller; email_delivery: 'queued' | 'not_queued' }>(`/admin/sellers/${encodeURIComponent(id)}/review`, { status, reason })
+  return { result: response.seller, email_queued: response.email_delivery === 'queued' }
 }
 
 export async function listMarketplaceCases(status = 'all'): Promise<AdminCaseDetail[]> {
@@ -1481,15 +1469,8 @@ export async function saveDeliveryCollection(orderId: string, amounts: { id: str
 }
 
 
-export async function sendAdminPushTest(userId: string): Promise<{ success: boolean; sent: number; failed: number; message?: string }> {
-  const { data, error } = await getAdminClient().functions.invoke('firebase-push-notifications', {
-    body: { action: 'admin_test', user_id: userId },
-  })
-  if (error) {
-    const detail = typeof data === 'object' && data && 'error' in data ? String(data.error) : error.message
-    throw new Error(detail || 'Test push could not be sent.')
-  }
-  return data as { success: boolean; sent: number; failed: number; message?: string }
+export async function sendAdminPushTest(userId: string): Promise<{ queued: number }> {
+  return apiPost('/admin/push/test', { recipient_user_ids: [userId], title: 'JTBazar test notification', body: 'This is a test notification from JTBazar.' })
 }
 
 export async function sendAdminManualNotification(userId: string, title: string, body: string): Promise<void> {
@@ -1498,21 +1479,13 @@ export async function sendAdminManualNotification(userId: string, title: string,
   if (!userId) throw new Error('Choose a customer first.')
   if (!cleanTitle || cleanTitle.length > 120) throw new Error('Title is required and must be 120 characters or fewer.')
   if (!cleanBody || cleanBody.length > 500) throw new Error('Message is required and must be 500 characters or fewer.')
-  const { error } = await getAdminClient().from('notifications').insert({
-    user_id: userId,
-    kind: 'store',
-    title: cleanTitle,
-    body: cleanBody,
-  })
-  assertError(error)
+  await apiPost('/admin/notifications', { recipient_user_ids: [userId], kind: 'store', title: cleanTitle, body: cleanBody })
 }
 
 export async function sendAdminProductBroadcast(
   userIds: string[],
   title: string,
   body: string,
-  imageUrl: string,
-  linkUrl: string,
   productId: string,
 ): Promise<number> {
   const recipients = [...new Set(userIds.filter(Boolean))]
@@ -1522,24 +1495,15 @@ export async function sendAdminProductBroadcast(
   if (recipients.length > 5000) throw new Error('Send to no more than 5,000 customers at a time.')
   if (!cleanTitle || cleanTitle.length > 120) throw new Error('Title is required and must be 120 characters or fewer.')
   if (!cleanBody || cleanBody.length > 500) throw new Error('Message is required and must be 500 characters or fewer.')
-  if (!/^https:\/\//i.test(imageUrl)) throw new Error('A public HTTPS product image is required.')
-  if (!/^https:\/\//i.test(linkUrl)) throw new Error('A valid HTTPS product link is required.')
   if (!productId) throw new Error('Choose a product first.')
-
-  const client = getAdminClient() as any
-  for (let index = 0; index < recipients.length; index += 100) {
-    const rows = recipients.slice(index, index + 100).map((user_id) => ({
-      user_id,
-      kind: 'store',
-      title: cleanTitle,
-      body: cleanBody,
-      image_url: imageUrl,
-      link_url: linkUrl,
-    }))
-    const { error } = await client.from('notifications').insert(rows)
-    assertError(error)
+  let created = 0
+  for (let index = 0; index < recipients.length; index += 500) {
+    const result = await apiPost<{ created: number }>('/admin/notifications/broadcast', {
+      recipient_user_ids: recipients.slice(index, index + 500), product_id: productId, title: cleanTitle, body: cleanBody,
+    })
+    created += Number(result.created ?? 0)
   }
-  return recipients.length
+  return created
 }
 
 

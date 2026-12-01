@@ -28,6 +28,32 @@ export async function createCustomerSupportTicket(subject: string, message: stri
   return response.ticket
 }
 
+export async function createGuestSupportTicket(input: { requesterName: string; requesterEmail: string; subject: string; message: string }): Promise<{ id: string; status: string; subject: string }> {
+  const response = await apiPost<{ ticket: { id: string; status: string; subject: string } }>('/public/support/tickets', {
+    requester_name: input.requesterName.trim(), requester_email: input.requesterEmail.trim(), subject: input.subject.trim(), message: input.message.trim(),
+  })
+  return response.ticket
+}
+
+export async function getGuestSupportTicket(reference: string, email: string): Promise<{ id: string; status: string; subject: string; adminResponse: string | null }> {
+  const response = await apiGet<{ ticket: { id: string; status: string; subject: string; adminResponse: string | null } }>(`/public/support/tickets/${encodeURIComponent(reference)}?email=${encodeURIComponent(email.trim())}`)
+  return response.ticket
+}
+
+export async function createAccountDeletionRequest(message: string, requesterName: string): Promise<{ id: string; status: string; subject: string }> {
+  const response = await apiPost<{ ticket: { id: string; status: string; subject: string } }>('/customer/account-deletion-requests', {
+    requester_name: requesterName.trim(), subject: 'Account deletion request', message: message.trim(),
+  })
+  return response.ticket
+}
+
+export async function createGuestAccountDeletionRequest(input: { requesterName: string; requesterEmail: string; message: string }): Promise<{ id: string; status: string; subject: string }> {
+  const response = await apiPost<{ ticket: { id: string; status: string; subject: string } }>('/public/account-deletion-requests', {
+    requester_name: input.requesterName.trim(), requester_email: input.requesterEmail.trim(), subject: 'Account deletion request', message: input.message.trim(),
+  })
+  return response.ticket
+}
+
 export async function notifySupportEmail(ticketId: string, ticketKind: SupportTicketKind, event: SupportTicketEmailEvent): Promise<boolean> {
   try {
     const response = await apiPost<{ accepted?: boolean; sent?: boolean }>('/customer/email-event', {

@@ -1,4 +1,6 @@
 import jwt from 'jsonwebtoken';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import pathModule from 'node:path';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,6 +31,28 @@ function signed(bucket: string, filePath: string, issuer: string) {
 }
 
 describe('Signed local file API contracts', () => {
+  it.each(['vendor-documents', 'complaint-evidence', 'customer-avatars', 'driver-documents', 'delivery-proofs', 'product-drafts'])(
+    'does not expose private bucket %s through the static route', async (bucket) => {
+      const response = await request(app).get(`/files/${bucket}/${path}`);
+      expect(response.status).toBe(404);
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+
+  it('continues serving explicitly public product assets', async () => {
+    const root = pathModule.resolve(env.LOCAL_STORAGE_DIR, 'product-images');
+    const filename = `regression-${Date.now()}.txt`;
+    await mkdir(root, { recursive: true });
+    await writeFile(pathModule.join(root, filename), 'public asset');
+    try {
+      const response = await request(app).get(`/files/product-images/${filename}`);
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('public asset');
+    } finally {
+      await rm(pathModule.join(root, filename), { force: true });
+    }
+  });
+
   it('serves a valid signed local file with no-store headers', async () => {
     const token = signed('customer-avatars', path, 'jtbazar-file');
     const response = await request(app)

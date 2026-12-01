@@ -303,6 +303,69 @@ describe('Vendor API contracts', () => {
     expect(data).not.toHaveProperty('commission_amount');
   });
 
+  it('rejects every row when a SKU is duplicated within one CSV import', async () => {
+    const response = await request(app)
+      .post('/api/v1/vendor/products/csv-import')
+      .set('Authorization', accessToken())
+      .send({ rows: [
+        { row: 2, name: 'CSV one', sku: 'DUP-1', price: 10, provided_fields: [] },
+        { row: 3, name: 'CSV two', sku: 'dup-1', price: 20, provided_fields: [] },
+      ] });
+    expect(response.status).toBe(200);
+    expect(response.body.results).toHaveLength(2);
+    expect(response.body.results.every((row: { ok: boolean }) => !row.ok)).toBe(true);
+    expect(db.product.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects protected CSV fields instead of silently accepting ownership changes', async () => {
+    const response = await request(app)
+      .post('/api/v1/vendor/products/csv-import')
+      .set('Authorization', accessToken())
+      .send({ rows: [{ row: 2, name: 'CSV one', sku: 'SKU-1', price: 10, provided_fields: [], seller_id: otherUserId }] });
+    expect(response.status).toBe(400);
+  });
+
+  it('preserves optional fields omitted from an SKU update', async () => {
+    const existing = { id: productId, categoryId: null, description: 'keep description', shortDescription: 'keep short', weightGrams: 750, inventories: [{ quantity: 4 }] };
+    db.product.findFirst.mockResolvedValueOnce(existing).mockResolvedValueOnce(null);
+    const response = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+      { row: 2, name: 'Updated name', sku: 'SKU-KEEP', price: 200, provided_fields: [] },
+    ] });
+    expect(response.status).toBe(200);
+    expect(response.body.results[0]).toMatchObject({ ok: true, action: 'updated' });
+    const update = db.product.update.mock.calls.at(-1)?.[0].data;
+    expect(update).not.toHaveProperty('description');
+    expect(update).not.toHaveProperty('shortDescription');
+    expect(update).not.toHaveProperty('weightGrams');
+  });
+
+  it('uses SKU matching as retry idempotency and never assigns another vendor product', async () => {
+    const existing = { id: productId, categoryId: null, description: null, shortDescription: '', weightGrams: null, inventories: [{ quantity: 0 }] };
+    db.product.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(existing).mockResolvedValueOnce(null);
+    const input = { rows: [{ row: 2, name: 'Retryable product', sku: 'RETRY-1', price: 300, provided_fields: [] }] };
+    const first = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send(input);
+    const second = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send(input);
+    expect(first.body.results[0].action).toBe('created');
+    expect(second.body.results[0].action).toBe('updated');
+    expect(db.product.create).toHaveBeenCalledTimes(1);
+    expect(db.product.update).toHaveBeenCalledTimes(1);
+
+    db.product.findFirst.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce({ sellerId: otherUserId });
+    const foreign = await request(app).post('/api/v1/vendor/products/csv-import').set('Authorization', accessToken()).send({ rows: [
+      { row: 2, name: 'Foreign conflict', sku: 'FOREIGN-1', price: 100, provided_fields: [] },
+    ] });
+    expect(foreign.body.results[0]).toMatchObject({ ok: false, message: 'SKU belongs to another vendor.' });
+  });
+
+  it('paginates CSV export beyond the old 500 product cap', async () => {
+    db.product.count.mockResolvedValue(501);
+    db.product.findMany.mockResolvedValue([]);
+    const response = await request(app).get('/api/v1/vendor/products/csv-export').set('Authorization', accessToken());
+    expect(response.status).toBe(200);
+    expect(db.product.findMany).toHaveBeenCalledTimes(2);
+    expect(db.product.findMany.mock.calls.map((call: any[]) => call[0].skip)).toEqual([0, 500]);
+  });
+
   it('restricts daily availability and food details to food-category products', async () => {
     db.product.findFirst.mockResolvedValueOnce({ id: productId, categoryId: 'category-1' });
     db.category.findUnique.mockResolvedValueOnce({ isFoodCategory: false });

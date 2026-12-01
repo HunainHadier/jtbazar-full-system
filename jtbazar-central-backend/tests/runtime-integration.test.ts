@@ -605,26 +605,15 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     expect(refreshed.status).toBe(401);
   }, 30_000);
 
-  it('CONFIRMED: complaint evidence is reachable from the public static mount', async () => {
+  it('FIX: complaint evidence is not reachable from the public static mount', async () => {
     const folder = randomUUID();
     evidenceDir = path.join(env.LOCAL_STORAGE_DIR, 'complaint-evidence', folder);
     await fs.mkdir(evidenceDir, { recursive: true });
     await fs.writeFile(path.join(evidenceDir, 'audit-evidence.txt'), 'audit-private-evidence');
 
-    await prisma.storageObject.create({
-      data: {
-        bucket: 'complaint-evidence',
-        storageKey: `audit-${folder}/audit-evidence.txt`,
-        ownerUserId: customerId,
-        mimeType: 'text/plain',
-        status: 'ACTIVE',
-      },
-    });
-
     const response = await request(app)
       .get(`/files/complaint-evidence/${folder}/audit-evidence.txt`);
-    expect(response.status).toBe(200);
-    expect(response.text).toContain('audit-private-evidence');
+    expect(response.status).toBe(404);
   });
 
   it('FIX: checkout snapshots commission and settlement deducts it', async () => {

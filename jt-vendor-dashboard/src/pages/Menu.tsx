@@ -11,21 +11,14 @@ import {
   type VendorProduct, type VendorVariantInput,
 } from '../services/marketplaceApi'
 import type { VendorCsvRow } from '../services/marketplaceApi'
+import { parseCsv, serializeCsv } from '../utils/csv'
 import { cx, formatPKR } from '../utils'
 
 type InventoryRow = { product_id: string; quantity: number; low_stock_threshold?: number | null }
 type CategoryRow = { id: string; name: string; parent_id?: string | null; is_food_category?: boolean }
 type ProductImage = { id: string; url: string; alt_text?: string | null; is_primary?: boolean }
 
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = []; let row: string[] = []; let cell = ''; let quoted = false
-  for (let i = 0; i < text.length; i++) { const c = text[i]; if (quoted) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++ } else if (c === '"') quoted = false; else cell += c } else if (c === '"') quoted = true; else if (c === ',') { row.push(cell); cell = '' } else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = '' } else cell += c }
-  if (quoted) throw new Error('CSV contains an unclosed quoted field.')
-  if (cell || row.length) { row.push(cell); rows.push(row) }
-  return rows.filter(r => r.some(v => v.trim()))
-}
-function csvCell(value: unknown): string { let text = String(value ?? ''); if (/^\s*[=+@-]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"` }
-function downloadCsv(name: string, rows: unknown[][]) { const blob = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url) }
+function downloadCsv(name: string, rows: unknown[][]) { const blob = new Blob([serializeCsv(rows)], { type: 'text/csv;charset=utf-8' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url) }
 
 function slugify(value: string) {
   return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
@@ -95,6 +88,8 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
   const [imageFiles, setImageFiles] = useState<File[]>([])
   const [imagePreviews, setImagePreviews] = useState<string[]>([])
   const [createdProductId, setCreatedProductId] = useState<string | null>(null)
+  const [completedImageUploads, setCompletedImageUploads] = useState<number[]>([])
+  const [variantImageUrls, setVariantImageUrls] = useState<Record<string, string>>({})
   const [variants, setVariants] = useState<VendorVariantInput[]>([])
   const [removedVariants, setRemovedVariants] = useState<VendorVariantInput[]>([])
   const [variantSkuManual, setVariantSkuManual] = useState<Record<string, boolean>>({})
@@ -202,6 +197,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
       return
     }
     setSaving(true)
+    let activeStep = 'saving product details'
     try {
       const input = {
         category_id: categoryId, name: name.trim(), slug, sku: sku.trim() || null,
@@ -219,6 +215,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
         productId = await createVendorProduct({ ...input, track_inventory: trackInventory, initial_stock: Number(initialStock) })
         setCreatedProductId(productId)
       }
+      activeStep = 'saving food details'
       if (isFoodCategory) {
         await setVendorFoodProductDetails({
           productId,
@@ -233,16 +230,31 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
           ingredients: ingredients.split(/\r?\n/).map((row: string) => row.trim()).filter(Boolean),
         })
       }
+      activeStep = 'uploading variant images'
       const variantRows = await Promise.all(variants.map(async row => {
+        const key = String(row.id ?? `${row.option_label}:${row.option_value}`)
+        if (variantImageUrls[key]) return { ...row, image_url: variantImageUrls[key] }
         const file = variantFiles[row.id ?? '']
-        return file ? { ...row, image_url: await uploadVendorVariantImage(productId, file) } : row
+        if (!file) return row
+        const image_url = await uploadVendorVariantImage(productId!, file)
+        setVariantImageUrls(current => ({ ...current, [key]: image_url }))
+        return { ...row, image_url }
       }))
-      await saveVendorProductVariants(productId, variantRows, removedVariants)
-      for (const file of imageFiles) await uploadVendorProductImage(productId, file, name.trim())
+      activeStep = 'saving variants'
+      const savedVariants = await saveVendorProductVariants(productId, variantRows, removedVariants)
+      setVariants(savedVariants); setRemovedVariants([])
+      activeStep = 'uploading product images'
+      for (let index = 0; index < imageFiles.length; index++) {
+        if (completedImageUploads.includes(index)) continue
+        await uploadVendorProductImage(productId, imageFiles[index], name.trim())
+        setCompletedImageUploads(current => current.includes(index) ? current : [...current, index])
+      }
+      activeStep = 'submitting the listing for review'
       await finalizeVendorProductSubmission(productId)
       await onSaved()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The product could not be saved. If the listing was created, correct the issue and retry here; do not start a duplicate listing.')
+      const detail = cause instanceof Error ? cause.message : 'Unexpected save error.'
+      setError(`Could not finish ${activeStep}: ${detail}${createdProductId || product?.id ? ' Earlier steps may already be saved. This editor stays open; retry here to continue without starting a duplicate product.' : ''}`)
     } finally { setSaving(false) }
   }
 
@@ -392,24 +404,29 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
       if (parsed.length < 2 || parsed.length > 101) throw new Error('CSV must contain headers and 1–100 product rows.')
       const headers = parsed[0].map(x => x.trim().toLowerCase())
       if (new Set(headers).size !== headers.length) throw new Error('CSV contains duplicate column headers.')
-      const required = ['name','price']; const missing = required.filter(h => !headers.includes(h)); if (missing.length) throw new Error(`Missing required columns: ${missing.join(', ')}`)
-      const badHeaders = headers.filter(h => !['name','sku','category','description','short_description','price','weight_grams'].includes(h))
+      const required = ['name','sku','price']; const missing = required.filter(h => !headers.includes(h)); if (missing.length) throw new Error(`Missing required columns: ${missing.join(', ')}`)
+      const badHeaders = headers.filter(h => !['name','sku','category','description','short_description','price','weight_grams','stock_quantity'].includes(h))
       if (badHeaders.length) throw new Error(`Unsupported columns: ${badHeaders.join(', ')}`)
       const errors: string[] = []; const seen = new Set<string>();
       const rows = parsed.slice(1).map((cells, index) => {
         if (cells.length !== headers.length) errors.push(`Row ${index + 2}: column count does not match the header row.`)
         const value = (key: string) => cells[headers.indexOf(key)]?.trim() ?? ''
-        const row = index + 2; const name = value('name'); const price = Number(value('price')); const sku = value('sku') || null; const weightText = value('weight_grams')
-        if (name.length < 2 || !Number.isFinite(price) || price <= 0) errors.push(`Row ${row}: name must have at least 2 characters and price must be positive.`)
+        const row = index + 2; const name = value('name'); const price = Number(value('price')); const sku = value('sku'); const weightText = value('weight_grams'); const stockText=value('stock_quantity')
+        if (name.length < 2 || !Number.isFinite(price) || price <= 0 || !sku) errors.push(`Row ${row}: name, SKU and positive price are required.`)
         if (sku && seen.has(sku.toLowerCase())) errors.push(`Row ${row}: duplicate SKU in this file.`); if (sku) seen.add(sku.toLowerCase())
         if (weightText && (!/^\d+$/.test(weightText) || Number(weightText) > 100000)) errors.push(`Row ${row}: weight_grams must be a whole number from 0 to 100000.`)
-        return { row, name, sku, category: value('category') || null, description: value('description'), short_description: value('short_description'), price, weight_grams: weightText ? Number(weightText) : null }
+        if (stockText && (!/^\d+$/.test(stockText) || Number(stockText) > 1000000)) errors.push(`Row ${row}: stock_quantity must be a whole number from 0 to 1000000.`)
+        const provided_fields: VendorCsvRow['provided_fields'] = []
+        for (const field of ['category','description','short_description'] as const) if (headers.includes(field) && value(field)) provided_fields.push(field)
+        if (weightText) provided_fields.push('weight_grams')
+        if (stockText) provided_fields.push('stock_quantity')
+        return { row, name, sku, ...(value('category') ? { category: value('category') } : {}), ...(value('description') ? { description: value('description') } : {}), ...(value('short_description') ? { short_description: value('short_description') } : {}), price, ...(weightText ? { weight_grams: Number(weightText) } : {}), ...(stockText ? { stock_quantity: Number(stockText) } : {}), provided_fields }
       })
       setCsvRows(rows); setCsvErrors(errors)
     } catch (cause) { setCsvErrors([cause instanceof Error ? cause.message : 'CSV could not be parsed.']) }
   }
   const confirmCsv = async () => { setCsvBusy(true); try { const results = await importVendorProductsCsv(csvRows); const failures = results.filter(r => !r.ok); setCsvErrors(failures.map(r => `Row ${r.row}: ${r.message}`)); await load(true); if (!failures.length) setCsvRows([]); window.alert(`Import complete: ${results.filter(r=>r.action==='created').length} created, ${results.filter(r=>r.action==='updated').length} updated, ${failures.length} rejected.`) } catch (cause) { setCsvErrors([cause instanceof Error ? cause.message : 'Import failed.']) } finally { setCsvBusy(false) } }
-  const exportCsv = async () => { setCsvBusy(true); try { let rows = await exportVendorProductsCsv(); const q=search.trim().toLowerCase(); rows=rows.filter(row=>(!q||[row.name,row.sku,row.category].some(v=>String(v??'').toLowerCase().includes(q)))&&(categoryFilter==='all'||row.category_id===categoryFilter)&&(moderation==='all'||row.moderation_status===moderation)&&(visibility==='all'||(visibility==='hidden')===Boolean(row.vendor_hidden))&&(stockFilter==='all'||(stockFilter==='in_stock'?Number(row.stock_quantity)>0:stockFilter==='out_of_stock'?Number(row.stock_quantity)<=0:Number(row.stock_quantity)>0&&Number(row.stock_quantity)<=5))); downloadCsv(`jtbazar-products-${new Date().toISOString().replace(/[:.]/g,'-')}.csv`, [['name','sku','category','description','short_description','price','weight_grams','stock_quantity'], ...rows.map(row => [row.name,row.sku,row.category,row.description,row.short_description,row.price,row.weight_grams,row.stock_quantity])]) } catch (cause) { setError(cause instanceof Error ? cause.message : 'CSV export failed.') } finally { setCsvBusy(false) } }
+  const exportCsv = async () => { setCsvBusy(true); try { let rows = await exportVendorProductsCsv(); const q=search.trim().toLowerCase(); rows=rows.filter(row=>(!foodMode||Boolean(row.is_food_category))&&(!q||[row.name,row.sku,row.category].some(v=>String(v??'').toLowerCase().includes(q)))&&(categoryFilter==='all'||row.category_id===categoryFilter)&&(moderation==='all'||row.moderation_status===moderation)&&(visibility==='all'||(visibility==='hidden')===Boolean(row.vendor_hidden))&&(stockFilter==='all'||(stockFilter==='in_stock'?Number(row.stock_quantity)>0:stockFilter==='out_of_stock'?Number(row.stock_quantity)<=0:Number(row.stock_quantity)>0&&Number(row.stock_quantity)<=Number(row.low_stock_threshold??5)))); downloadCsv(`jtbazar-products-${new Date().toISOString().replace(/[:.]/g,'-')}.csv`, [['name','sku','category','description','short_description','price','weight_grams','stock_quantity'], ...rows.map(row => [row.name,row.sku,row.category,row.description,row.short_description,row.price,row.weight_grams,row.stock_quantity])]) } catch (cause) { setError(cause instanceof Error ? cause.message : 'CSV export failed.') } finally { setCsvBusy(false) } }
   const resetPage=()=>setPage(0)
 
   const toggleVisibility=async(product:VendorProduct)=>{

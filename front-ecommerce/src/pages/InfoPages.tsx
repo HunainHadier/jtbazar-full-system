@@ -8,7 +8,7 @@ import { useStoreSettings } from '../hooks/useStoreSettings'
 import { supportDestination } from '../utils/support'
 import { useI18n } from '../i18n/LocaleContext'
 import { useAuth } from '../contexts/AuthContext'
-import { createCustomerSupportTicket, listMyCustomerSupportTickets, notifySupportEmail, type CustomerSupportTicket } from '../services/account/supportService'
+import { createCustomerSupportTicket, createGuestSupportTicket, getGuestSupportTicket, listMyCustomerSupportTickets, notifySupportEmail, type CustomerSupportTicket } from '../services/account/supportService'
 
 function InfoLayout({ eyebrow, title, intro, children }: { eyebrow: string; title: React.ReactNode; intro: string; children: React.ReactNode }) {
   return <div className="page-shell info-page"><header className="info-page__heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{intro}</p></header>{children}</div>
@@ -39,6 +39,9 @@ export function ContactPage() {
   const [formMessage, setFormMessage] = useState('')
   const [tickets, setTickets] = useState<CustomerSupportTicket[]>([])
   const [sending, setSending] = useState(false)
+  const [guestReference, setGuestReference] = useState('')
+  const [guestEmail, setGuestEmail] = useState('')
+  const [guestStatus, setGuestStatus] = useState('')
   useEffect(() => { if (!user) { setTickets([]); return }; void listMyCustomerSupportTickets().then(setTickets).catch(() => {}) }, [user?.id])
   usePageMeta(t('Contact'), t('Contact JTBazar support.'))
   const destination = supportDestination(undefined, settings.supportWhatsapp)
@@ -61,16 +64,19 @@ export function ContactPage() {
       finally { setSending(false) }
       return
     }
-    const message = `Name: ${String(data.get('name') ?? '').trim()}\nEmail: ${String(data.get('email') ?? '').trim()}\nTopic: ${subject}\n\n${String(data.get('message') ?? '').trim()}`
-    if (email) {
-      window.location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`
-      setFormMessage(t('Your email app is opening with your message ready to send.'))
-    } else if (destination.startsWith('https://')) {
-      window.open(supportDestination(message, settings.supportWhatsapp), '_blank', 'noopener,noreferrer')
-      setFormMessage(t('WhatsApp is opening with your message ready to send.'))
-    } else {
-      setFormMessage(t('Support has not published an email or WhatsApp contact yet. Please use the FAQ or account support options.'))
-    }
+    setSending(true)
+    try {
+      const ticket = await createGuestSupportTicket({ requesterName: String(data.get('name') ?? ''), requesterEmail: String(data.get('email') ?? ''), subject, message: String(data.get('message') ?? '') })
+      setGuestReference(ticket.id); setGuestEmail(String(data.get('email') ?? ''))
+      form.reset()
+      setFormMessage(`Support request saved. Reference: ${ticket.id}. Status: ${ticket.status}.`)
+    } catch (cause) { setFormMessage(cause instanceof Error ? cause.message : 'Support request could not be saved.') }
+    finally { setSending(false) }
+  }
+  async function checkGuestTicket(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setGuestStatus('')
+    try { const ticket = await getGuestSupportTicket(guestReference, guestEmail); setGuestStatus(`Status: ${ticket.status.replace('_', ' ')}${ticket.adminResponse ? ` · Reply: ${ticket.adminResponse}` : ''}`) }
+    catch (cause) { setGuestStatus(cause instanceof Error ? cause.message : 'Request status could not be loaded.') }
   }
   return <InfoLayout eyebrow={t('Questions & notes')} title={<>{t('Let’s keep the')} <em>{t('conversation clear.')}</em></>} intro={t('Reach the marketplace support team for help with orders, delivery, returns or seller questions.')}>
     <div className="contact-layout">
@@ -96,6 +102,7 @@ export function ContactPage() {
       <div className="contact-aside__note"><ShieldCheck size={16} /><p>{user ? t('Your message is saved as a private support request. You can return here to follow its status.') : t('Signed-in customers can send a private support request and follow its status from this page.')}</p></div>
     </aside>
     </div>
+    {!user && <section className="contact-form-panel"><div className="contact-form-heading"><span className="eyebrow">Request tracking</span><h2>Check an existing request</h2><p>Use the reference shown after submission and the same email address.</p></div><form className="contact-form" onSubmit={checkGuestTicket}><div className="form-grid"><div className="form-field"><label htmlFor="support-reference">Request reference</label><input id="support-reference" value={guestReference} onChange={event=>setGuestReference(event.target.value)} required /></div><div className="form-field"><label htmlFor="support-reference-email">Email address</label><input id="support-reference-email" type="email" value={guestEmail} onChange={event=>setGuestEmail(event.target.value)} required /></div></div><div className="contact-form-submit"><button className="button button--outline">Check status</button>{guestStatus && <p role="status">{guestStatus}</p>}</div></form></section>}
     {user && tickets.length > 0 && <section className="contact-history"><div className="contact-history__heading"><span className="eyebrow">{t('Your requests')}</span><h2>{t('Support history')}</h2></div>{tickets.map((ticket) => <article key={ticket.id} className="contact-history__item"><div><strong>{ticket.subject}</strong><span className={`support-ticket-status support-ticket-status--${ticket.status}`}>{ticket.status.replace('_', ' ')}</span></div><p>{ticket.message}</p><small>{new Date(ticket.created_at).toLocaleDateString()}</small>{ticket.admin_response && <blockquote><strong>{t('Marketplace reply')}</strong><br />{ticket.admin_response}</blockquote>}</article>)}</section>}
   </InfoLayout>
 }

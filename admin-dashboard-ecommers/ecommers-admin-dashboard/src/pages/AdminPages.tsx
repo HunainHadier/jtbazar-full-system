@@ -2655,13 +2655,11 @@ function Sellers() {
     try {
       setSavingReview(true)
       setSavingReviewId(item.id)
-      const result = await reviewSellerApplication(item.id, next, reviewReason) as { email_sent?: boolean; email_error?: string }
+      const result = await reviewSellerApplication(item.id, next, reviewReason) as { email_queued?: boolean }
       const needsEmail = next === 'approved' || next === 'rejected'
-      const emailed = result.email_sent
+      const queued = result.email_queued
       const actionLabel = next === 'approved' ? 'Seller approved' : next === 'rejected' ? 'Seller application rejected' : `Seller ${next}`
-      push(needsEmail && !emailed
-        ? `${actionLabel}, but the email could not be sent. ${result.email_error ?? 'Check SMTP secrets and Edge Function logs.'}`
-        : `${actionLabel}${needsEmail ? ' and email sent' : ''}.`, needsEmail && !emailed ? 'error' : 'success')
+      push(needsEmail ? `${actionLabel}${queued ? '; notification email queued for delivery.' : '; no new email was queued.'}` : `${actionLabel}.`, 'success')
       setReasonTarget(null)
       setReason('')
       load()
@@ -4500,11 +4498,11 @@ function PushNotifications() {
     try {
       if (!selectedUser) throw new Error('Choose a customer to test first.')
       const result = await sendAdminPushTest(selectedUser)
-      if (result.sent > 0) {
-        setTestResult(`Delivered to ${result.sent} registered device(s).${result.failed ? ` ${result.failed} device(s) failed.` : ''}`)
-        push('Test notification sent.', 'success')
+      if (result.queued > 0) {
+        setTestResult(`Queued for ${result.queued} registered device(s). Delivery is pending the configured push worker.`)
+        push('Test notification queued; delivery is not yet confirmed.', 'success')
       } else {
-        setTestResult(result.message || 'No registered device found for this customer. Sign in to JTBazar and enable notifications first.')
+        setTestResult('No registered device found for this customer. Sign in to JTBazar and enable notifications first.')
         push('No registered device found.', 'error')
       }
     } catch (cause) { const message = cause instanceof Error ? cause.message : 'Test push failed.'; setTestResult(message); push(message, 'error') }
@@ -4523,16 +4521,14 @@ function PushNotifications() {
     event.preventDefault()
     const product = products.find((item) => item.id === selectedProductId)
     if (!product) { push('Choose a published product first.', 'error'); return }
-    if (!product.image_url) { push('This product has no public image. Add a product image first.', 'error'); return }
     const recipients = recipientMode === 'all' ? customers.map((item) => item.id) : selectedRecipientIds
     if (!recipients.length) { push('Select at least one customer.', 'error'); return }
     const titleText = product.name.slice(0, 120)
     const messageText = productMessage.trim() || `Discover ${product.name} at JTBazar. Tap to view the product.`
-    if (!window.confirm(`Send "${product.name}" with its image to ${recipients.length} customer(s)?`)) return
+    if (!window.confirm(`Save a notification for "${product.name}" with a product link for ${recipients.length} customer(s)?`)) return
     setBulkSending(true)
     try {
-      const link = `https://www.jt-bazar.com/products/${encodeURIComponent(product.slug)}?product_id=${encodeURIComponent(product.id)}`
-      const queued = await sendAdminProductBroadcast(recipients, titleText, messageText, product.image_url, link, product.id)
+      const queued = await sendAdminProductBroadcast(recipients, titleText, messageText, product.id)
       push(`Product notification saved to ${queued} customer inbox(es).`, 'success')
     } catch (cause) {
       push(cause instanceof Error ? cause.message : 'Product notification could not be saved.', 'error')
@@ -4583,7 +4579,7 @@ function PushNotifications() {
         </form>
       </section>
       <section className="push-card" style={{gridColumn:'1 / -1'}}>
-        <div className="push-card__heading"><div><span className="push-step">04 · PRODUCT BROADCAST</span><h3>Save new product notification</h3><p>Select a published product and save an in-app update with its image and direct product link for multiple customers.</p></div><span className="push-card-symbol"><Package size={20}/></span></div>
+        <div className="push-card__heading"><div><span className="push-step">04 · PRODUCT BROADCAST</span><h3>Save new product notification</h3><p>Select a published product and save an in-app update with a direct product link for multiple customers.</p></div><span className="push-card-symbol"><Package size={20}/></span></div>
         <form onSubmit={event => void sendProductBroadcast(event)} style={{display:'grid',gap:14}}>
           <label className="push-label" htmlFor="push-product">Published product</label>
           <select id="push-product" className="push-select" value={selectedProductId} onChange={event => setSelectedProductId(event.target.value)} required>

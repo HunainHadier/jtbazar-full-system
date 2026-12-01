@@ -22,7 +22,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: true,
-    include: ['tests/**/*.test.ts'],
+    include: ['tests/**/*.test.ts', '../jt-vendor-dashboard/tests/**/*.test.ts'],
     setupFiles: ['./tests/setup.ts'],
     // Financial tests boot the full Express app; allow for slow local disks
     // without masking real failures with an indefinitely long wait.

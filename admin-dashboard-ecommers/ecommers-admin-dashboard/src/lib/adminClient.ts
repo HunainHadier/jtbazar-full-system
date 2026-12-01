@@ -7,6 +7,7 @@ import {
   type ApiRequestError,
 } from './apiClient'
 import { getAdminSession } from './authService'
+import { subscribeRealtimeConnection } from './realtime'
 import type { AuthSession, AuthUser } from './authSession'
 
 type AnyRow = Record<string, any>
@@ -1006,15 +1007,53 @@ export interface AdminClient {
   from<T extends AnyRow = any>(table: string): AdminQueryBuilder<T>
   functions: { invoke: typeof invokeFunction }
   storage: { from: typeof storageBucket }
-  channel: typeof noopChannel
+  channel: typeof compatChannel
   removeChannel(_channel?: unknown): Promise<void>
 }
 
-const noopChannel = (_topic?: string, _options?: AnyRow) => {
+type CompatRealtimeHandler = { table: string; event: string; callback: (payload: AnyRow) => void }
+const eventTables: Record<string, string[]> = {
+  'admin.order.created': ['orders', 'order_items', 'delivery_batches', 'delivery_batch_orders', 'delivery_batch_items'],
+  'admin.order.updated': ['orders', 'order_items', 'delivery_batches', 'delivery_batch_orders', 'delivery_batch_items', 'driver_assignments', 'driver_assignment_history', 'driver_delivery_events'],
+  'admin.order.status.changed': ['orders', 'order_items'],
+  'admin.vendor.order.updated': ['vendor_order_pickups', 'orders', 'order_items'],
+  'admin.refund.updated': ['notifications'], 'admin.settlement.updated': ['notifications'], 'admin.operational.alert': ['notifications'],
+}
+function compatChannel(_topic?: string, _options?: AnyRow) {
+  const handlers: CompatRealtimeHandler[] = []
+  let subscribed = false
+  let statusCallback: ((status: string) => void) | undefined
+  let unsubscribeConnection: () => void = () => {}
+  const onEvent = (event: Event) => {
+    const detail = (event as CustomEvent<{ name?: string; payload?: unknown }>).detail
+    if (!detail?.name) return
+    for (const handler of handlers) {
+      if ((eventTables[detail.name] ?? []).includes(handler.table) && (handler.event === '*' || handler.event === 'INSERT' || handler.event === 'UPDATE')) {
+        handler.callback({ eventType: detail.name.endsWith('.created') ? 'INSERT' : 'UPDATE', new: detail.payload, old: null, table: handler.table })
+      }
+    }
+  }
   const channel = {
-    on: (_type?: string, _filter?: AnyRow, _callback?: unknown) => channel,
-    subscribe: (_callback?: (status: string) => void) => channel,
-    unsubscribe: () => channel,
+    on(type: string, filter: AnyRow, handler: (payload: AnyRow) => void) {
+      if (type === 'postgres_changes' && typeof filter?.table === 'string' && typeof handler === 'function') {
+        handlers.push({ table: filter.table, event: String(filter.event ?? '*').toUpperCase(), callback: handler })
+      }
+      return channel
+    },
+    subscribe(callback?: (status: string) => void) {
+      if (subscribed) return channel
+      subscribed = true; statusCallback = callback
+      window.addEventListener('jtbazar-admin-realtime', onEvent)
+      unsubscribeConnection = subscribeRealtimeConnection(connected => statusCallback?.(connected ? 'SUBSCRIBED' : 'CHANNEL_ERROR'))
+      return channel
+    },
+    unsubscribe() {
+      if (!subscribed) return channel
+      subscribed = false
+      window.removeEventListener('jtbazar-admin-realtime', onEvent)
+      unsubscribeConnection()
+      return channel
+    },
   }
   return channel
 }
@@ -1664,8 +1703,9 @@ export function getAdminClient(): AdminClient {
     storage: {
       from: storageBucket,
     },
-    channel: noopChannel,
+    channel: compatChannel,
     removeChannel(_channel?: unknown) {
+      if (_channel && typeof (_channel as { unsubscribe?: unknown }).unsubscribe === 'function') (_channel as { unsubscribe: () => unknown }).unsubscribe()
       return Promise.resolve()
     },
   }

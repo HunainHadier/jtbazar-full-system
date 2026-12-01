@@ -11,6 +11,17 @@ let recoveryTimer: number | null = null
 let recoveryRetryDelay = 500
 let recoveryGeneration = 0
 let socketAuthRefreshAttempted = false
+const connectionListeners = new Set<(connected: boolean) => void>()
+
+function notifyConnection(connected: boolean): void {
+  for (const listener of connectionListeners) listener(connected)
+}
+
+export function subscribeRealtimeConnection(listener: (connected: boolean) => void): () => void {
+  connectionListeners.add(listener)
+  listener(Boolean(socket?.connected))
+  return () => connectionListeners.delete(listener)
+}
 
 const socketAuth = (callback: (data: any) => void): void => {
   callback({ token: getStoredSession().accessToken ?? '' })
@@ -130,8 +141,10 @@ export function connectRealtime(): void {
   socket.on('connect', () => {
     socketAuthRefreshAttempted = false
     socket?.emit('subscribe:admin', () => undefined)
+    notifyConnection(true)
     void recoverRealtimeEvents()
   })
+  socket.on('disconnect', () => notifyConnection(false))
   socket.on('connect_error', handleSocketConnectError)
   socket.onAny((name, event: RealtimeEnvelope) => receiveRealtimeEvent({ ...event, name }))
 }
@@ -145,6 +158,7 @@ export function disconnectRealtime(): void {
   socketAuthRefreshAttempted = false
   if (socket) socket.auth = { token: '' }
   socket?.disconnect()
+  notifyConnection(false)
   socket = null
   seen.clear()
   cursor = '0'

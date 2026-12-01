@@ -105,6 +105,15 @@ describe('JTBazar branded email templates', () => {
     expect(admin.text).toContain('New tickets pending.');
   });
 
+  it('renders seller approval and rejection messages with the reviewed outcome', () => {
+    const approved = renderEmail({ event: 'seller_approved', name: 'Shop owner' });
+    expect(approved.html).toContain('Your Seller Application Was Approved');
+    expect(approved.text).toContain('Shop owner');
+    const rejected = renderEmail({ event: 'seller_rejected', name: 'Shop owner', message: 'Please provide a clearer business document.' });
+    expect(rejected.html).toContain('Your Seller Application Needs an Update');
+    expect(rejected.text).toContain('Please provide a clearer business document.');
+  });
+
   it('never decrypts or displays a code supplied outside encryptedCode', () => {
     const email = renderEmail({ event: 'order_placed', code: '123456', encryptedCode: '' });
     expect(email.html).not.toContain('123456');

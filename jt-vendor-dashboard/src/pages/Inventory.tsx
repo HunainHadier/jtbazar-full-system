@@ -175,6 +175,7 @@ export function InventoryPage() {
           <Button variant="primary" onClick={() => setPickerOpen(true)} disabled={!groups.length || savingGroup}><Plus size={14} /> Add stock</Button>
         </>}
       />
+      <p className="text-[10px] text-muted">Quantities shown here are currently available units. Checkout reserves stock by decreasing this quantity; cancelled quantities are restored through the order workflow. Editing stock changes available units only and does not alter order reservations or history.</p>
       {error ? <Card className="border border-red-200 bg-red-50 p-4"><p className="text-xs font-semibold text-red-800">Inventory action failed</p><p className="mt-1 text-xs text-red-700">{error}</p></Card> : null}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Card className="p-4"><p className="font-display text-2xl font-semibold text-forest tabular">{loading ? '—' : rows.length}</p><p className="mt-1 text-[9px] font-semibold uppercase tracking-wider text-muted">Stock records</p></Card>

@@ -286,6 +286,20 @@ function eventBody(event: string, record: Record<string, unknown>): EmailBody | 
         paragraphs: [message || 'There is an update about your JTBazar seller account.'],
         note: 'Open your seller dashboard for full details.',
       };
+    case 'seller_approved':
+      return {
+        heading: 'Your Seller Application Was Approved',
+        paragraphs: [message || 'Your seller application has been approved.'],
+        details: [{ label: 'Seller', value: value(record, 'name') }],
+        note: 'Open your vendor dashboard to manage your shop and products.',
+      };
+    case 'seller_rejected':
+      return {
+        heading: 'Your Seller Application Needs an Update',
+        paragraphs: [message || 'Your seller application was not approved.'],
+        details: [{ label: 'Seller', value: value(record, 'name') }],
+        note: 'Contact JTBazar support if you need help understanding this decision.',
+      };
     case 'admin_notification':
       return {
         heading: title || 'JTBazar Admin Update',

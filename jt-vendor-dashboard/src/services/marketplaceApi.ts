@@ -321,7 +321,7 @@ export async function listVendorProducts(): Promise<VendorProduct[]> {
   }))
 }
 
-export type VendorCsvRow = { row: number; name: string; sku: string | null; category: string | null; description: string; short_description: string; price: number; weight_grams: number | null }
+export type VendorCsvRow = { row: number; name: string; sku: string; category?: string; description?: string; short_description?: string; price: number; weight_grams?: number; stock_quantity?: number; provided_fields: Array<'category'|'description'|'short_description'|'weight_grams'|'stock_quantity'> }
 export async function importVendorProductsCsv(rows: VendorCsvRow[]): Promise<Array<{ row: number; ok: boolean; action?: string; message?: string }>> {
   const response = await apiPost<{ results: Array<{ row: number; ok: boolean; action?: string; message?: string }> }>('/vendor/products/csv-import', { rows })
   return response.results

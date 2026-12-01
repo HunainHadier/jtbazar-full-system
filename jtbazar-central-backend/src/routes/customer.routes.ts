@@ -229,6 +229,27 @@ router.post('/support/tickets', validate(ticketSchema), asyncHandler(async (req,
   });
 }));
 
+router.post('/account-deletion-requests', validate(ticketSchema), asyncHandler(async (req, res) => {
+  const body = (req.parsed as z.infer<typeof ticketSchema>).body;
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { id: true, email: true, fullName: true } });
+  const subject = 'Account deletion request';
+  const existing = await prisma.supportTicket.findFirst({ where: { requesterId: user.id, subject, status: { in: ['OPEN', 'IN_PROGRESS'] } }, select: { id: true, status: true, subject: true } });
+  if (existing) { res.status(200).json({ ticket: { id: existing.id, status: existing.status.toLowerCase(), subject }, duplicate: true }); return; }
+  const row = await prisma.$transaction(async tx => {
+    const ticket = await tx.supportTicket.create({ data: {
+      kind: SupportTicketKind.CUSTOMER, requesterId: user.id, requesterName: user.fullName ?? body.requester_name ?? 'Customer',
+      requesterEmail: user.email, subject, message: body.message,
+    } });
+    await tx.notificationOutbox.create({ data: {
+      channel: OutboxChannel.EMAIL, dedupeKey: `account-deletion-request:${ticket.id}`,
+      recipientUserId: user.id, recipientEmail: user.email, subject: 'JTBazar account deletion request received',
+      payload: { event: 'support_ticket_created', ticket_id: ticket.id, ticket_kind: 'customer', ticket_subject: subject },
+    } });
+    return ticket;
+  });
+  res.status(201).json({ ticket: { id: row.id, status: row.status.toLowerCase(), subject }, duplicate: false });
+}));
+
 router.get('/support/tickets/:id/messages', asyncHandler(async (req, res) => {
   const ticket = await prisma.supportTicket.findFirst({
     where: { id: req.params.id, requesterId: req.auth!.userId },
