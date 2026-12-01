@@ -1,20 +1,31 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { AlertCircle, Eye, EyeOff, ImagePlus, LayoutGrid, List, LoaderCircle, Package, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { AlertCircle, Download, Eye, EyeOff, FileUp, ImagePlus, LayoutGrid, List, LoaderCircle, Package, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { Badge, Button, Card, PageHeader, type BadgeTone } from '../components/ui'
 import { useVendorAuth } from '../context/VendorAuthContext'
 import {
-  createVendorProduct, finalizeVendorProductSubmission, getVendorCommissionPreview,
+  createVendorProduct, exportVendorProductsCsv, finalizeVendorProductSubmission, getVendorCommissionPreview, importVendorProductsCsv,
   listVendorCategories, listVendorInventory, listVendorProductDeletionRequests, listVendorProductImages, listVendorProductPrimaryImages,
   listVendorProductVariants, listVendorProducts, requestVendorProductDeletion,
   saveVendorProductVariants, setProductVisibility, setVendorFoodProductDetails, updateVendorProduct,
   uploadVendorProductImage, uploadVendorVariantImage,
   type VendorProduct, type VendorVariantInput,
 } from '../services/marketplaceApi'
+import type { VendorCsvRow } from '../services/marketplaceApi'
 import { cx, formatPKR } from '../utils'
 
 type InventoryRow = { product_id: string; quantity: number; low_stock_threshold?: number | null }
 type CategoryRow = { id: string; name: string; parent_id?: string | null; is_food_category?: boolean }
 type ProductImage = { id: string; url: string; alt_text?: string | null; is_primary?: boolean }
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = []; let row: string[] = []; let cell = ''; let quoted = false
+  for (let i = 0; i < text.length; i++) { const c = text[i]; if (quoted) { if (c === '"' && text[i + 1] === '"') { cell += '"'; i++ } else if (c === '"') quoted = false; else cell += c } else if (c === '"') quoted = true; else if (c === ',') { row.push(cell); cell = '' } else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = '' } else cell += c }
+  if (quoted) throw new Error('CSV contains an unclosed quoted field.')
+  if (cell || row.length) { row.push(cell); rows.push(row) }
+  return rows.filter(r => r.some(v => v.trim()))
+}
+function csvCell(value: unknown): string { let text = String(value ?? ''); if (/^\s*[=+@-]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"` }
+function downloadCsv(name: string, rows: unknown[][]) { const blob = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url) }
 
 function slugify(value: string) {
   return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
@@ -318,6 +329,9 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
   const [deletionTarget,setDeletionTarget]=useState<VendorProduct|null>(null)
   const [deletionReason,setDeletionReason]=useState('')
   const [deleting,setDeleting]=useState(false)
+  const [csvRows,setCsvRows]=useState<VendorCsvRow[]>([])
+  const [csvErrors,setCsvErrors]=useState<string[]>([])
+  const [csvBusy,setCsvBusy]=useState(false)
 
   const load=useCallback(async(quiet=false)=>{
     if(!user){setProducts([]);setInventory([]);setCategories([]);setImages({});setLoading(false);return}
@@ -368,6 +382,34 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
   const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize))
   const currentPage=Math.min(page,pageCount-1)
   const visibleProducts=useMemo(()=>filtered.slice(currentPage*pageSize,currentPage*pageSize+pageSize),[filtered,currentPage,pageSize])
+
+  const readCsv = async (file?: File) => {
+    setCsvErrors([]); setCsvRows([])
+    if (!file) return
+    if (!file.name.toLowerCase().endsWith('.csv') || file.size > 2 * 1024 * 1024) { setCsvErrors(['Choose a CSV file no larger than 2 MB.']); return }
+    try {
+      const parsed = parseCsv((await file.text()).replace(/^\uFEFF/, ''))
+      if (parsed.length < 2 || parsed.length > 101) throw new Error('CSV must contain headers and 1–100 product rows.')
+      const headers = parsed[0].map(x => x.trim().toLowerCase())
+      if (new Set(headers).size !== headers.length) throw new Error('CSV contains duplicate column headers.')
+      const required = ['name','price']; const missing = required.filter(h => !headers.includes(h)); if (missing.length) throw new Error(`Missing required columns: ${missing.join(', ')}`)
+      const badHeaders = headers.filter(h => !['name','sku','category','description','short_description','price','weight_grams'].includes(h))
+      if (badHeaders.length) throw new Error(`Unsupported columns: ${badHeaders.join(', ')}`)
+      const errors: string[] = []; const seen = new Set<string>();
+      const rows = parsed.slice(1).map((cells, index) => {
+        if (cells.length !== headers.length) errors.push(`Row ${index + 2}: column count does not match the header row.`)
+        const value = (key: string) => cells[headers.indexOf(key)]?.trim() ?? ''
+        const row = index + 2; const name = value('name'); const price = Number(value('price')); const sku = value('sku') || null; const weightText = value('weight_grams')
+        if (name.length < 2 || !Number.isFinite(price) || price <= 0) errors.push(`Row ${row}: name must have at least 2 characters and price must be positive.`)
+        if (sku && seen.has(sku.toLowerCase())) errors.push(`Row ${row}: duplicate SKU in this file.`); if (sku) seen.add(sku.toLowerCase())
+        if (weightText && (!/^\d+$/.test(weightText) || Number(weightText) > 100000)) errors.push(`Row ${row}: weight_grams must be a whole number from 0 to 100000.`)
+        return { row, name, sku, category: value('category') || null, description: value('description'), short_description: value('short_description'), price, weight_grams: weightText ? Number(weightText) : null }
+      })
+      setCsvRows(rows); setCsvErrors(errors)
+    } catch (cause) { setCsvErrors([cause instanceof Error ? cause.message : 'CSV could not be parsed.']) }
+  }
+  const confirmCsv = async () => { setCsvBusy(true); try { const results = await importVendorProductsCsv(csvRows); const failures = results.filter(r => !r.ok); setCsvErrors(failures.map(r => `Row ${r.row}: ${r.message}`)); await load(true); if (!failures.length) setCsvRows([]); window.alert(`Import complete: ${results.filter(r=>r.action==='created').length} created, ${results.filter(r=>r.action==='updated').length} updated, ${failures.length} rejected.`) } catch (cause) { setCsvErrors([cause instanceof Error ? cause.message : 'Import failed.']) } finally { setCsvBusy(false) } }
+  const exportCsv = async () => { setCsvBusy(true); try { let rows = await exportVendorProductsCsv(); const q=search.trim().toLowerCase(); rows=rows.filter(row=>(!q||[row.name,row.sku,row.category].some(v=>String(v??'').toLowerCase().includes(q)))&&(categoryFilter==='all'||row.category_id===categoryFilter)&&(moderation==='all'||row.moderation_status===moderation)&&(visibility==='all'||(visibility==='hidden')===Boolean(row.vendor_hidden))&&(stockFilter==='all'||(stockFilter==='in_stock'?Number(row.stock_quantity)>0:stockFilter==='out_of_stock'?Number(row.stock_quantity)<=0:Number(row.stock_quantity)>0&&Number(row.stock_quantity)<=5))); downloadCsv(`jtbazar-products-${new Date().toISOString().replace(/[:.]/g,'-')}.csv`, [['name','sku','category','description','short_description','price','weight_grams','stock_quantity'], ...rows.map(row => [row.name,row.sku,row.category,row.description,row.short_description,row.price,row.weight_grams,row.stock_quantity])]) } catch (cause) { setError(cause instanceof Error ? cause.message : 'CSV export failed.') } finally { setCsvBusy(false) } }
   const resetPage=()=>setPage(0)
 
   const toggleVisibility=async(product:VendorProduct)=>{
@@ -412,7 +454,8 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
   }
 
   return <div className="space-y-4">
-    <PageHeader eyebrow={<><Package size={12}/> {foodMode ? 'Daily food menu' : 'Product catalogue'}</>} title={foodMode ? 'Your menu, available today.' : 'Your products, your business.'} description={foodMode ? 'Create food listings, manage portions and quantity rules, and set daily availability.' : 'Create and edit your own listings, manage variants, pricing, images and moderation requests using existing vendor-authorized marketplace workflows. Switch between list and card views at any time.'} actions={<><Button variant="secondary" onClick={()=>void load(true)} disabled={loading||refreshing}>{refreshing?<LoaderCircle size={13} className="animate-spin"/>:<RefreshCw size={13}/>} Refresh</Button><Button variant="primary" onClick={()=>{setEditing(null);setCreating(true)}}><Plus size={13}/> {foodMode ? 'Add menu item' : 'Add product'}</Button></>}/>
+    <PageHeader eyebrow={<><Package size={12}/> {foodMode ? 'Daily food menu' : 'Product catalogue'}</>} title={foodMode ? 'Your menu, available today.' : 'Your products, your business.'} description={foodMode ? 'Create food listings, manage portions and quantity rules, and set daily availability.' : 'Create and edit your own listings, manage variants, pricing, images and moderation requests using existing vendor-authorized marketplace workflows. Switch between list and card views at any time.'} actions={<><Button variant="secondary" onClick={()=>void load(true)} disabled={loading||refreshing}>{refreshing?<LoaderCircle size={13} className="animate-spin"/>:<RefreshCw size={13}/>} Refresh</Button><Button variant="secondary" onClick={()=>downloadCsv('jtbazar-products-template.csv',[['name','sku','category','description','short_description','price','weight_grams'],['Example product','SKU-001','Category name','Product description','Short description',1000,500]])}><Download size={13}/> Template</Button><label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-line px-3 text-[10px] font-semibold"><FileUp size={13}/> Import CSV<input type="file" accept=".csv,text/csv" className="hidden" onChange={e=>{void readCsv(e.target.files?.[0]);e.currentTarget.value=''}}/></label><Button variant="secondary" onClick={()=>void exportCsv()} disabled={csvBusy}><Download size={13}/> Export CSV</Button><Button variant="primary" onClick={()=>{setEditing(null);setCreating(true)}}><Plus size={13}/> {foodMode ? 'Add menu item' : 'Add product'}</Button></>}/>
+    {csvRows.length>0?<Card className="space-y-3 border border-line p-4"><div className="flex items-center justify-between"><strong className="text-xs">CSV preview · {csvRows.length} rows</strong><Button variant="ghost" onClick={()=>{setCsvRows([]);setCsvErrors([])}}><X size={13}/></Button></div><p className="text-[10px] text-muted">{csvRows.filter(r=>r.sku&&products.some(p=>String(p.sku??'').toLowerCase()===r.sku!.toLowerCase())).length} matching vendor SKUs will update; the rest will be created. Imports set new stock to zero and send edited listings through review.</p><div className="max-h-40 overflow-auto text-[10px]">{csvRows.slice(0,8).map(r=><div key={r.row} className="border-t border-line py-1">Row {r.row}: {r.name} · {r.sku||'no SKU'} · PKR {r.price}</div>)}</div>{csvErrors.map((message,i)=><p key={i} className="text-[10px] text-red-700">{message}</p>)}<Button variant="primary" disabled={csvBusy||csvErrors.length>0} onClick={()=>void confirmCsv()}>{csvBusy?'Importing…':'Confirm import'}</Button></Card>:null}
     {error?<Card className="border border-red-200 bg-red-50 p-3 text-[10px] text-red-800">{error}</Card>:null}
     {creating||editing?<ProductEditor key={editing?.id??'new'} product={editing} categories={categories} onCancel={()=>{setCreating(false);setEditing(null)}} onSaved={saveComplete}/>:<>
       <Card className="grid grid-cols-2 divide-x divide-y divide-line overflow-hidden sm:grid-cols-4 sm:divide-y-0">

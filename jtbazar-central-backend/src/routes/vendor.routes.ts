@@ -345,6 +345,68 @@ router.get('/products', requireVendor, asyncHandler(async (req, res) => {
   res.json({ products: rows.map((row) => mapProduct(row as unknown as Record<string, any>)) });
 }));
 
+router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) => {
+  const rows = await prisma.product.findMany({ where: { sellerId: req.vendor!.id }, orderBy: { createdAt: 'asc' }, take: 500,
+    include: { category: { select: { name: true } }, inventories: { select: { quantity: true } } } });
+  res.json({ products: rows.map(p => ({ name: p.name, sku: p.sku, category: p.category?.name ?? '', category_id: p.categoryId, moderation_status: String(p.moderationStatus).toLowerCase(), vendor_hidden: p.vendorHidden, description: p.description ?? '',
+    short_description: p.shortDescription, price: Number(p.vendorBasePrice), weight_grams: p.weightGrams,
+    stock_quantity: p.inventories.reduce((sum, inventory) => sum + inventory.quantity, 0) })) });
+}));
+
+// CSV import accepts only the editable vendor product fields; identity, moderation,
+// publication, inventory and ownership are always derived or handled by workflows.
+const csvImportSchema = z.object({ body: z.object({ rows: z.array(z.object({
+  row: z.number().int().positive(), name: z.string().trim().min(2).max(240), sku: z.string().trim().max(120).nullable().optional(),
+  category: z.string().trim().max(240).nullable().optional(), description: z.string().trim().max(20000).optional().default(''),
+  price: z.number().positive().max(1_000_000), short_description: z.string().trim().max(500).optional().default(''),
+  weight_grams: z.number().int().min(0).max(100_000).nullable().optional(),
+}).strict()).min(1).max(100) }).strict() });
+
+router.post('/products/csv-import', requireVendor, validate(csvImportSchema), asyncHandler(async (req, res) => {
+  const { rows } = (req.parsed as z.infer<typeof csvImportSchema>).body;
+  const seller = await vendorProfile(req.auth!.userId);
+  const categories = await prisma.category.findMany({ select: { id: true, name: true, isFoodCategory: true } });
+  const results: Array<{ row: number; ok: boolean; action?: string; message?: string }> = [];
+  for (const input of rows) {
+    try {
+      const category = input.category ? categories.find(c => c.id.toLowerCase() === input.category!.toLowerCase() || c.name.toLowerCase() === input.category!.toLowerCase()) : null;
+      if (input.category && !category) throw new Error('Category was not found.');
+      await assertVendorProductCategory(seller.id, category?.id ?? null);
+      const existing = input.sku ? await prisma.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true } }) : null;
+      if (input.sku) {
+        const other = await prisma.product.findFirst({ where: { sku: input.sku, ...(existing ? { id: { not: existing.id } } : {}) }, select: { sellerId: true } });
+        if (other && other.sellerId !== seller.id) throw new Error('SKU belongs to another vendor.');
+      }
+      const slugBase = input.name.normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 220);
+      const slug = existing ? undefined : `${slugBase}-${randomUUID().slice(0, 8)}`;
+      const body = { category_id: category?.id ?? null, name: input.name, slug: slug ?? 'csv-update-placeholder', sku: input.sku ?? null,
+        short_description: input.short_description, description: input.description, price: input.price, supplier_cost: null,
+        fulfillment_expense: 0, minimum_profit: 0, discount_percent: 0, weight_grams: input.weight_grams ?? null,
+        specifications: [], dimensions: {}, seo_title: null, seo_description: null, track_inventory: true, initial_stock: 0 };
+      const rate = await commissionRate(body.category_id);
+      const commission = Number((body.price * rate / 100).toFixed(2));
+      const editableData = { categoryId: body.category_id, name: body.name, sku: body.sku, shortDescription: body.short_description,
+        description: body.description, vendorBasePrice: body.price, price: Number((body.price + commission).toFixed(2)),
+        commissionPercent: rate, commissionAmount: commission, weightGrams: body.weight_grams };
+      const data = existing ? editableData : await productData(body);
+      if (existing) {
+        const row = await prisma.product.update({ where: { id: existing.id }, data: { ...data, moderationStatus: ModerationStatus.PENDING_REVIEW, moderationReason: null } });
+        await audit(req.auth!.userId, AuditAction.UPDATE, 'Product', row.id, { source: 'vendor_csv' });
+        results.push({ row: input.row, ok: true, action: 'updated' });
+      } else {
+        const row = await prisma.$transaction(async tx => {
+          const created = await tx.product.create({ data: { sellerId: seller.id, ...data, slug: slug!, moderationStatus: seller.allowPublishingWithoutReview ? ModerationStatus.APPROVED : ModerationStatus.PENDING_REVIEW } });
+          await tx.inventory.create({ data: { productId: created.id, quantity: 0 } });
+          await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.INSERT, entity: 'Product', entityId: created.id, details: { source: 'vendor_csv' } } });
+          return created;
+        });
+        results.push({ row: input.row, ok: true, action: 'created' });
+      }
+    } catch (error) { results.push({ row: input.row, ok: false, message: error instanceof Error ? error.message : 'Import failed.' }); }
+  }
+  res.json({ results });
+}));
+
 const productSchema = z.object({
   body: z.object({
     category_id: z.string().max(36).nullable(),
