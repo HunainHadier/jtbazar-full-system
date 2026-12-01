@@ -192,6 +192,7 @@ function mapProduct(row: Record<string, any>) {
     food_quantity_increment: row.foodQuantityIncrement,
     food_minimum_quantity: row.foodMinimumQuantity,
     food_product_type: row.foodProductType,
+    food_metadata: row.foodMetadata ?? {},
     is_daily_item: row.isDailyItem,
     daily_status: lower(row.dailyStatus),
     daily_available_quantity: row.dailyAvailableQuantity,
@@ -218,6 +219,8 @@ function mapPromotion(row: Record<string, any>) {
     priority: row.priority,
     coupon_code: row.couponCode,
     discount_percent: decimal(row.discountPercent),
+    max_uses: row.maxUses,
+    per_customer_limit: row.perCustomerLimit,
     start_date: iso(row.startDate),
     end_date: iso(row.endDate),
     starts_at: iso(row.startsAt),
@@ -393,13 +396,25 @@ async function productData(body: z.infer<typeof productSchema>['body']) {
   };
 }
 
+async function assertVendorProductCategory(sellerId: string, categoryId: string | null): Promise<void> {
+  const [seller, category] = await Promise.all([
+    prisma.sellerProfile.findUnique({ where: { id: sellerId }, select: { businessType: true } }),
+    categoryId ? prisma.category.findUnique({ where: { id: categoryId }, select: { isFoodCategory: true } }) : Promise.resolve(null),
+  ]);
+  if (categoryId && !category) throw new ApiError(404, 'NOT_FOUND', 'Category not found.');
+  const foodBusiness = ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.businessType ?? ''));
+  if (foodBusiness && !category?.isFoodCategory) {
+    throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Food businesses can only list products in a food category.');
+  }
+  if (!foodBusiness && category?.isFoodCategory) {
+    throw new ApiError(400, 'ECOMMERCE_CATEGORY_REQUIRED', 'E-commerce businesses cannot list food-category products.');
+  }
+}
+
 router.post('/products', requireVendor, validate(productSchema), asyncHandler(async (req, res) => {
   const body = (req.parsed as z.infer<typeof productSchema>).body;
   const seller = await vendorProfile(req.auth!.userId);
-  if (body.category_id) {
-    const category = await prisma.category.findUnique({ where: { id: body.category_id }, select: { id: true } });
-    if (!category) throw new ApiError(404, 'NOT_FOUND', 'Category not found.');
-  }
+  await assertVendorProductCategory(seller.id, body.category_id);
   const duplicate = await prisma.product.findUnique({ where: { slug: body.slug }, select: { id: true } });
   if (duplicate) throw new ApiError(409, 'SLUG_IN_USE', 'A product with this URL slug already exists.');
 
@@ -424,6 +439,7 @@ router.post('/products', requireVendor, validate(productSchema), asyncHandler(as
 
 router.patch('/products/:id', requireVendor, validate(productSchema), asyncHandler(async (req, res) => {
   const body = (req.parsed as z.infer<typeof productSchema>).body;
+  await assertVendorProductCategory(req.vendor!.id, body.category_id);
   const existing = await prisma.product.findFirst({
     where: { id: req.params.id, sellerId: req.vendor!.id },
     select: { id: true, slug: true },
@@ -471,9 +487,13 @@ router.patch('/products/:id/daily-availability', requireVendor, validate(dailyAv
   const body = (req.parsed as z.infer<typeof dailyAvailabilitySchema>).body;
   const existing = await prisma.product.findFirst({
     where: { id: req.params.id, sellerId: req.vendor!.id },
-    select: { id: true },
+    select: { id: true, categoryId: true, foodMetadata: true },
   });
   ownershipOr404(Boolean(existing));
+  const category = existing!.categoryId
+    ? await prisma.category.findUnique({ where: { id: existing!.categoryId }, select: { isFoodCategory: true } })
+    : null;
+  if (!category?.isFoodCategory) throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Daily availability can only be managed for a food-category product.');
   const rate = await commissionRate(null);
   const row = await prisma.product.update({
     where: { id: existing!.id },
@@ -481,7 +501,10 @@ router.patch('/products/:id/daily-availability', requireVendor, validate(dailyAv
       isDailyItem: body.is_daily_item,
       dailyAvailableQuantity: body.available_quantity,
       dailyMinimumQuantity: body.minimum_quantity,
-      foodMetadata: { minimumOrderValue: body.minimum_order_value ?? null } as Prisma.InputJsonValue,
+      foodMetadata: {
+        ...(existing!.foodMetadata && typeof existing!.foodMetadata === 'object' && !Array.isArray(existing!.foodMetadata) ? existing!.foodMetadata as Record<string, unknown> : {}),
+        minimumOrderValue: body.minimum_order_value ?? null,
+      } as Prisma.InputJsonValue,
       commissionPercent: rate,
     },
   });
@@ -498,6 +521,8 @@ const foodDetailsSchema = z.object({
     is_daily_item: z.boolean(),
     daily_status: z.enum(['available', 'not_today', 'coming_soon']),
     daily_available_quantity: z.number().int().min(0).max(1_000_000),
+    food_product_type: z.string().trim().max(80).nullable().optional(),
+    ingredients: z.array(z.string().trim().min(1).max(160)).max(100).default([]),
   }),
 });
 
@@ -505,9 +530,13 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
   const body = (req.parsed as z.infer<typeof foodDetailsSchema>).body;
   const existing = await prisma.product.findFirst({
     where: { id: req.params.id, sellerId: req.vendor!.id },
-    select: { id: true, categoryId: true },
+    select: { id: true, categoryId: true, foodMetadata: true },
   });
   ownershipOr404(Boolean(existing));
+  const category = existing!.categoryId
+    ? await prisma.category.findUnique({ where: { id: existing!.categoryId }, select: { isFoodCategory: true } })
+    : null;
+  if (!category?.isFoodCategory) throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Food details can only be managed for a food-category product.');
   const rate = await commissionRate(existing!.categoryId);
   const multiplier = 1 + rate / 100;
   const statuses: Record<string, DailyStatus> = {
@@ -525,6 +554,11 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
       isDailyItem: body.is_daily_item,
       dailyStatus: statuses[body.daily_status],
       dailyAvailableQuantity: body.daily_available_quantity,
+      foodProductType: body.food_product_type ?? null,
+      foodMetadata: {
+        ...(existing!.foodMetadata && typeof existing!.foodMetadata === 'object' && !Array.isArray(existing!.foodMetadata) ? existing!.foodMetadata as Record<string, unknown> : {}),
+        ingredients: body.ingredients,
+      } as Prisma.InputJsonValue,
     },
   });
   await audit(req.auth!.userId, AuditAction.UPDATE, 'Product', row.id, { food_details: true });
@@ -1312,6 +1346,49 @@ router.get('/suborders', requireVendor, validate(suborderQuery), asyncHandler(as
   res.json({ suborders: rows.map(mapVendorSuborder), total, page: q.page, page_size: q.page_size });
 }));
 
+const settlementQuery = z.object({ query: z.object({
+  page: z.coerce.number().int().min(0).default(0),
+  page_size: z.coerce.number().int().min(1).max(50).default(20),
+}).passthrough() }).passthrough();
+
+router.get('/settlements', requireVendor, validate(settlementQuery), asyncHandler(async (req, res) => {
+  const q = (req.parsed as z.infer<typeof settlementQuery>).query;
+  const sellerId = req.vendor!.id;
+  const where = { sellerId };
+  const [batches, count, paid] = await Promise.all([
+    prisma.settlementBatch.findMany({
+      where,
+      include: { items: { include: { order: { select: { orderNumber: true } } } } },
+      orderBy: { paidAt: 'desc' },
+      skip: q.page * q.page_size,
+      take: q.page_size,
+    }),
+    prisma.settlementBatch.count({ where }),
+    prisma.settlementBatch.aggregate({ where: { sellerId, status: 'PAID' }, _sum: { amount: true } }),
+  ]);
+  res.json({ batches: batches.map((batch) => ({
+    id: batch.id,
+    seller_id: batch.sellerId,
+    amount: decimal(batch.amount) ?? 0,
+    method: lower(batch.method),
+    reference: batch.reference,
+    admin_note: batch.adminNote,
+    status: lower(batch.status),
+    paid_at: iso(batch.paidAt),
+    created_at: iso(batch.createdAt),
+    items: batch.items.map((item) => ({
+      id: item.id,
+      order_id: item.orderId,
+      order_number: item.order.orderNumber,
+      product_name_snapshot: item.productNameSnapshot,
+      quantity: item.quantity,
+      gross_amount: decimal(item.grossAmount) ?? 0,
+      commission_amount: decimal(item.commissionAmount) ?? 0,
+      payout_amount: decimal(item.payoutAmount) ?? 0,
+    })),
+  })), count, page: q.page, page_size: q.page_size, paid_total: decimal(paid._sum.amount) ?? 0 });
+}));
+
 async function ownedVendorSuborder(req: Request) {
   const suborder = await prisma.suborder.findFirst({ where: { id: req.params.id, sellerId: req.vendor!.id } });
   ownershipOr404(Boolean(suborder));
@@ -1641,6 +1718,8 @@ const promotionSchema = z.object({
     description: z.string().trim().max(5000).default(''),
     coupon_code: z.string().trim().max(80).default(''),
     discount_percent: z.number().min(0).max(100).nullable(),
+    max_uses: z.number().int().min(1).max(1000000).nullable().optional(),
+    per_customer_limit: z.number().int().min(1).max(100000).nullable().optional(),
     start_date: z.string().max(40).nullable(),
     end_date: z.string().max(40).nullable(),
     banner_image_url: z.string().max(512).nullable(),
@@ -2030,6 +2109,7 @@ const shopSchema = z.object({
     shop_lng: z.number().min(-180).max(180).nullable().optional(),
     shop_location_label: z.string().trim().max(160).default(''),
     show_shop_on_map: z.boolean().optional(),
+    preparation_minutes: z.number().int().min(1).max(1440).optional(),
     shop_image_url: z.string().max(512).nullable().optional(),
     document_path: z.string().max(512).nullable().optional(),
     cnic_front_path: z.string().max(512).nullable().optional(),
@@ -2040,7 +2120,7 @@ const shopSchema = z.object({
 router.patch('/shop', requireVendor, validate(shopSchema), asyncHandler(async (req, res) => {
   const body = (req.parsed as z.infer<typeof shopSchema>).body;
   const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { email: true } });
-  const existing = await prisma.sellerProfile.findFirst({ where: { id: req.vendor!.id, userId: req.auth!.userId }, select: { id: true, slug: true } });
+  const existing = await prisma.sellerProfile.findFirst({ where: { id: req.vendor!.id, userId: req.auth!.userId }, select: { id: true, slug: true, businessType: true } });
   ownershipOr404(Boolean(existing));
   if (body.slug && body.slug !== existing!.slug) {
     const duplicate = await prisma.sellerProfile.findUnique({ where: { slug: body.slug }, select: { id: true } });
@@ -2060,6 +2140,7 @@ router.patch('/shop', requireVendor, validate(shopSchema), asyncHandler(async (r
       ...(body.shop_lng !== undefined ? { shopLng: body.shop_lng } : {}),
       shopLocationLabel: body.shop_location_label,
       ...(body.show_shop_on_map !== undefined ? { showShopOnMap: body.show_shop_on_map } : {}),
+      ...(body.preparation_minutes !== undefined ? { preparationMinutes: body.preparation_minutes } : {}),
       ...(body.shop_image_url !== undefined ? { shopImageUrl: body.shop_image_url } : {}),
       ...(body.document_path !== undefined ? { documentPath: body.document_path } : {}),
       ...(body.cnic_front_path !== undefined ? { cnicFrontPath: body.cnic_front_path } : {}),

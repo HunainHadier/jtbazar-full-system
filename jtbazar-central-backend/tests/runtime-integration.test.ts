@@ -650,6 +650,10 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       where: { id: item.id },
       data: { deliveryStatus: 'DELIVERED', vendorFulfillmentStatus: 'DELIVERED' },
     });
+    await prisma.order.update({
+      where: { id: placed.orderId },
+      data: { paymentStatus: 'PAID' },
+    });
 
     const settled = await request(app)
       .post('/api/v1/admin/settlements')
@@ -659,6 +663,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
         item_ids: [item.id],
         method: 'cash',
         reference: `audit-${randomUUID()}`,
+        admin_note: 'Runtime settlement verification',
       });
     expect(settled.status).toBe(201);
 
@@ -669,7 +674,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     expect(Number(settlementItem.payoutAmount)).toBe(Number(item.lineTotal) - 100);
   });
 
-  it('FIX: campaign discount is server-calculated while the coupon remains ignored', async () => {
+  it('FIX: campaign discount remains server-calculated and unknown coupons are rejected', async () => {
     const product = await createFixtureProduct({
       label: `coupon-${randomUUID()}`,
       price: 1000,
@@ -694,20 +699,10 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       },
     });
 
-    const placed = await placeOrder({
+    await expect(placeOrder({
       items: [{ product_id: product.id, quantity: 1 }],
       extra: { coupon_code: 'audit-coupon10' },
-    });
-    // The active campaign is applied at line level; the echoed coupon is ignored.
-    expect(Number(placed.subtotal)).toBe(1000);
-    expect(Number(placed.discountAmount)).toBe(200);
-    expect(Number(placed.deliveryFee)).toBe(0);
-    expect(Number(placed.total)).toBe(800);
-    expect(Number(placed.breakdown.item_subtotal)).toBe(1000);
-    expect(Number(placed.breakdown.discount_amount)).toBe(200);
-
-    const order = await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } });
-    expect(Number(order.discountAmount)).toBe(200);
+    })).rejects.toThrow(/coupon/i);
   });
 
   it('FIX: concurrent sale decrements never drive inventory negative', async () => {

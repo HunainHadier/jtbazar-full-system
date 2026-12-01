@@ -1610,13 +1610,24 @@ export async function listAdminInventoryPage(search = '', page = 0, pageSize = A
   }
 }
 
-export async function listSellerApplicationsPage(status = 'all', search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminSeller>> {
-  let query = getAdminClient().from('seller_profiles').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  if (status !== 'all') query = query.eq('status', status as Database['public']['Tables']['seller_profiles']['Row']['status'])
-  if (search.trim()) query = query.or(`shop_name.ilike.%${search.trim()}%,contact_email.ilike.%${search.trim()}%,phone.ilike.%${search.trim()}%`)
-  const { data, error, count } = await query
-  assertError(error)
-  return { items: (data ?? []) as AdminSeller[], count: count ?? 0 }
+export async function listSellerApplicationsPage(status = 'all', search = '', page = 0, pageSize = ADMIN_PAGE_SIZE, businessType = 'all'): Promise<AdminPageResult<AdminSeller>> {
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/sellers${adminQuery({
+    status: status === 'all' ? null : status,
+    search: search.trim() || null,
+    business_type: businessType === 'all' ? null : businessType,
+    page,
+    page_size: pageSize,
+  })}`)
+  return {
+    items: (result.items ?? []).map((row) => ({
+      ...row,
+      contact_email: row.contact_email ?? row.user?.email ?? null,
+      phone: row.phone ?? row.user?.phone ?? null,
+      owner_full_name: row.owner_full_name ?? row.user?.full_name ?? null,
+      commission_enabled: row.commission_enabled !== false,
+    })) as AdminSeller[],
+    count: Number(result.count ?? 0),
+  }
 }
 
 export async function listAdminHeroesPage(search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminHero>> {
@@ -1674,100 +1685,199 @@ export async function listAdminAuditLogsPage(filters: AdminAuditFilters = {}, pa
   return { items: data ?? [], count: count ?? 0 }
 }
 
-export type AdminRefundRecord = { id: string; case_id: string | null; order_id: string; amount: number; method: string; status: string; reference: string | null; admin_note: string; created_at: string }
-export type AdminSettlementBalance = { seller_id: string; shop_name: string; eligible_items: number; eligible_amount: number; paid_amount: number }
-export type AdminSettlementCandidate = { order_item_id: string; order_id: string; order_number: string; product_name: string; quantity: number; gross_amount: number; commission_amount: number; payout_amount: number; delivered_at: string | null; total_count: number }
+export type AdminRefundCase = { id: string; case_kind: string; status: string; reason: string | null }
+export type AdminRefundRecord = {
+  id: string
+  case_id: string | null
+  order_id: string
+  order_item_id: string | null
+  buyer_id: string | null
+  amount: number
+  method: string
+  status: string
+  reference: string | null
+  admin_note: string | null
+  created_at: string
+  updated_at?: string
+  completed_at?: string | null
+  case?: AdminRefundCase | null
+  order?: { id: string; order_number: string; customer_name: string; customer_phone: string; payment_status: string } | null
+  order_item?: { id: string; product_name_snapshot: string; quantity: number; line_total: number; suborder_id: string | null } | null
+  buyer?: { id: string; full_name: string; email: string | null; phone: string | null } | null
+  created_by?: { full_name: string; email: string } | null
+}
+export type AdminRefundEligibleItem = {
+  order_item_id: string
+  order_id: string
+  suborder_id: string | null
+  suborder_number: string | null
+  owner_type: string | null
+  order_number: string
+  customer_name: string | null
+  customer_phone: string | null
+  product_name: string
+  seller_id: string | null
+  seller_name: string | null
+  quantity: number
+  cancelled_quantity: number
+  customer_line_total: number
+  recorded_refund_amount: number
+  refundable_amount: number
+  cases: AdminRefundCase[]
+}
+export type AdminFinanceAuditEvent = {
+  id: string
+  action: string
+  entity: string
+  entity_id: string
+  details: Record<string, unknown>
+  created_at: string
+  actor?: { full_name: string; email: string } | null
+}
+export type AdminSettlementBalance = {
+  seller_id: string
+  shop_name: string
+  eligible_items: number
+  gross_sales: number
+  commission_amount: number
+  refund_adjustment: number
+  eligible_amount: number
+  net_payable: number
+  paid_amount: number
+  previously_settled: number
+}
+export type AdminSettlementCandidate = {
+  order_item_id: string
+  order_id: string
+  suborder_id: string | null
+  order_number: string
+  product_name: string
+  seller_id: string | null
+  seller_name: string | null
+  quantity: number
+  gross_amount: number
+  commission_amount: number
+  refund_adjustment: number
+  net_payable: number
+  payout_amount: number
+  delivered_at: string | null
+  total_count?: number
+}
 
-export async function listAdminRefundRecordsPage(status = 'all', page = 0, pageSize = ADMIN_PAGE_SIZE) {
-  let query = (getAdminClient() as any).from('admin_refund_records')
-    .select('id,case_id,order_id,amount,method,status,reference,admin_note,created_at', { count: 'exact' })
-    .order('created_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  if (status !== 'all') query = query.eq('status', status)
-  const { data, error, count } = await query
-  assertError(error)
-  return { items: (data ?? []) as AdminRefundRecord[], count: count ?? 0 }
+export async function listAdminRefundRecordsPage(status = 'all', page = 0, pageSize = ADMIN_PAGE_SIZE, search = '') {
+  const response = await apiGet<ApiPaged<AdminRefundRecord>>(`/admin/refunds${adminQuery({ status, page, page_size: pageSize, search })}`)
+  return { items: response.items, count: response.count }
+}
+
+export async function listAdminRefundEligibleItemsPage(status = 'approved', search = '', page = 0, pageSize = ADMIN_PAGE_SIZE) {
+  const response = await apiGet<ApiPaged<AdminRefundEligibleItem>>(`/admin/refunds/eligible-items${adminQuery({ status, search, page, page_size: pageSize })}`)
+  return { items: response.items, count: response.count }
+}
+
+export async function getAdminRefundDetail(id: string): Promise<AdminRefundRecord> {
+  return apiGet<AdminRefundRecord>(`/admin/refunds/${encodeURIComponent(id)}`)
+}
+
+export async function getAdminRefundHistory(id: string): Promise<AdminFinanceAuditEvent[]> {
+  return apiGet<AdminFinanceAuditEvent[]>(`/admin/refunds/${encodeURIComponent(id)}/history`)
 }
 
 export async function listAdminVendorSettlementBalances(): Promise<AdminSettlementBalance[]> {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_list_vendor_settlement_balances')
-  assertError(error)
-  return (data ?? []) as AdminSettlementBalance[]
+  return apiGet<AdminSettlementBalance[]>('/admin/settlements/balances')
 }
 
 export async function listAdminVendorSettlementCandidates(sellerId: string, page = 0, pageSize = ADMIN_PAGE_SIZE) {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_list_vendor_settlement_candidates', { p_seller_id: sellerId, p_page: page, p_page_size: pageSize })
-  assertError(error)
-  const rows = (data ?? []) as AdminSettlementCandidate[]
-  return { items: rows, count: Number(rows[0]?.total_count ?? 0) }
+  const response = await apiGet<ApiPaged<AdminSettlementCandidate>>(`/admin/settlements/candidates${adminQuery({ seller_id: sellerId, page, page_size: pageSize })}`)
+  return { items: response.items, count: response.count }
 }
 
-export async function recordAdminCaseRefund(input: { caseId: string; amount: number; method: string; note: string; reference?: string }) {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_record_case_refund', {
-    p_case_id: input.caseId, p_amount: input.amount, p_method: input.method, p_admin_note: input.note, p_reference: input.reference ?? null,
+export async function recordAdminCaseRefund(input: { caseId: string; amount: number; method: string; note: string; reference?: string; idempotencyKey?: string }) {
+  const result = await apiPost<AdminRefundRecord>('/admin/refunds', {
+    case_id: input.caseId,
+    amount: input.amount,
+    method: input.method,
+    reference: input.reference?.trim() || null,
+    note: input.note,
+    idempotency_key: input.idempotencyKey ?? createAdminIdempotencyKey('case-refund'),
   })
-  assertError(error)
-  return String(data)
+  return result.id
 }
 
 export async function updateAdminRefundStatus(input: { refundId: string; status: 'completed' | 'failed' | 'cancelled'; reference?: string; note?: string }) {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_update_refund_status', {
-    p_refund_id: input.refundId, p_status: input.status, p_reference: input.reference ?? null, p_admin_note: input.note ?? null,
+  return apiPatch<AdminRefundRecord>(`/admin/refunds/${encodeURIComponent(input.refundId)}/status`, {
+    status: input.status,
+    reference: input.reference?.trim() || null,
+    note: input.note?.trim() || null,
   })
-  assertError(error)
-  return data as AdminRefundRecord
 }
 
 export async function setAdminRefundMethod(input: { refundId: string; method: string; reference?: string }) {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_set_refund_method', {
-    p_refund_id: input.refundId, p_method: input.method, p_reference: input.reference ?? null,
+  return apiPatch<AdminRefundRecord>(`/admin/refunds/${encodeURIComponent(input.refundId)}/method`, {
+    method: input.method,
+    reference: input.reference?.trim() || null,
   })
-  assertError(error)
-  return data as AdminRefundRecord
 }
 
-export async function createAdminVendorSettlement(input: { sellerId: string; orderItemIds: string[]; method: string; note: string; reference?: string }) {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_create_vendor_settlement', {
-    p_seller_id: input.sellerId, p_order_item_ids: input.orderItemIds, p_method: input.method, p_admin_note: input.note, p_reference: input.reference ?? null,
+export async function createAdminVendorSettlement(input: { sellerId: string; orderItemIds: string[]; method: string; note: string; reference?: string; idempotencyKey?: string }) {
+  const result = await apiPost<CentralRow>('/admin/settlements', {
+    seller_id: input.sellerId,
+    item_ids: input.orderItemIds,
+    method: input.method,
+    admin_note: input.note,
+    reference: input.reference?.trim() || null,
+    idempotency_key: input.idempotencyKey ?? createAdminIdempotencyKey('vendor-settlement'),
   })
-  assertError(error)
-  return String(data)
+  return String(result.id)
 }
 
-
-export type AdminSettlementBatch = { id: string; seller_id: string; shop_name: string; amount: number; method: string; reference: string | null; admin_note: string; status: string; paid_at: string }
+export type AdminSettlementBatch = {
+  id: string
+  seller_id: string
+  shop_name: string
+  amount: number
+  method: string
+  reference: string | null
+  admin_note: string | null
+  status: string
+  paid_at: string
+  created_at?: string
+  created_by?: { full_name: string; email: string } | null
+  items?: AdminSettlementLedgerItem[]
+}
 export async function listAdminVendorSettlementBatchesPage(page = 0, pageSize = 12) {
-  const client = getAdminClient() as any
-  const { data, error, count } = await client.from('vendor_settlement_batches')
-    .select('id,seller_id,amount,method,reference,admin_note,status,paid_at', { count: 'exact' })
-    .order('paid_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  assertError(error)
-  const rows = data ?? []
-  const sellerIds = [...new Set(rows.map((row: any) => row.seller_id))]
-  const sellers = sellerIds.length ? await client.from('seller_profiles').select('id,shop_name').in('id', sellerIds) : { data: [], error: null }
-  assertError(sellers.error)
-  const names = new Map((sellers.data ?? []).map((row: any) => [row.id, row.shop_name]))
-  return { items: rows.map((row: any) => ({ ...row, shop_name: names.get(row.seller_id) ?? 'Vendor' })) as AdminSettlementBatch[], count: count ?? 0 }
+  const response = await apiGet<ApiPaged<CentralRow>>(`/admin/settlements/batches${adminQuery({ page, page_size: pageSize })}`)
+  return {
+    items: response.items.map((row) => ({ ...row, shop_name: row.seller?.shop_name ?? 'Vendor' })) as AdminSettlementBatch[],
+    count: response.count,
+  }
 }
 
+export async function getAdminSettlementDetail(id: string): Promise<AdminSettlementBatch> {
+  return apiGet<AdminSettlementBatch>(`/admin/settlements/batches/${encodeURIComponent(id)}`)
+}
 
-export type AdminSettlementLedgerItem = { id: string; batch_id: string; seller_id: string; shop_name: string; order_id: string; order_number: string; product_name_snapshot: string; quantity: number; gross_amount: number; commission_amount: number; payout_amount: number; created_at: string }
+export async function getAdminSettlementHistory(id: string): Promise<AdminFinanceAuditEvent[]> {
+  return apiGet<AdminFinanceAuditEvent[]>(`/admin/settlements/batches/${encodeURIComponent(id)}/history`)
+}
+
+export type AdminSettlementLedgerItem = {
+  id: string
+  batch_id: string
+  seller_id: string
+  shop_name: string
+  order_id: string
+  order_number: string
+  product_name_snapshot: string
+  quantity: number
+  gross_amount: number
+  commission_amount: number
+  refund_adjustment?: number
+  payout_amount: number
+  created_at: string
+}
 export async function listAdminVendorSettlementItemsPage(page = 0, pageSize = 12) {
-  const client = getAdminClient() as any
-  const { data, error, count } = await client.from('vendor_settlement_items')
-    .select('id,batch_id,seller_id,order_id,product_name_snapshot,quantity,gross_amount,commission_amount,payout_amount,created_at', { count: 'exact' })
-    .order('created_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  assertError(error)
-  const rows = data ?? []
-  const orderIds = [...new Set(rows.map((row: any) => row.order_id))]
-  const sellerIds = [...new Set(rows.map((row: any) => row.seller_id))]
-  const [orders, sellers] = await Promise.all([
-    orderIds.length ? client.from('orders').select('id,order_number').in('id', orderIds) : { data: [], error: null },
-    sellerIds.length ? client.from('seller_profiles').select('id,shop_name').in('id', sellerIds) : { data: [], error: null },
-  ])
-  assertError(orders.error); assertError(sellers.error)
-  const orderNumbers = new Map((orders.data ?? []).map((row: any) => [row.id, row.order_number]))
-  const shopNames = new Map((sellers.data ?? []).map((row: any) => [row.id, row.shop_name]))
-  return { items: rows.map((row: any) => ({ ...row, order_number: orderNumbers.get(row.order_id) ?? row.order_id, shop_name: shopNames.get(row.seller_id) ?? 'Vendor' })) as AdminSettlementLedgerItem[], count: count ?? 0 }
+  const response = await apiGet<ApiPaged<CentralRow>>(`/admin/settlements/items${adminQuery({ page, page_size: pageSize })}`)
+  return { items: response.items.map((row) => ({ ...row, order_number: row.order?.order_number ?? row.order_id, shop_name: row.seller?.shop_name ?? 'Vendor' })) as AdminSettlementLedgerItem[], count: response.count }
 }
 
 export type AdminVendorBannerRequest = Record<string, any>

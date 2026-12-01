@@ -70,13 +70,13 @@ const foreignKeys = migrationSql.match(/FOREIGN KEY /g) ?? [];
 const indexes = migrationSql.match(/^\s+(?:UNIQUE INDEX|INDEX) /gm) ?? [];
 
 describe('Phase 2 — Prisma data model', () => {
-  it('defines exactly 56 purposeful tables', () => {
+  it('defines exactly 58 purposeful tables', () => {
     // The lifecycle migration adds OrderEvent and StockUnavailableReport;
     // the dual-acceptance migration adds PlatformTakeover, manual-order adds ManualOrderDraft,
     // and the marketing migration adds the vendor request and request-event tables.
-    expect(modelNames).toHaveLength(56);
+    expect(modelNames).toHaveLength(58);
     expect(tableStatements).toHaveLength(56);
-    expect(new Set(modelNames).size).toBe(56);
+    expect(new Set(modelNames).size).toBe(58);
   });
 
   it('covers every planned domain with explicit ownership', () => {

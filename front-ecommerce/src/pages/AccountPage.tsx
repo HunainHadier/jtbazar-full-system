@@ -448,6 +448,26 @@ export function AccountPage() {
   }, [user?.id, emailVerified])
 
   useEffect(() => {
+    if (!user) return
+    let timer: number | null = null
+    const onRealtime = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string }>).detail
+      if (!detail?.name?.startsWith('order.') && detail?.name !== 'order.refund.updated') return
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void loadOrders()
+        void loadCases()
+        if (expandedOrder) void loadManagementDetail(expandedOrder)
+      }, 150)
+    }
+    window.addEventListener('jtbazar-realtime', onRealtime)
+    return () => {
+      window.removeEventListener('jtbazar-realtime', onRealtime)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [user?.id, expandedOrder, emailVerified])
+
+  useEffect(() => {
     if (!user || !emailVerified || !expandedOrder) return
     void loadManagementDetail(expandedOrder)
   }, [expandedOrder, user?.id, emailVerified])

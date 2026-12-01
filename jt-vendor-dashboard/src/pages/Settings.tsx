@@ -29,6 +29,7 @@ export function SettingsPage() {
   const [longitude,setLongitude]=useState('')
   const [locationLabel,setLocationLabel]=useState('')
   const [showOnMap,setShowOnMap]=useState(false)
+  const [preparationMinutes,setPreparationMinutes]=useState('30')
   const [shopImageFile,setShopImageFile]=useState<File|null>(null)
   const [documentUrls,setDocumentUrls]=useState<{cnicFront:string|null;cnicBack:string|null;verification:string|null}>({cnicFront:null,cnicBack:null,verification:null})
   const [saving,setSaving]=useState(false)
@@ -46,6 +47,7 @@ export function SettingsPage() {
     setCompleteAddress(String(seller?.complete_address??''))
     setLatitude(seller?.shop_lat==null?'':String(seller.shop_lat));setLongitude(seller?.shop_lng==null?'':String(seller.shop_lng))
     setLocationLabel(String(seller?.shop_location_label??''));setShowOnMap(Boolean(seller?.show_shop_on_map))
+    setPreparationMinutes(String(seller?.preparation_minutes??30))
   },[seller?.id,seller?.shop_name,seller?.slug,seller?.description,seller?.phone,seller?.current_address,seller?.complete_address,seller?.shop_lat,seller?.shop_lng,seller?.shop_location_label,seller?.show_shop_on_map])
 
   useEffect(()=>{
@@ -66,6 +68,8 @@ export function SettingsPage() {
     const normalizedPhone=normalizePakistaniMobile(phone)
     if(!normalizedPhone){setPhoneError(PAKISTANI_MOBILE_ERROR);setError('');return}
     setPhoneError('')
+    const foodBusiness=['restaurant','grocery_store','bakery','cafe'].includes(String(seller.business_type??'').toLowerCase())
+    if(foodBusiness&&(!Number.isInteger(Number(preparationMinutes))||Number(preparationMinutes)<1||Number(preparationMinutes)>1440)){setError('Preparation time must be a whole number from 1 to 1440 minutes.');return}
     setPhone(normalizedPhone)
     const lat=latitude.trim()?Number(latitude):null, lng=longitude.trim()?Number(longitude):null
     if((lat===null)!==(lng===null)|| (lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90||lng===null||lng < -180||lng>180))){
@@ -79,6 +83,7 @@ export function SettingsPage() {
       const saved=await updateVendorShopProfile({
         shop_name:shopName,slug,description,phone:normalizedPhone,current_address:currentAddress,complete_address:completeAddress,
         shop_lat:lat,shop_lng:lng,shop_location_label:locationLabel,show_shop_on_map:showOnMap,
+        ...(foodBusiness?{preparation_minutes:Number(preparationMinutes)}:{}),
         ...(newImage?{shop_image_url:newImage.url}:{}),
       })
       setSellerProfile(saved)
@@ -105,6 +110,7 @@ export function SettingsPage() {
         <label className="text-[10px] font-semibold text-muted">Shop name<input value={shopName} onChange={e=>setShopName(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"/></label>
         <label className="text-[10px] font-semibold text-muted">Shop URL slug<input value={slug} onChange={e=>setSlug(e.target.value.toLowerCase())} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"/></label>
         <label className="text-[10px] font-semibold text-muted">Business type<input readOnly value={String(seller?.business_type??'').replaceAll('_',' ')} className="mt-1 h-10 w-full rounded-lg border border-line bg-cream-50 px-3 text-xs capitalize text-muted"/></label>
+        {['restaurant','grocery_store','bakery','cafe'].includes(String(seller?.business_type??'').toLowerCase()) ? <label className="text-[10px] font-semibold text-muted">Preparation time (minutes)<input type="number" min="1" max="1440" step="1" value={preparationMinutes} onChange={e=>setPreparationMinutes(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"/><span className="mt-1 block text-[9px] font-normal text-muted">Shown as your shop’s preparation estimate.</span></label> : null}
         <label className="text-[10px] font-semibold text-muted">Owner name<input readOnly value={String(seller?.owner_full_name??'')} className="mt-1 h-10 w-full rounded-lg border border-line bg-cream-50 px-3 text-xs text-muted"/></label>
         <label className="text-[10px] font-semibold text-muted">Account email<input readOnly value={String(user?.email??'')} className="mt-1 h-10 w-full rounded-lg border border-line bg-cream-50 px-3 text-xs text-muted"/></label>
         <label className="text-[10px] font-semibold text-muted">Business phone<input value={phone} onChange={e=>{setPhone(e.target.value);setPhoneError('')}} inputMode="tel" maxLength={13} aria-invalid={Boolean(phoneError)} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"/>{phoneError?<span role="alert" className="mt-1 block text-[9px] font-normal text-red-700">{phoneError}</span>:null}</label>

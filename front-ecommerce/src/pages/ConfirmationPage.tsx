@@ -43,6 +43,31 @@ export function ConfirmationPage() {
     return () => { active = false }
   }, [orderNumber, user?.id, authLoading])
 
+  useEffect(() => {
+    if (!orderNumber || !user) return
+    let timer: number | null = null
+    const onRealtime = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string }>).detail
+      if (!detail?.name?.startsWith('order.') && detail?.name !== 'order.refund.updated') return
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void getMyOrderByNumber(orderNumber).then((row) => {
+          setOrder(row)
+          setLoadError(null)
+          setState(row ? 'found' : 'missing')
+        }).catch((cause: unknown) => {
+          setLoadError(toUserErrorMessage(cause, 'This order could not be verified right now.'))
+          setState('unverified')
+        })
+      }, 150)
+    }
+    window.addEventListener('jtbazar-realtime', onRealtime)
+    return () => {
+      window.removeEventListener('jtbazar-realtime', onRealtime)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [orderNumber, user?.id])
+
   if (state === 'loading') return <main className="page-shell confirmation-page"><LoadingState label={t('Loading your order…')} /></main>
 
   if (state !== 'found' || !order) {

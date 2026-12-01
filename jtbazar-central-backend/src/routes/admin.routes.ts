@@ -48,6 +48,26 @@ import { env } from '../config/env';
 import { hashOtp, numericCode } from '../modules/auth/crypto';
 import { apiMoney } from '../modules/checkout/money';
 import {
+  activeRefundTotal,
+  createCaseRefund,
+  fingerprint as refundFingerprint,
+  listRefundEligibleItems,
+  refundMethod,
+  refundStatus,
+  refundableBalance,
+  setRefundMethod,
+  updateRefundStatus,
+} from '../modules/finance/refunds.service';
+import {
+  createVendorSettlement,
+  financialHistory,
+  fingerprint as settlementFingerprint,
+  refundDetail,
+  settlementCandidates,
+  settlementDetail,
+  vendorBalances,
+} from '../modules/finance/settlements.service';
+import {
   convertManualDraft,
   createManualOrder,
   manualFingerprint,
@@ -1076,6 +1096,8 @@ const promotionSchema = z.object({ body: z.object({
   display_position: z.enum(['hero_banner', 'top_promo', 'category_feature', 'product_strip', 'offer_section', 'seller_banner', 'shop_top', 'shop_before_products', 'shop_after_products', 'app_download_banner']).nullable().optional(),
   priority: z.coerce.number().int().optional(), coupon_code: z.string().max(80).nullable().optional(),
   discount_percent: z.coerce.number().min(0).max(100).nullable().optional(),
+  max_uses: z.coerce.number().int().min(1).max(1000000).nullable().optional(),
+  per_customer_limit: z.coerce.number().int().min(1).max(100000).nullable().optional(),
   start_date: z.string().nullable().optional(), end_date: z.string().nullable().optional(),
   starts_at: z.string().nullable().optional(), ends_at: z.string().nullable().optional(),
   linked_campaign_id: z.string().uuid().nullable().optional(),
@@ -1095,6 +1117,8 @@ function promotionData(b: any) {
     ...(b.display_position !== undefined ? { displayPosition: b.display_position ? upper(b.display_position) : null } : {}),
     ...(b.priority !== undefined ? { priority: b.priority } : {}),
     couponCode: b.coupon_code ?? null, discountPercent: b.discount_percent ?? null,
+    ...(b.max_uses !== undefined ? { maxUses: b.max_uses } : {}),
+    ...(b.per_customer_limit !== undefined ? { perCustomerLimit: b.per_customer_limit } : {}),
     ...(b.start_date !== undefined || b.starts_at !== undefined ? { startDate: (b.starts_at ?? b.start_date) ? new Date(b.starts_at ?? b.start_date) : null } : {}),
     ...(b.end_date !== undefined || b.ends_at !== undefined ? { endDate: (b.ends_at ?? b.end_date) ? new Date(b.ends_at ?? b.end_date) : null } : {}),
     ...(b.start_date !== undefined || b.starts_at !== undefined ? { startsAt: (b.starts_at ?? b.start_date) ? new Date(b.starts_at ?? b.start_date) : null } : {}),
@@ -1167,6 +1191,7 @@ router.patch('/promotions/:id', validate(promotionSchema), asyncHandler(async (r
     delete data.targetPlatform;
     delete data.showOnLaunch;
     delete data.status;
+    delete data.displayPosition;
   }
   const promotion = await prisma.$transaction(async (tx) => {
     const row = await tx.promotion.update({ where: { id }, data: data as Prisma.PromotionUpdateInput });
@@ -1477,10 +1502,16 @@ router.patch('/reviews/:id/status', validate(z.object({ body: z.object({ status:
 router.get('/sellers', validate(genericListSchema), asyncHandler(async (req, res) => {
   const q = query(req);
   const search = contains(q.search);
+  const businessTypes = ['individual_seller', 'retail_store', 'restaurant', 'grocery_store', 'bakery', 'cafe'];
+  const businessType = String(q.business_type ?? 'all');
+  if (businessType !== 'all' && !businessTypes.includes(businessType)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Select a supported vendor business type.');
+  }
   res.json(await paged('sellerProfile', {
     where: {
       ...(search ? { OR: [{ shopName: search }, { slug: search }] } : {}),
       ...(q.status && q.status !== 'all' ? { status: upper(q.status) } : {}),
+      ...(businessType !== 'all' ? { businessType } : {}),
     },
     include: { user: { select: { email: true, fullName: true, phone: true, status: true } } },
     orderBy: { createdAt: 'desc' },
@@ -3127,106 +3158,123 @@ router.patch('/support/tickets/:id/status', validate(z.object({ body: z.object({
 
 router.get('/refunds', validate(genericListSchema), asyncHandler(async (req, res) => {
   const q = query(req);
-  res.json(await paged('refundRecord', {
+  const search = contains(q.search);
+  const result = await paged('refundRecord', {
     where: {
       ...(q.status && q.status !== 'all' ? { status: upper(q.status) as RefundStatus } : {}),
       ...(q.method && q.method !== 'all' ? { method: upper(q.method) as RefundMethod } : {}),
+      ...(q.order_id ? { orderId: q.order_id } : {}),
+      ...(q.case_id ? { caseId: q.case_id } : {}),
+      ...(q.seller_id ? { orderItem: { sellerId: q.seller_id } } : {}),
+      ...(search ? { OR: [{ adminNote: search }, { reference: search }, { order: { orderNumber: search } }] } : {}),
     },
-    include: { order: { select: { orderNumber: true } }, case: { select: { caseKind: true, status: true } } },
+    include: {
+      order: { select: { id: true, orderNumber: true, customerName: true, customerPhone: true } },
+      case: { select: { id: true, caseKind: true, status: true, reason: true } },
+      orderItem: { select: { id: true, productNameSnapshot: true, quantity: true, lineTotal: true, suborderId: true } },
+      buyer: { select: { id: true, fullName: true, email: true, phone: true } },
+      createdBy: { select: { fullName: true, email: true } },
+    },
     orderBy: { createdAt: 'desc' },
-  }, q));
+  }, q);
+  res.json({
+    ...result,
+    items: result.items.map((item: any) => ({
+      ...item,
+      status: refundStatus(item),
+      method: refundMethod(item),
+    })),
+  });
+}));
+
+router.get('/refunds/eligible-items', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const { page, pageSize } = paging(q);
+  res.json(serialize(await listRefundEligibleItems(prisma, {
+    search: q.search ? String(q.search).trim() : undefined,
+    status: q.status ? String(q.status) : undefined,
+    page,
+    pageSize,
+  })));
+}));
+
+router.get('/refunds/:id', asyncHandler(async (req, res) => {
+  const refund = await refundDetail(prisma, idParam(req));
+  res.json(serialize({ ...refund, status: refundStatus(refund), method: refundMethod(refund) }));
+}));
+
+router.get('/refunds/:id/history', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  await refundDetail(prisma, id);
+  res.json(serialize(await financialHistory(prisma, 'RefundRecord', id)));
 }));
 
 router.post('/refunds', validate(z.object({ body: z.object({
-  case_id: z.string().uuid(), amount: z.coerce.number().min(0), method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']),
-  reference: z.string().max(200).nullable().optional(), note: z.string().max(2000).min(1),
+  case_id: z.string().uuid(), amount: z.coerce.number().gt(0), method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']),
+  reference: z.string().trim().max(200).nullable().optional(), note: z.string().trim().min(3).max(2000),
+  idempotency_key: z.string().trim().min(8).max(120).optional(),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
-  const recordCase = await prisma.case.findUnique({
-    where: { id: b.case_id },
-    include: { orderItem: { select: { id: true, deliveryStatus: true, lineTotal: true } }, refunds: { select: { amount: true, status: true } }, buyer: { select: { id: true } } },
-  });
-  if (!recordCase) throw new ApiError(404, 'NOT_FOUND', 'Case not found.');
-  if (recordCase.status !== CaseStatus.APPROVED) throw new ApiError(400, 'INVALID_CASE', 'Only an approved case can be refunded.');
-  if (!recordCase.orderItem || recordCase.orderItem.deliveryStatus !== DeliveryStatus.DELIVERED) {
-    throw new ApiError(400, 'INVALID_CASE', 'Returns must reference a delivered order item and include required evidence.');
-  }
-  const already = recordCase.refunds.filter((item) => item.status !== RefundStatus.CANCELLED && item.status !== RefundStatus.FAILED)
-    .reduce((sum, item) => sum + num(item.amount), 0);
-  if (num(b.amount) <= 0 || already + num(b.amount) > num(recordCase.orderItem.lineTotal) + 0.01) {
-    throw new ApiError(400, 'VALIDATION_ERROR', 'The refund amount exceeds the delivered item value.');
-  }
-  const row = await prisma.$transaction(async (tx) => {
-    const refund = await tx.refundRecord.create({ data: {
-      caseId: b.case_id, orderId: recordCase.orderId, orderItemId: recordCase.orderItem!.id,
-      buyerId: recordCase.buyer.id, amount: b.amount, method: upper(b.method) as RefundMethod,
-      reference: b.reference ?? null, adminNote: b.note, createdById: actor(req),
-    } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundRecord', entityId: refund.id, details: { amount: b.amount, case_id: b.case_id } } });
-    return refund;
-  });
-  res.status(201).json(serialize(row));
+  const key = requestKey(req) ?? `case-refund:${b.case_id}:${b.amount}:${b.method}:${actor(req)}`;
+  const financialInput = {
+    caseId: b.case_id as string,
+    amount: b.amount as number,
+    method: upper(b.method) as RefundMethod,
+    reference: b.reference ?? null,
+    note: b.note as string,
+    actorId: actor(req),
+    idempotencyKey: key,
+    idempotencyFingerprint: refundFingerprint({ ...b, actor_id: actor(req) }),
+  };
+  const result = await prisma.$transaction((tx) => createCaseRefund(tx, financialInput));
+  res.status(result.replayed ? 200 : 201).json(serialize(result.refund));
 }));
 
-router.patch('/refunds/:id/status', validate(z.object({ body: z.object({ status: z.enum(['completed', 'failed', 'cancelled']) }) }).passthrough()), asyncHandler(async (req, res) => {
-  const id = idParam(req);
-  const status = upper(body(req).status) as RefundStatus;
-  const row = await prisma.$transaction(async (tx) => {
-    const refund = await tx.refundRecord.update({ where: { id }, data: {
-      status, completedById: status === RefundStatus.COMPLETED ? actor(req) : null,
-      completedAt: status === RefundStatus.COMPLETED ? new Date() : null,
-    } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundStatus', entityId: id, details: { status: lower(status) } } });
-    return refund;
-  });
-  res.json(serialize(row));
-}));
-
-router.patch('/refunds/:id/method', validate(z.object({ body: z.object({ method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']), reference: z.string().max(200).nullable().optional() }) }).passthrough()), asyncHandler(async (req, res) => {
+router.patch('/refunds/:id/status', validate(z.object({ body: z.object({
+  status: z.enum(['completed', 'failed', 'cancelled']),
+  reference: z.string().trim().max(200).nullable().optional(),
+  note: z.string().trim().max(2000).nullable().optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const id = idParam(req);
   const b = body(req);
-  const row = await prisma.$transaction(async (tx) => {
-    const refund = await tx.refundRecord.update({ where: { id }, data: { method: upper(b.method) as RefundMethod, reference: b.reference ?? null } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.REFUND, entity: 'RefundMethod', entityId: id, details: { method: b.method } } });
-    return refund;
-  });
-  res.json(serialize(row));
+  const row = await prisma.$transaction((tx) => updateRefundStatus(tx, {
+    refundId: id,
+    status: upper(b.status) as RefundStatus,
+    reference: b.reference ?? undefined,
+    note: b.note ?? undefined,
+    actorId: actor(req),
+  }));
+  res.json(serialize({ ...row, status: refundStatus(row), method: refundMethod(row) }));
+}));
+
+router.patch('/refunds/:id/method', validate(z.object({ body: z.object({
+  method: z.enum(['cash', 'bank_transfer', 'wallet', 'card_gateway', 'other']),
+  reference: z.string().trim().max(200).nullable().optional(),
+}).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const row = await prisma.$transaction((tx) => setRefundMethod(tx, {
+    refundId: id,
+    method: upper(b.method) as RefundMethod,
+    reference: b.reference ?? null,
+    actorId: actor(req),
+  }));
+  res.json(serialize({ ...row, status: refundStatus(row), method: refundMethod(row) }));
 }));
 
 router.get('/settlements/balances', asyncHandler(async (_req, res) => {
-  const sellers = await prisma.sellerProfile.findMany({
-    where: { status: SellerStatus.APPROVED },
-    select: { id: true, shopName: true },
-  });
-  const grouped = await prisma.orderItem.groupBy({
-    by: ['sellerId'],
-    where: { sellerId: { not: null }, deliveryStatus: DeliveryStatus.DELIVERED },
-    _sum: { lineTotal: true },
-  });
-  const settled = await prisma.settlementItem.groupBy({ by: ['sellerId'], _sum: { payoutAmount: true } });
-  const settledMap = new Map(settled.map((row) => [row.sellerId, num(row._sum.payoutAmount)]));
-  res.json(serialize(sellers.map((seller) => ({
-    seller_id: seller.id, shop_name: seller.shopName,
-    gross_sales: num(grouped.find((row) => row.sellerId === seller.id)?._sum.lineTotal),
-    already_settled: settledMap.get(seller.id) ?? 0,
-    payable: Math.max(0, num(grouped.find((row) => row.sellerId === seller.id)?._sum.lineTotal) - (settledMap.get(seller.id) ?? 0)),
-  }))));
+  res.json(serialize(await vendorBalances(prisma)));
 }));
 
 router.get('/settlements/candidates', validate(genericListSchema), asyncHandler(async (req, res) => {
   const q = query(req);
-  const search = contains(q.search);
-  const rows = await prisma.orderItem.findMany({
-    where: {
-      sellerId: q.seller_id || undefined,
-      deliveryStatus: DeliveryStatus.DELIVERED,
-      settlements: { none: {} },
-      ...(search ? { productNameSnapshot: search } : {}),
-    },
-    include: { order: { select: { orderNumber: true, createdAt: true } }, seller: { select: { shopName: true } } },
-    orderBy: { createdAt: 'desc' },
-  });
-  res.json({ page: 0, page_size: rows.length, count: rows.length, items: serialize(rows) });
+  const { page, pageSize } = paging(q);
+  res.json(serialize(await settlementCandidates(prisma, {
+    sellerId: q.seller_id ? String(q.seller_id) : undefined,
+    search: q.search ? String(q.search).trim() : undefined,
+    page,
+    pageSize,
+  })));
 }));
 
 router.get('/settlements/batches', validate(genericListSchema), asyncHandler(async (req, res) => {
@@ -3236,6 +3284,17 @@ router.get('/settlements/batches', validate(genericListSchema), asyncHandler(asy
     include: { seller: { select: { shopName: true } }, items: true },
     orderBy: { createdAt: 'desc' },
   }, q));
+}));
+
+router.get('/settlements/batches/:id', asyncHandler(async (req, res) => {
+  const batch = await settlementDetail(prisma, idParam(req));
+  res.json(serialize(batch));
+}));
+
+router.get('/settlements/batches/:id/history', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  await settlementDetail(prisma, id);
+  res.json(serialize(await financialHistory(prisma, 'SettlementBatch', id)));
 }));
 
 router.get('/settlements/items', validate(genericListSchema), asyncHandler(async (req, res) => {
@@ -3249,32 +3308,24 @@ router.get('/settlements/items', validate(genericListSchema), asyncHandler(async
 
 router.post('/settlements', validate(z.object({ body: z.object({
   seller_id: z.string().uuid(), item_ids: z.array(z.string().uuid()).min(1).max(500),
-  method: z.enum(['cash', 'bank_transfer', 'wallet', 'other']), reference: z.string().max(200).nullable().optional(),
-  admin_note: z.string().max(2000).optional(),
+  method: z.enum(['cash', 'bank_transfer', 'wallet', 'other']), reference: z.string().trim().max(200).nullable().optional(),
+  admin_note: z.string().trim().min(3).max(2000),
+  idempotency_key: z.string().trim().min(8).max(120).optional(),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
-  const items = await prisma.orderItem.findMany({
-    where: { id: { in: b.item_ids }, sellerId: b.seller_id, deliveryStatus: DeliveryStatus.DELIVERED, settlements: { none: {} } },
-  });
-  if (items.length !== b.item_ids.length) throw new ApiError(400, 'INVALID_ITEMS', 'Every settlement item must be a delivered item for this seller and must not be settled.');
-  const gross = items.reduce((sum, item) => sum + num(item.lineTotal), 0);
-  const commission = items.reduce((sum, item) => sum + num(item.lineTotal) * num(item.commissionPercentSnapshot ?? 0) / 100, 0);
-  const row = await prisma.$transaction(async (tx) => {
-    const batch = await tx.settlementBatch.create({ data: {
-      sellerId: b.seller_id, amount: Math.max(0, gross - commission), method: upper(b.method) as SettlementMethod,
-      reference: b.reference ?? null, adminNote: b.admin_note ?? '', createdById: actor(req),
-    } });
-    await tx.settlementItem.createMany({ data: items.map((item) => ({
-      batchId: batch.id, sellerId: b.seller_id, orderItemId: item.id, orderId: item.orderId,
-      productNameSnapshot: item.productNameSnapshot, quantity: item.quantity,
-      grossAmount: item.lineTotal,
-      commissionAmount: num(item.lineTotal) * num(item.commissionPercentSnapshot ?? 0) / 100,
-      payoutAmount: num(item.lineTotal) * (1 - num(item.commissionPercentSnapshot ?? 0) / 100),
-    })) });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.SETTLEMENT, entity: 'SettlementBatch', entityId: batch.id, details: { amount: Math.max(0, gross - commission), count: items.length } } });
-    return batch;
-  });
-  res.status(201).json(serialize(row));
+  const sortedIds = [...new Set(b.item_ids as string[])].sort();
+  const key = requestKey(req) ?? `vendor-settlement:${b.seller_id}:${sortedIds.join(',')}`;
+  const result = await prisma.$transaction((tx) => createVendorSettlement(tx, {
+    sellerId: b.seller_id,
+    itemIds: b.item_ids,
+    method: upper(b.method) as SettlementMethod,
+    reference: b.reference ?? null,
+    note: b.admin_note,
+    actorId: actor(req),
+    idempotencyKey: key,
+    idempotencyFingerprint: settlementFingerprint({ ...b, actor_id: actor(req), item_ids: sortedIds }),
+  }));
+  res.status(result.replayed ? 200 : 201).json(serialize(result.batch));
 }));
 
 const SETTINGS_KEYS = new Set([

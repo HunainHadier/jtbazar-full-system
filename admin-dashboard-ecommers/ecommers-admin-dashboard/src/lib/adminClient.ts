@@ -1411,8 +1411,8 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
 
     case 'admin_decide_marketplace_case':
       return [normalize(await apiPatch(`/admin/cases/${p('case_id')}/decision`, {
-        status: p('status'),
-        decision: p('decision'),
+        decision: p('status'),
+        admin_decision: p('decision'),
       }))]
 
     case 'admin_list_vendor_settlement_balances':
@@ -1434,7 +1434,8 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
         amount: Number(p('amount') ?? 0),
         method: String(p('method') ?? 'other').toLowerCase(),
         reference: p('reference') ?? null,
-        note: p('admin_note') ?? '',
+        note: String(p('admin_note') ?? '').trim(),
+        idempotency_key: p('idempotency_key') ?? `case-refund-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       })).id ?? '')
 
     case 'admin_update_refund_status':
@@ -1453,10 +1454,11 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
     case 'admin_create_vendor_settlement':
       return String((await apiPost<AnyRow>('/admin/settlements', {
         seller_id: p('seller_id'),
-        order_item_ids: Array.isArray(p('order_item_ids')) ? p('order_item_ids') : [],
+        item_ids: Array.isArray(p('order_item_ids')) ? p('order_item_ids') : [],
         method: String(p('method') ?? 'other').toLowerCase(),
         reference: p('reference') ?? null,
-        note: p('admin_note') ?? '',
+        admin_note: String(p('admin_note') ?? '').trim(),
+        idempotency_key: p('idempotency_key') ?? `vendor-settlement-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       })).id ?? '')
 
     case 'admin_list_driver_customers':

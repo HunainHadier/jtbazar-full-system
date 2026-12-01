@@ -11,13 +11,16 @@ import {
   PaymentMethod,
   PaymentStatus,
   Prisma,
+  PromotionStatus,
   PublicationStatus,
   SellerStatus,
   StockVerificationStatus,
+  TargetPlatform,
   VendorFulfillmentStatus,
 } from '@prisma/client';
 import { ApiError } from '../../middleware/errorHandler';
 import { resolveDeliveryPricing, verifyDeliveryQuote } from './deliveryQuote';
+import { enqueueRealtimeEvent } from '../realtime/events';
 import { apiMoney, decimal, money, percent, sumMoney, type Money } from './money';
 
 type CheckoutClient = Prisma.TransactionClient;
@@ -61,6 +64,7 @@ export interface CheckoutBody {
   delivery_lng?: number | null;
   delivery_location_name?: string | null;
   delivery_location_captured_at?: string | null;
+  coupon_code?: string | null;
   platform?: 'website';
 }
 
@@ -77,6 +81,7 @@ export interface PricedLine {
   unitPrice: Money;
   lineTotal: Money;
   grossLineTotal: Money;
+  vendorBaseUnitPrice: Money;
   discount: Money;
   commissionPercent: Money;
   commissionAmount: Money;
@@ -297,7 +302,7 @@ export async function priceLines(
   items: CheckoutItemInput[],
   expectedLines: CheckoutExpectedLine[] | undefined,
   suborderNumbers: Map<string, string>,
-  options: { validateStock?: boolean } = {},
+  options: { validateStock?: boolean; couponPercent?: Prisma.Decimal; couponSellerId?: string | null; couponPlatformWide?: boolean } = {},
 ): Promise<PricedLine[]> {
   const productIds = [...new Set(items.map((item) => item.product_id))];
   const variantIds = [...new Set(items.map((item) => item.variant_id).filter((id): id is string => Boolean(id)))];
@@ -462,6 +467,12 @@ export async function priceLines(
       if (candidate.lessThan(bestLineTotal)) bestLineTotal = candidate;
     }
 
+    if (options.couponPercent && (options.couponPlatformWide || (options.couponSellerId != null && product.sellerId === options.couponSellerId))) {
+      const couponDiscount = percent(options.couponPercent);
+      const couponCandidate = discountedLine(couponDiscount);
+      if (couponCandidate.lessThan(bestLineTotal)) bestLineTotal = couponCandidate;
+    }
+
     const unitPrice = money(bestLineTotal.div(item.quantity));
     const ownerKey = product.sellerId ?? 'PLATFORM';
     const commissionPercent = product.sellerId === null
@@ -469,8 +480,14 @@ export async function priceLines(
       : decimal(product.commissionPercent).greaterThan(0)
         ? percent(product.commissionPercent)
         : globalCommission;
-    // Commission is snapshotted for the whole line, not just one unit.
-    const commissionAmount = money(grossLineTotal.mul(commissionPercent.div(100)));
+    // Preserve the vendor base price as the agreed line price and snapshot
+    // commission as a deduction from that payable gross.
+    const vendorBaseUnitPrice = product.sellerId
+      ? money(baseUnit)
+      : new Prisma.Decimal(0);
+    const commissionAmount = product.sellerId
+      ? money(grossLineTotal.mul(commissionPercent.div(100)))
+      : new Prisma.Decimal(0);
     const expected = expectedByKey.get(stockKey);
     const expectedUnitPrice = expected?.unit_price == null ? null : money(expected.unit_price);
     // A lower server price benefits the customer; only a higher payable price
@@ -507,6 +524,7 @@ export async function priceLines(
       unitPrice,
       lineTotal: bestLineTotal,
       grossLineTotal,
+      vendorBaseUnitPrice,
       discount: money(grossLineTotal.minus(bestLineTotal)),
       commissionPercent,
       commissionAmount,
@@ -647,7 +665,70 @@ export async function executeCheckout(
     );
   }
 
-  const lines = await priceLines(client, userId, body.items, body.expected_lines, suborderNumbers);
+  let couponPercent: Prisma.Decimal | undefined;
+  let couponSellerId: string | null = null;
+  let couponPlatformWide = false;
+  let couponPromotionId: string | null = null;
+  if (body.coupon_code?.trim()) {
+    const code = body.coupon_code.trim().toUpperCase();
+    const now = new Date();
+    const promotion = await client.promotion.findFirst({
+      where: {
+        couponCode: code,
+        status: PromotionStatus.APPROVED,
+        targetPlatform: { in: [TargetPlatform.BOTH, TargetPlatform.WEBSITE] },
+        OR: [{ startDate: null }, { startDate: { lte: now } }],
+        AND: [{ OR: [{ endDate: null }, { endDate: { gte: now } }] }],
+      },
+      select: {
+        id: true,
+        sellerId: true,
+        isPlatformWide: true,
+        discountPercent: true,
+        maxUses: true,
+        perCustomerLimit: true,
+        startDate: true,
+        endDate: true,
+      },
+    });
+    if (!promotion || promotion.discountPercent == null) {
+      throw new ApiError(400, 'COUPON_INVALID', 'This coupon code is invalid or is not available.');
+    }
+    if (promotion.startDate && promotion.startDate > now) {
+      throw new ApiError(400, 'COUPON_NOT_STARTED', 'This coupon is not valid yet.');
+    }
+    if (promotion.endDate && promotion.endDate < now) {
+      throw new ApiError(400, 'COUPON_EXPIRED', 'This coupon has expired.');
+    }
+    const eligibleProductIds = await client.product.findMany({
+      where: {
+        id: { in: body.items.map((item) => item.product_id) },
+        ...(promotion.isPlatformWide ? {} : { sellerId: promotion.sellerId }),
+      },
+      select: { id: true },
+    });
+    if (!eligibleProductIds.length) {
+      throw new ApiError(400, 'COUPON_NOT_APPLICABLE', 'This coupon does not apply to the items in your cart.');
+    }
+    if (promotion.maxUses != null) {
+      const uses = await client.couponRedemption.count({ where: { promotionId: promotion.id } });
+      if (uses >= promotion.maxUses) throw new ApiError(409, 'COUPON_LIMIT_REACHED', 'This coupon has reached its usage limit.');
+    }
+    if (promotion.perCustomerLimit != null) {
+      const uses = await client.couponRedemption.count({ where: { promotionId: promotion.id, userId } });
+      if (uses >= promotion.perCustomerLimit) throw new ApiError(409, 'COUPON_CUSTOMER_LIMIT_REACHED', 'You have already used this coupon the allowed number of times.');
+    }
+    couponPromotionId = promotion.id;
+    couponPercent = promotion.discountPercent;
+    couponSellerId = promotion.sellerId;
+    couponPlatformWide = promotion.isPlatformWide;
+  }
+
+  const lines = await priceLines(client, userId, body.items, body.expected_lines, suborderNumbers, {
+    couponPercent,
+    couponSellerId,
+    couponPlatformWide,
+  });
   const fee = pricing.freeDelivery ? new Prisma.Decimal(0) : pricing.fee;
   const itemSubtotal = sumMoney(lines.map((line) => line.grossLineTotal));
   const discount = sumMoney(lines.map((line) => line.discount));
@@ -743,6 +824,16 @@ export async function executeCheckout(
     },
   });
   result.orderId = createdOrderId;
+  if (couponPromotionId) {
+    await client.couponRedemption.create({
+      data: {
+        promotionId: couponPromotionId,
+        userId,
+        orderId: createdOrderId,
+        discountAmount: apiMoney(discount),
+      },
+    });
+  }
 
   const suborderIds = new Map<string, string>();
   planned.forEach((group) => {
@@ -786,7 +877,7 @@ export async function executeCheckout(
         grossLineTotal: apiMoney(line.grossLineTotal),
         discountAmount: apiMoney(line.discount),
         lineTotal: apiMoney(line.lineTotal),
-        vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.grossLineTotal.div(line.quantity)) : null,
+        vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.vendorBaseUnitPrice) : null,
         commissionPercentSnapshot: line.sellerId ? apiMoney(line.commissionPercent) : null,
         commissionAmountSnapshot: line.sellerId ? apiMoney(line.commissionAmount) : null,
       },
@@ -820,6 +911,21 @@ export async function executeCheckout(
       audience: NotificationAudience.CUSTOMER,
       linkUrl: `/order-confirmation/${created.orderNumber}`,
     },
+  });
+  await enqueueRealtimeEvent(client, {
+    name: 'order.created',
+    dedupeKey: `realtime:order.created:${createdOrderId}`,
+    audience: NotificationAudience.CUSTOMER,
+    userId,
+    orderId: createdOrderId,
+    payload: { order_id: createdOrderId, order_number: created.orderNumber, status: 'pending_confirmation' },
+  });
+  await enqueueRealtimeEvent(client, {
+    name: 'admin.order.created',
+    dedupeKey: `realtime:admin.order.created:${createdOrderId}`,
+    audience: NotificationAudience.ADMIN,
+    orderId: createdOrderId,
+    payload: { order_id: createdOrderId, order_number: created.orderNumber, status: 'pending_confirmation' },
   });
   await client.notificationOutbox.create({
     data: {

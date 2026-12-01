@@ -22,6 +22,7 @@ vi.mock('../src/config/database', () => ({
     productMedia: { findMany: vi.fn(), count: vi.fn(), create: vi.fn(), delete: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     storageObject: { create: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn() },
     vendorPickup: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
+    settlementBatch: { findMany: vi.fn(), count: vi.fn(), aggregate: vi.fn() },
     promotion: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     vendorBannerRequest: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     vendorBannerRequestEvent: { create: vi.fn() },
@@ -174,6 +175,9 @@ beforeEach(() => {
   db.vendorPickup.findMany.mockResolvedValue([]);
   db.vendorPickup.findUnique.mockResolvedValue(null);
   db.vendorPickup.upsert.mockResolvedValue({ id: 'pickup-1', status: 'READY_FOR_PICKUP' });
+  db.settlementBatch.findMany.mockResolvedValue([]);
+  db.settlementBatch.count.mockResolvedValue(0);
+  db.settlementBatch.aggregate.mockResolvedValue({ _sum: { amount: null } });
   db.orderItem.findMany.mockResolvedValue([]);
   db.orderItem.findFirst.mockResolvedValue(null);
   db.orderItem.update.mockResolvedValue({ id: 'item-1' });
@@ -249,6 +253,24 @@ describe('Vendor API contracts', () => {
     expect(response.body.vendor_locked).toBe(false);
   });
 
+  it('returns only the authenticated vendor settlement history with recorded paid totals', async () => {
+    db.settlementBatch.findMany.mockResolvedValueOnce([{
+      id: 'batch-1', sellerId, amount: 420, status: 'PAID', method: 'BANK_TRANSFER',
+      items: [{ id: 'settlement-item-1', sellerId, payoutAmount: 420, order: { orderNumber: 'JT-100' } }],
+    }]);
+    db.settlementBatch.count.mockResolvedValueOnce(1);
+    db.settlementBatch.aggregate.mockResolvedValueOnce({ _sum: { amount: 420 } });
+    const response = await request(app).get('/api/v1/vendor/settlements?page=0&page_size=10').set('Authorization', accessToken());
+    expect(response.status).toBe(200);
+    expect(response.body.paid_total).toBe(420);
+    expect(response.body.batches).toHaveLength(1);
+    expect(db.settlementBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { sellerId }, skip: 0, take: 10,
+      include: { items: { include: { order: { select: { orderNumber: true } } } } },
+    }));
+    expect(db.settlementBatch.aggregate).toHaveBeenCalledWith(expect.objectContaining({ where: { sellerId, status: 'PAID' } }));
+  });
+
   it('derives commission and customer price on the server when creating a product', async () => {
     db.appSetting.findMany.mockResolvedValue([{ key: 'store.commission_percent', value: 5 }]);
     const response = await request(app)
@@ -279,6 +301,58 @@ describe('Vendor API contracts', () => {
     const data = db.product.create.mock.calls[0][0].data as Record<string, unknown>;
     expect(data).not.toHaveProperty('commission_percent');
     expect(data).not.toHaveProperty('commission_amount');
+  });
+
+  it('restricts daily availability and food details to food-category products', async () => {
+    db.product.findFirst.mockResolvedValueOnce({ id: productId, categoryId: 'category-1' });
+    db.category.findUnique.mockResolvedValueOnce({ isFoodCategory: false });
+    const rejected = await request(app)
+      .patch(`/api/v1/vendor/products/${productId}/daily-availability`)
+      .set('Authorization', accessToken())
+      .send({ is_daily_item: true, available_quantity: 8, minimum_quantity: 1 });
+    expect(rejected.status).toBe(400);
+    expect(rejected.body.error.code).toBe('FOOD_CATEGORY_REQUIRED');
+
+    db.product.findFirst.mockResolvedValueOnce({ id: productId, categoryId: 'category-1' });
+    db.category.findUnique.mockResolvedValueOnce({ isFoodCategory: false });
+    const rejectedDetails = await request(app)
+      .patch(`/api/v1/vendor/products/${productId}/food-details`)
+      .set('Authorization', accessToken())
+      .send({
+        selling_unit: 'portion', unit_price: 250, quantity_increment: 1, minimum_quantity: 1,
+        is_daily_item: true, daily_status: 'available', daily_available_quantity: 8,
+        food_product_type: 'meal', ingredients: ['rice'],
+      });
+    expect(rejectedDetails.status).toBe(400);
+    expect(rejectedDetails.body.error.code).toBe('FOOD_CATEGORY_REQUIRED');
+    expect(db.product.update).not.toHaveBeenCalled();
+  });
+
+  it('saves food unit pricing and ingredients using the vendor-owned food product', async () => {
+    db.product.findFirst.mockResolvedValueOnce({ id: productId, categoryId: 'food-category' });
+    db.category.findUnique.mockResolvedValueOnce({ isFoodCategory: true });
+    db.appSetting.findMany.mockResolvedValue([{ key: 'store.commission_percent', value: 5 }]);
+    db.product.update.mockResolvedValueOnce({
+      id: productId, commissionPercent: 5, foodUnitPrice: 262.5,
+      foodMetadata: { ingredients: ['flour', 'sugar'] },
+    });
+    const response = await request(app)
+      .patch(`/api/v1/vendor/products/${productId}/food-details`)
+      .set('Authorization', accessToken())
+      .send({
+        selling_unit: 'piece', unit_price: 250, quantity_increment: 2, minimum_quantity: 2,
+        is_daily_item: true, daily_status: 'available', daily_available_quantity: 12,
+        food_product_type: 'baked', ingredients: ['flour', 'sugar'],
+      });
+    expect(response.status).toBe(200);
+    expect(db.product.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: productId },
+      data: expect.objectContaining({
+        foodSellingUnit: 'piece', foodUnitPrice: 262.5, foodQuantityIncrement: 2,
+        foodMinimumQuantity: 2, foodProductType: 'baked',
+        foodMetadata: { ingredients: ['flour', 'sugar'] },
+      }),
+    }));
   });
 
   it('returns 404 for another seller product or promotion instead of allowing a cross-vendor write', async () => {

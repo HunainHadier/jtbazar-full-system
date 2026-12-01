@@ -83,6 +83,8 @@ export interface ProductDto {
   originalFoodUnitPrice?: number | null;
   foodQuantityIncrement?: number | null;
   foodMinimumQuantity?: number | null;
+  foodProductType?: string | null;
+  ingredients?: string[];
   isDailyItem?: boolean;
   dailyStatus?: string;
   dailyAvailableOn?: string | null;
@@ -230,6 +232,8 @@ async function mapProducts(rows: Array<{
   foodUnitPrice: unknown;
   foodQuantityIncrement: number | null;
   foodMinimumQuantity: number | null;
+  foodProductType: string | null;
+  foodMetadata: unknown;
   isDailyItem: boolean;
   dailyStatus: DailyStatus;
   dailyAvailableOn: Date | null;
@@ -291,6 +295,13 @@ async function mapProducts(rows: Array<{
       (row.dailyStatus !== DailyStatus.AVAILABLE || row.dailyAvailableQuantity <= 0);
     const paused = row.stockVerificationStatus === StockVerificationStatus.PAUSED;
     const specificationRows = jsonRecords(parseJson(row.specifications));
+    const metadata = parseJson(row.foodMetadata);
+    const foodMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? metadata as Record<string, unknown>
+      : {};
+    const ingredients = Array.isArray(foodMetadata.ingredients)
+      ? foodMetadata.ingredients.filter((item): item is string => typeof item === 'string')
+      : [];
     const specifications = specificationRows.flatMap((entry) => {
       const label = typeof entry.label === 'string' ? entry.label : entry.name;
       if (typeof label !== 'string' || typeof entry.value !== 'string') return [];
@@ -354,6 +365,8 @@ async function mapProducts(rows: Array<{
       originalFoodUnitPrice,
       foodQuantityIncrement: row.foodQuantityIncrement,
       foodMinimumQuantity: row.foodMinimumQuantity,
+      foodProductType: row.foodProductType,
+      ingredients,
       isDailyItem: row.isDailyItem,
       dailyStatus: row.dailyStatus.toLowerCase(),
       dailyAvailableOn: isoDate(row.dailyAvailableOn),

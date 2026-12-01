@@ -1,4 +1,5 @@
 import { writeFile } from 'node:fs/promises'
+import './loadBuildEnv.mjs'
 import { loadBackendCatalog } from './backendCatalog.mjs'
 
 const siteUrl = (process.env.VITE_SITE_URL || 'https://www.jt-bazar.com').replace(/\/$/, '')

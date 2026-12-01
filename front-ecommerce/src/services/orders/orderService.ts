@@ -60,6 +60,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<PlacedOrder> {
     delivery_location_name: input.deliveryLocationName,
     delivery_location_captured_at: input.deliveryLocationCapturedAt,
     ...(input.deliveryQuoteToken ? { delivery_quote_token: input.deliveryQuoteToken } : {}),
+    ...(input.couponCode ? { coupon_code: input.couponCode } : {}),
   })
   return {
     orderId: response.orderId,

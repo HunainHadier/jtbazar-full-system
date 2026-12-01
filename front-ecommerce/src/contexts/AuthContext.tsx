@@ -4,6 +4,7 @@ import type { AuthSession, AuthUser } from '../lib/authSession'
 import type { Database } from '../types/database'
 import { disableWebPush, enableWebPush } from '../services/notifications/webPush'
 import { isSafeAvatarUrl } from '../utils/avatarUrl'
+import { connectRealtime, disconnectRealtime } from '../lib/realtime'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
 
@@ -49,6 +50,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void restoreStoredSession().finally(() => { if (active) setLoading(false) })
     return () => { active = false; subscription.data.subscription.unsubscribe() }
   }, [])
+
+  useEffect(() => {
+    if (session?.access_token) connectRealtime()
+    else disconnectRealtime()
+    return () => disconnectRealtime()
+  }, [session?.access_token])
 
   useEffect(() => {
     const token = accessTokenRef.current

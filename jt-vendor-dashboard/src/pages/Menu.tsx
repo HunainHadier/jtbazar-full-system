@@ -6,7 +6,7 @@ import {
   createVendorProduct, finalizeVendorProductSubmission, getVendorCommissionPreview,
   listVendorCategories, listVendorInventory, listVendorProductDeletionRequests, listVendorProductImages, listVendorProductPrimaryImages,
   listVendorProductVariants, listVendorProducts, requestVendorProductDeletion,
-  saveVendorProductVariants, setProductVisibility, updateVendorProduct,
+  saveVendorProductVariants, setProductVisibility, setVendorFoodProductDetails, updateVendorProduct,
   uploadVendorProductImage, uploadVendorVariantImage,
   type VendorProduct, type VendorVariantInput,
 } from '../services/marketplaceApi'
@@ -67,6 +67,16 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
   const [seoDescription, setSeoDescription] = useState(String(product?.seo_description ?? ''))
   const [trackInventory, setTrackInventory] = useState(product?.track_inventory !== false)
   const [initialStock, setInitialStock] = useState('0')
+  const [foodUnit, setFoodUnit] = useState(String(product?.food_selling_unit ?? 'portion'))
+  const [foodUnitPrice, setFoodUnitPrice] = useState(String(product?.food_unit_price ?? product?.vendor_base_price ?? product?.price ?? ''))
+  const [foodQuantityIncrement, setFoodQuantityIncrement] = useState(String(product?.food_quantity_increment ?? 1))
+  const [foodMinimumQuantity, setFoodMinimumQuantity] = useState(String(product?.food_minimum_quantity ?? product?.daily_minimum_quantity ?? 1))
+  const [dailyItem, setDailyItem] = useState(Boolean(product?.is_daily_item))
+  const [dailyStatus, setDailyStatus] = useState(String(product?.daily_status ?? 'available'))
+  const [dailyQuantity, setDailyQuantity] = useState(String(product?.daily_available_quantity ?? 0))
+  const [foodType, setFoodType] = useState(String(product?.food_product_type ?? ''))
+  const [ingredients, setIngredients] = useState(Array.isArray(product?.food_metadata?.ingredients) ? product.food_metadata.ingredients.join('\n') : '')
+  const isFoodCategory = categories.some(category => category.id === categoryId && category.is_food_category)
   const [commission, setCommission] = useState<number | null>(null)
   const [commissionLoading, setCommissionLoading] = useState(false)
   const [commissionError, setCommissionError] = useState('')
@@ -159,6 +169,14 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
       setError('Please enter valid price, cost, discount, weight and stock values.')
       return
     }
+    if (isFoodCategory && (!foodUnit.trim() || !Number.isFinite(Number(foodUnitPrice)) || Number(foodUnitPrice) <= 0 ||
+      !Number.isInteger(Number(foodQuantityIncrement)) || Number(foodQuantityIncrement) < 1 ||
+      !Number.isInteger(Number(foodMinimumQuantity)) || Number(foodMinimumQuantity) < 1 ||
+      !Number.isInteger(Number(dailyQuantity)) || Number(dailyQuantity) < 0 ||
+      ingredients.split(/\r?\n/).filter((row: string) => row.trim()).length > 100)) {
+      setError('Enter a unit, valid food price and quantity rules. Ingredients can contain up to 100 lines.')
+      return
+    }
     if (imageCount < 1) { setError('Upload at least one product image before submitting.'); return }
     const keys = variants.map(row => row.option_label.trim().toLowerCase() + '::' + row.option_value.trim().toLowerCase())
     if (variants.some(row => !row.option_label.trim() || !row.option_value.trim() || !Number.isInteger(row.quantity) || row.quantity < 0 || (row.price_override !== null && (!Number.isFinite(row.price_override) || row.price_override < 0))) || new Set(keys).size !== keys.length) {
@@ -190,6 +208,20 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
         productId = await createVendorProduct({ ...input, track_inventory: trackInventory, initial_stock: Number(initialStock) })
         setCreatedProductId(productId)
       }
+      if (isFoodCategory) {
+        await setVendorFoodProductDetails({
+          productId,
+          sellingUnit: foodUnit.trim(),
+          unitPrice: Number(foodUnitPrice),
+          quantityIncrement: Number(foodQuantityIncrement),
+          minimumQuantity: Number(foodMinimumQuantity),
+          isDailyItem: dailyItem,
+          dailyStatus: dailyStatus as 'available' | 'not_today' | 'coming_soon',
+          dailyAvailableQuantity: Number(dailyQuantity),
+          foodProductType: foodType.trim() || null,
+          ingredients: ingredients.split(/\r?\n/).map((row: string) => row.trim()).filter(Boolean),
+        })
+      }
       const variantRows = await Promise.all(variants.map(async row => {
         const file = variantFiles[row.id ?? '']
         return file ? { ...row, image_url: await uploadVendorVariantImage(productId, file) } : row
@@ -204,15 +236,26 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
   }
 
   return <Card className="p-4 sm:p-5">
-    <div className="mb-4 flex items-start justify-between gap-3"><div><p className="text-[9px] font-semibold uppercase tracking-wider text-sage-700">Product catalogue</p><h2 className="mt-1 font-display text-lg font-semibold text-forest">{product ? 'Edit product' : 'Create product'}</h2><p className="mt-1 text-[10px] text-muted">Listing changes use the vendor-authorized JTBazar marketplace workflows.</p></div><Button variant="secondary" size="sm" onClick={onCancel}><X size={13}/> Close</Button></div>
+    <div className="mb-4 flex items-start justify-between gap-3"><div><p className="text-[9px] font-semibold uppercase tracking-wider text-sage-700">{isFoodCategory ? 'Food menu' : 'Product catalogue'}</p><h2 className="mt-1 font-display text-lg font-semibold text-forest">{product ? 'Edit product' : 'Create product'}</h2><p className="mt-1 text-[10px] text-muted">Listing changes use the vendor-authorized JTBazar marketplace workflows.</p></div><Button variant="secondary" size="sm" onClick={onCancel}><X size={13}/> Close</Button></div>
     {error ? <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-[10px] text-red-800"><AlertCircle size={13} className="mr-1 inline"/>{error}</div> : null}
     {loadingDetails ? <div className="flex items-center gap-2 py-8 text-xs text-muted"><LoaderCircle size={14} className="animate-spin"/> Loading saved images and variants…</div> : <form onSubmit={submit} className="space-y-4">
       <section><h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-forest">Product details</h3><div className="grid gap-3 sm:grid-cols-2">
         <label className="text-[10px] font-semibold text-muted sm:col-span-2">Product name *<input required minLength={2} maxLength={180} value={name} onChange={e=>{const v=e.target.value;setName(v);if(!slugManual)setSlug(slugify(v));if(!skuManual){const nextSku=codeFromName(v);setSku(nextSku);setVariants(rows=>autoFillVariantSkus(rows,nextSku))}}} onBlur={()=>{if(!slugManual&&!slug.trim())setSlug(slugify(name));if(!skuManual&&!sku.trim())setSku(codeFromName(name))}} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
         <label className="text-[10px] font-semibold text-muted">Product URL slug *<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={e=>{setSlugManual(true);setSlug(slugify(e.target.value))}} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/><span className="mt-1 block text-[9px] font-normal text-muted">Auto-created from the product name. Edit if needed.</span></label>
         <label className="text-[10px] font-semibold text-muted">SKU / Product code<input value={sku} onChange={e=>{const v=e.target.value;setSkuManual(true);setSku(v);setVariants(rows=>autoFillVariantSkus(rows,v))}} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/><span className="mt-1 block text-[9px] font-normal text-muted">Auto-created from the product name. Edit if needed.</span></label>
-        <label className="text-[10px] font-semibold text-muted sm:col-span-2">Category *<select required value={categoryId} onChange={e=>setCategoryId(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"><option value="">Select category</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className="text-[10px] font-semibold text-muted sm:col-span-2">Category *<select required value={categoryId} onChange={e=>setCategoryId(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"><option value="">Select category</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}{c.is_food_category ? ' · Food' : ''}</option>)}</select></label>
       </div></section>
+      {isFoodCategory ? <section className="rounded-xl border border-sage-200 bg-sage-50/50 p-3"><h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-forest">Food menu and daily availability</h3><div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-[10px] font-semibold text-muted">Selling unit *<input required maxLength={20} value={foodUnit} onChange={e=>setFoodUnit(e.target.value)} placeholder="portion, piece, kg" className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted">Price per unit (PKR) *<input required type="number" min="0.01" step="0.01" value={foodUnitPrice} onChange={e=>setFoodUnitPrice(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted">Minimum quantity *<input required type="number" min="1" step="1" value={foodMinimumQuantity} onChange={e=>setFoodMinimumQuantity(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted">Quantity increment *<input required type="number" min="1" step="1" value={foodQuantityIncrement} onChange={e=>setFoodQuantityIncrement(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted">Daily status<select value={dailyStatus} onChange={e=>setDailyStatus(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line bg-white px-3 text-xs text-ink"><option value="available">Available</option><option value="not_today">Not today</option><option value="coming_soon">Coming soon</option></select></label>
+        <label className="text-[10px] font-semibold text-muted">Available quantity today<input required type="number" min="0" step="1" value={dailyQuantity} onChange={e=>setDailyQuantity(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted sm:col-span-2">Food type<input maxLength={80} value={foodType} onChange={e=>setFoodType(e.target.value)} placeholder="Optional product type" className="mt-1 h-9 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
+        <label className="text-[10px] font-semibold text-muted sm:col-span-2">Ingredients<textarea rows={3} value={ingredients} onChange={e=>setIngredients(e.target.value)} placeholder="One ingredient per line" className="mt-1 w-full rounded-lg border border-line p-3 text-xs text-ink"/></label>
+        <label className="flex items-center gap-2 text-[10px] font-semibold text-ink sm:col-span-2"><input type="checkbox" checked={dailyItem} onChange={e=>setDailyItem(e.target.checked)}/> Include this item in today’s menu</label>
+      </div><p className="mt-2 text-[9px] text-muted">Customer ordering remains subject to backend category, price, stock and quantity validation.</p></section> : null}
       <section><h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-forest">Pricing and commission</h3><div className="grid gap-3 sm:grid-cols-2">
         <label className="text-[10px] font-semibold text-muted">Your base price (PKR) *<input required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
         <label className="text-[10px] font-semibold text-muted">Discount (%)<input type="number" min="0" max="100" step="0.01" value={discount} onChange={e=>setDiscount(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label>
@@ -250,7 +293,7 @@ function ProductEditor({ product, categories, onCancel, onSaved }: {
   </Card>
 }
 
-export function MenuPage() {
+export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
   const { user } = useVendorAuth()
   const [products,setProducts]=useState<VendorProduct[]>([])
   const [inventory,setInventory]=useState<InventoryRow[]>([])
@@ -281,11 +324,13 @@ export function MenuPage() {
     quiet?setRefreshing(true):setLoading(true);setError('')
     try{
       const [p,i,c,d]=await Promise.all([listVendorProducts(),listVendorInventory(),listVendorCategories(),listVendorProductDeletionRequests()])
-      setProducts(p);setInventory(i as InventoryRow[]);setCategories(c);setDeletionRequests(d)
-      setImages(await listVendorProductPrimaryImages(p.map(row=>String(row.id))))
+      const foodProducts = p.filter(row => c.some(category => category.id === row.category_id && category.is_food_category))
+      const visibleProducts = foodMode ? foodProducts : p
+      setProducts(visibleProducts);setInventory(i as InventoryRow[]);setCategories(c);setDeletionRequests(d)
+      setImages(await listVendorProductPrimaryImages(visibleProducts.map(row=>String(row.id))))
     }catch(cause){setError(cause instanceof Error?cause.message:'Your live product data could not be loaded.')}
     finally{setLoading(false);setRefreshing(false)}
-  },[user?.id])
+  },[user?.id,foodMode])
   useEffect(()=>{void load()},[load])
 
   const categoryNames=useMemo(()=>new Map(categories.map(c=>[c.id,c.name])),[categories])
@@ -367,7 +412,7 @@ export function MenuPage() {
   }
 
   return <div className="space-y-4">
-    <PageHeader eyebrow={<><Package size={12}/> Product catalogue</>} title="Your products, your business." description="Create and edit your own listings, manage variants, pricing, images and moderation requests using existing vendor-authorized marketplace workflows. Switch between list and card views at any time." actions={<><Button variant="secondary" onClick={()=>void load(true)} disabled={loading||refreshing}>{refreshing?<LoaderCircle size={13} className="animate-spin"/>:<RefreshCw size={13}/>} Refresh</Button><Button variant="primary" onClick={()=>{setEditing(null);setCreating(true)}}><Plus size={13}/> Add product</Button></>}/>
+    <PageHeader eyebrow={<><Package size={12}/> {foodMode ? 'Daily food menu' : 'Product catalogue'}</>} title={foodMode ? 'Your menu, available today.' : 'Your products, your business.'} description={foodMode ? 'Create food listings, manage portions and quantity rules, and set daily availability.' : 'Create and edit your own listings, manage variants, pricing, images and moderation requests using existing vendor-authorized marketplace workflows. Switch between list and card views at any time.'} actions={<><Button variant="secondary" onClick={()=>void load(true)} disabled={loading||refreshing}>{refreshing?<LoaderCircle size={13} className="animate-spin"/>:<RefreshCw size={13}/>} Refresh</Button><Button variant="primary" onClick={()=>{setEditing(null);setCreating(true)}}><Plus size={13}/> {foodMode ? 'Add menu item' : 'Add product'}</Button></>}/>
     {error?<Card className="border border-red-200 bg-red-50 p-3 text-[10px] text-red-800">{error}</Card>:null}
     {creating||editing?<ProductEditor key={editing?.id??'new'} product={editing} categories={categories} onCancel={()=>{setCreating(false);setEditing(null)}} onSaved={saveComplete}/>:<>
       <Card className="grid grid-cols-2 divide-x divide-y divide-line overflow-hidden sm:grid-cols-4 sm:divide-y-0">

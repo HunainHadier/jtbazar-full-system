@@ -14,6 +14,7 @@ import { InventoryPage } from './pages/Inventory'
 import { GuidePage } from './pages/Guide'
 import { SupportPage } from './pages/Support'
 import { SettingsPage } from './pages/Settings'
+import { EarningsPage } from './pages/Earnings'
 import { VendorLanguageProvider } from './context/VendorLanguageContext'
 
 function VendorAccessRoute() {
@@ -48,8 +49,9 @@ function VendorAccessRoute() {
           <Route element={<Layout />}>
             <Route index element={<OverviewPage />} />
             <Route path="orders" element={<OrdersPage />} />
-            <Route path="products" element={<MenuPage />} />
-            <Route path="menu" element={<Navigate to="/products" replace />} />
+            <Route path="earnings" element={<EarningsPage />} />
+            <Route path="products" element={['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase()) ? <Navigate to="/menu" replace /> : <MenuPage />} />
+            <Route path="menu" element={['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase()) ? <MenuPage foodMode /> : <Navigate to="/products" replace />} />
             <Route path="promotions" element={<PromotionsPage />} />
             <Route path="reviews" element={<ReviewsPage />} />
             <Route path="inventory" element={<InventoryPage />} />

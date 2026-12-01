@@ -102,6 +102,7 @@ const placeOrderSchema = z.object({
     delivery_lng: z.number().min(-180).max(180).nullable().optional(),
     delivery_location_name: z.string().trim().max(300).nullable().optional(),
     delivery_location_captured_at: z.string().max(40).nullable().optional(),
+    coupon_code: z.string().trim().max(80).nullable().optional(),
     // Legacy clients may echo the platform. Only website checkout is served by
     // this endpoint; other values are rejected with the original guard string.
     platform: z.enum(['website'], {

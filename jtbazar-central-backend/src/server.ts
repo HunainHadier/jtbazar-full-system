@@ -3,10 +3,12 @@ import { disconnectDatabase } from './config/database';
 import { env } from './config/env';
 import { logger } from './config/logger';
 import { startStorageCleanupWorker, stopStorageCleanupWorker } from './modules/storage/cleanup';
+import { createRealtimeServer, stopRealtimeServer } from './modules/realtime/server';
 
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
+  createRealtimeServer(server);
   logger.info('JTBazar backend started', {
     port: env.PORT,
     environment: env.NODE_ENV,
@@ -19,6 +21,7 @@ const server = app.listen(env.PORT, () => {
 function shutdown(signal: string): void {
   logger.info('Shutting down JTBazar backend', { signal });
   server.close(async () => {
+    await stopRealtimeServer();
     stopStorageCleanupWorker();
     await disconnectDatabase();
     process.exit(0);

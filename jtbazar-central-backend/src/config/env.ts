@@ -40,6 +40,8 @@ const envSchema = z.object({
   PROTECTED_USER_IDS: z.string().optional().default(''),
 
   CORS_ALLOWED_ORIGINS: z.string().default(''),
+  SOCKET_ALLOWED_ORIGINS: z.string().default(''),
+  REDIS_URL: z.string().optional().default(''),
 
   STORAGE_DRIVER: z.enum(['local', 'r2']).default('local'),
   LOCAL_STORAGE_DIR: z.string().default('./var/storage'),

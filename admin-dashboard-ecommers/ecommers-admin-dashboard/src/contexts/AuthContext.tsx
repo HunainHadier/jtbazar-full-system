@@ -9,6 +9,7 @@ import {
   verifyAdminPassword,
 } from '../lib/authService'
 import type { Database } from '../types/database'
+import { connectRealtime, disconnectRealtime } from '../lib/realtime'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
 
@@ -163,6 +164,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const securityLoading = Boolean(sessionReady && !profileLoading && session?.user && isAdmin && !mfaChecked)
   const loading = !sessionReady || profileLoading || securityLoading
   const mfaReady = mfaStatus?.mfaEnabled === true
+  const isAdminFullySignedIn = Boolean(
+    session?.user &&
+    isAdmin &&
+    passwordVerified &&
+    emailOtpVerified &&
+    aal2 &&
+    mfaReady,
+  )
+
+  useEffect(() => {
+    if (session?.access_token && isAdminFullySignedIn) connectRealtime()
+    else disconnectRealtime()
+    return () => disconnectRealtime()
+  }, [session?.access_token, isAdminFullySignedIn])
 
   const value = useMemo<AuthValue>(() => ({
     session,
@@ -177,14 +192,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     passwordVerified,
     emailOtpVerified,
     aal2,
-    isAdminFullySignedIn: Boolean(
-      session?.user &&
-      isAdmin &&
-      passwordVerified &&
-      emailOtpVerified &&
-      aal2 &&
-      mfaReady,
-    ),
+    isAdminFullySignedIn,
     signIn: async (email, password) => {
       clearPasswordProgress()
       setPasswordProgress(null)

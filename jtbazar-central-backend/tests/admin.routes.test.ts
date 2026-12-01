@@ -289,6 +289,28 @@ describe('Admin catalogue and merchandising', () => {
     });
   });
 
+  it('preserves vendor promotion placement when an admin edits the campaign', async () => {
+    db.promotion.findUnique.mockResolvedValueOnce({ sellerId });
+
+    const response = await request(app)
+      .patch(`/api/v1/admin/promotions/${productId}`)
+      .set('Authorization', token())
+      .send({
+        title: 'Vendor campaign',
+        description: 'Updated details',
+        display_position: 'shop_top',
+        status: 'approved',
+        is_platform_wide: true,
+      });
+
+    expect(response.status).toBe(200);
+    expect(db.promotion.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.not.objectContaining({
+        displayPosition: expect.anything(),
+      }),
+    }));
+  });
+
   it('validates promotion date order and records reviewer metadata', async () => {
     const invalid = await request(app)
       .post('/api/v1/admin/promotions')
@@ -313,6 +335,26 @@ describe('Admin catalogue and merchandising', () => {
 });
 
 describe('Admin seller, customer and case controls', () => {
+  it('filters the paged seller directory by validated business type', async () => {
+    db.sellerProfile.findMany.mockResolvedValueOnce([]);
+    db.sellerProfile.count.mockResolvedValueOnce(0);
+    const filtered = await request(app)
+      .get('/api/v1/admin/sellers?business_type=restaurant&page=0&page_size=12')
+      .set('Authorization', token());
+    expect(filtered.status).toBe(200);
+    expect(db.sellerProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ businessType: 'restaurant' }),
+      skip: 0,
+      take: 12,
+    }));
+
+    const invalid = await request(app)
+      .get('/api/v1/admin/sellers?business_type=unknown')
+      .set('Authorization', token());
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
   it('calls the protected-account guard before suspending a seller', async () => {
     const response = await request(app)
       .patch(`/api/v1/admin/sellers/${sellerId}/review`)
@@ -357,7 +399,9 @@ describe('Admin seller, customer and case controls', () => {
       caseKind: 'REFUND',
       status: 'APPROVED',
       evidence: [{ path: `${adminId}/proof.png` }],
-      orderItem: { id: itemId, deliveryStatus: 'DELIVERED', lineTotal: 100 },
+      order: { id: orderId, paymentStatus: 'PAID' },
+      buyer: { id: protectedCustomerId },
+      orderItem: { id: itemId, orderId, sellerId: null, deliveryStatus: 'DELIVERED', lineTotal: 100, quantity: 1, cancelledQuantity: 0 },
       refunds: [],
     });
     const response = await request(app)
@@ -365,7 +409,7 @@ describe('Admin seller, customer and case controls', () => {
       .set('Authorization', token())
       .send({ case_id: caseId, amount: 500, method: 'cash', note: 'Refund approved' });
     expect(response.status).toBe(400);
-    expect(response.body.error.message).toContain('exceeds the delivered item value');
+    expect(response.body.error.code).toBe('REFUND_EXCEEDS_ELIGIBLE_AMOUNT');
   });
 });
 

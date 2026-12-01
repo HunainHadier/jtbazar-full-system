@@ -402,7 +402,7 @@ async function createOrderFromInput(client: Tx, input: ManualOrderInput, key: st
         grossLineTotal: apiMoney(line.grossLineTotal),
         discountAmount: apiMoney(line.discount),
         lineTotal: apiMoney(line.lineTotal),
-        vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.grossLineTotal.div(line.quantity)) : null,
+        vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.vendorBaseUnitPrice) : null,
         commissionPercentSnapshot: line.sellerId ? apiMoney(line.commissionPercent) : null,
         commissionAmountSnapshot: line.sellerId ? apiMoney(line.commissionAmount) : null,
       },

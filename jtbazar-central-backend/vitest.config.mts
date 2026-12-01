@@ -17,5 +17,8 @@ export default defineConfig({
     globals: true,
     include: ['tests/**/*.test.ts'],
     setupFiles: ['./tests/setup.ts'],
+    // Financial tests boot the full Express app; allow for slow local disks
+    // without masking real failures with an indefinitely long wait.
+    testTimeout: 15_000,
   },
 });

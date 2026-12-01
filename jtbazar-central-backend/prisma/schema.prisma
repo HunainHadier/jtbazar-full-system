@@ -473,6 +473,14 @@ enum OutboxStatus {
   DEAD_LETTER
 }
 
+enum RealtimeEventStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  DEAD_LETTER
+}
+
 enum AuditAction {
   INSERT
   UPDATE
@@ -563,6 +571,7 @@ model User {
   vendorBannerRequestEvents    VendorBannerRequestEvent[] @relation("BannerRequestEventActor")
   heroesCreated                HomepageHero[]             @relation("HeroCreatedBy")
   campaignsCreated             ProductCampaign[]          @relation("CampaignCreatedBy")
+  couponRedemptions            CouponRedemption[]
   supportTickets               SupportTicket[]            @relation("SupportRequester")
   supportMessages              SupportMessage[]           @relation("SupportSender")
   reviews                      Review[]
@@ -1064,6 +1073,7 @@ model Order {
   events               OrderEvent[]
   stockReports         StockUnavailableReport[]
   platformTakeovers    PlatformTakeover[]
+  couponRedemption     CouponRedemption?
 
   @@unique([customerId, idempotencyKey])
   @@index([orderStatus])
@@ -1586,6 +1596,8 @@ model RefundRecord {
   createdById   String       @db.Char(36)
   completedById String?      @db.Char(36)
   completedAt   DateTime?    @db.DateTime(6)
+  idempotencyKey          String? @unique @db.VarChar(120)
+  idempotencyFingerprint  String? @db.Char(64)
   createdAt     DateTime     @default(now()) @db.DateTime(6)
   updatedAt     DateTime     @updatedAt @db.DateTime(6)
 
@@ -1609,6 +1621,8 @@ model SettlementBatch {
   adminNote   String           @db.VarChar(2000)
   status      SettlementStatus @default(PAID)
   createdById String           @db.Char(36)
+  idempotencyKey          String? @unique @db.VarChar(120)
+  idempotencyFingerprint  String? @db.Char(64)
   paidAt      DateTime         @default(now()) @db.DateTime(6)
   createdAt   DateTime         @default(now()) @db.DateTime(6)
 
@@ -1659,6 +1673,8 @@ model Promotion {
   priority             Int                @default(0)
   couponCode           String?            @db.VarChar(80)
   discountPercent      Decimal?           @db.Decimal(5, 2)
+  maxUses              Int?
+  perCustomerLimit     Int?
   startDate            DateTime?          @db.DateTime(6)
   endDate              DateTime?          @db.DateTime(6)
   targetPlatform       TargetPlatform     @default(BOTH)
@@ -1674,10 +1690,27 @@ model Promotion {
   reviewedBy     User?                @relation("PromotionReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
   linkedCampaign ProductCampaign?     @relation(fields: [linkedCampaignId], references: [id], onDelete: SetNull)
   bannerRequest  VendorBannerRequest? @relation("RequestResultPromotion")
+  couponRedemptions CouponRedemption[]
 
   @@index([status])
   @@index([displayPosition])
   @@index([linkedCampaignId])
+}
+
+model CouponRedemption {
+  id          String    @id @default(uuid()) @db.Char(36)
+  promotionId String    @db.Char(36)
+  userId      String    @db.Char(36)
+  orderId     String    @unique @db.Char(36)
+  discountAmount Decimal @db.Decimal(12, 2)
+  createdAt   DateTime  @default(now()) @db.DateTime(6)
+
+  promotion Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId])
+  @@index([promotionId, userId])
 }
 
 model HomepageHero {
@@ -1888,6 +1921,32 @@ model NotificationOutbox {
   recipient User? @relation("OutboxRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
 
   @@index([status, nextAttemptAt])
+}
+
+model RealtimeEvent {
+  id          String              @id @default(uuid()) @db.Char(36)
+  sequence    BigInt              @unique @default(autoincrement())
+  name        String              @db.VarChar(120)
+  dedupeKey   String              @unique @db.VarChar(500)
+  audience    NotificationAudience
+  userId      String?             @db.Char(36)
+  sellerId    String?             @db.Char(36)
+  orderId     String?             @db.Char(36)
+  suborderId  String?             @db.Char(36)
+  payload     Json
+  status      RealtimeEventStatus @default(PENDING)
+  attempts    Int                 @default(0)
+  nextAttemptAt DateTime          @default(now()) @db.DateTime(6)
+  deliveredAt DateTime?           @db.DateTime(6)
+  lastError   String?             @db.VarChar(1000)
+  createdAt   DateTime            @default(now()) @db.DateTime(6)
+  updatedAt   DateTime            @updatedAt @db.DateTime(6)
+
+  @@index([status, nextAttemptAt, sequence])
+  @@index([audience, userId, sequence])
+  @@index([audience, sellerId, sequence])
+  @@index([orderId, sequence])
+  @@index([createdAt])
 }
 
 model AuditLog {

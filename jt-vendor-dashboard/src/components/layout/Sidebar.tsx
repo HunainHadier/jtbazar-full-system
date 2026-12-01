@@ -43,7 +43,14 @@ export function Sidebar({
   const { t } = useVendorLanguage()
   const shopName = seller?.shop_name || 'Your store'
   const businessType = businessTypeLabel(seller?.business_type)
+  const foodBusiness = ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase())
   const isOpen = seller?.shop_is_open !== false
+  const visibleSections = navSections.map(section => ({
+    ...section,
+    items: section.items.filter(item => foodBusiness
+      ? item.to !== '/products' && item.to !== '/inventory'
+      : item.to !== '/menu'),
+  })).filter(section => section.items.length > 0)
 
   return (
     <aside
@@ -86,7 +93,7 @@ export function Sidebar({
       </Link>
 
       <nav className="relative mt-6 flex-1">
-        {navSections.map((section) => (
+        {visibleSections.map((section) => (
           <div key={t(section.label)} className="mb-5">
             <p className="mb-1.5 px-3 text-[8.5px] font-semibold uppercase tracking-[0.18em] text-[#74836E]">
               {t(section.label)}

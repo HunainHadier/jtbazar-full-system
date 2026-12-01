@@ -11,6 +11,7 @@ import healthRoutes from './health.routes';
 import ordersRoutes from './orders.routes';
 import reviewsRoutes from './reviews.routes';
 import vendorRoutes from './vendor.routes';
+import realtimeRoutes from './realtime.routes';
 
 const router = Router();
 
@@ -24,6 +25,7 @@ router.use('/health', healthRoutes);
 router.use('/orders', ordersRoutes);
 router.use('/reviews', reviewsRoutes);
 router.use('/vendor', vendorRoutes);
+router.use('/realtime', realtimeRoutes);
 router.get('/openapi.json', (_req, res) => res.json(openApiDocument));
 router.use(
   '/docs',

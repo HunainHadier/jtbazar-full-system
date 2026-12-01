@@ -26,6 +26,7 @@ import {
 import { ApiError } from '../../middleware/errorHandler';
 import { priceLines, reserveStock } from '../checkout/checkout.service';
 import { apiMoney, decimal, money, sumMoney } from '../checkout/money';
+import { enqueueRealtimeEvent } from '../realtime/events';
 
 export type Tx = Prisma.TransactionClient;
 
@@ -585,6 +586,46 @@ export async function transitionSuborder(
     idempotencyKey: input.idempotencyKey,
   });
   await deriveParentStatus(tx, suborder.orderId, input.actor, 'Derived from updated Suborder status', input.idempotencyKey);
+  const order = await tx.order.findUnique({ where: { id: suborder.orderId }, select: { customerId: true } });
+  const customerEventName = input.target === VendorFulfillmentStatus.PROCESSING
+    ? 'order.processing'
+    : input.target === VendorFulfillmentStatus.READY_FOR_DISPATCH
+      ? 'order.ready'
+      : input.target === VendorFulfillmentStatus.SHIPPED
+        ? 'order.shipped'
+        : input.target === VendorFulfillmentStatus.DELIVERED
+          ? 'order.delivered'
+          : 'order.confirmed';
+  if (order?.customerId) {
+    await enqueueRealtimeEvent(tx, {
+      name: customerEventName,
+      dedupeKey: `realtime:${customerEventName}:${suborder.id}:${input.target}`,
+      audience: NotificationAudience.CUSTOMER,
+      userId: order.customerId,
+      orderId: suborder.orderId,
+      suborderId: suborder.id,
+      payload: { order_id: suborder.orderId, suborder_id: suborder.id, status: input.target.toLowerCase() },
+    });
+  }
+  await enqueueRealtimeEvent(tx, {
+    name: 'admin.vendor.order.updated',
+    dedupeKey: `realtime:admin.vendor.order.updated:${suborder.id}:${input.target}`,
+    audience: NotificationAudience.ADMIN,
+    orderId: suborder.orderId,
+    suborderId: suborder.id,
+    payload: { order_id: suborder.orderId, suborder_id: suborder.id, status: input.target.toLowerCase() },
+  });
+  if (suborder.sellerId) {
+    await enqueueRealtimeEvent(tx, {
+      name: 'vendor.order.updated',
+      dedupeKey: `realtime:vendor.order.updated:${suborder.id}:${input.target}`,
+      audience: NotificationAudience.VENDOR,
+      sellerId: suborder.sellerId,
+      orderId: suborder.orderId,
+      suborderId: suborder.id,
+      payload: { order_id: suborder.orderId, suborder_id: suborder.id, status: input.target.toLowerCase() },
+    });
+  }
   return updated;
 }
 
@@ -805,6 +846,35 @@ export async function recordFulfillmentAcceptance(
       '/admin/orders',
     );
   }
+  const order = await tx.order.findUnique({ where: { id: suborder.orderId }, select: { customerId: true } });
+  if (order?.customerId) {
+    await enqueueRealtimeEvent(tx, {
+      name: accepted ? 'order.accepted' : 'order.cancelled',
+      dedupeKey: `realtime:fulfilment:${accepted ? 'accepted' : 'declined'}:${suborder.id}:${input.idempotencyKey ?? 'default'}`,
+      audience: NotificationAudience.CUSTOMER,
+      userId: order.customerId,
+      orderId: suborder.orderId,
+      suborderId: suborder.id,
+      payload: { order_id: suborder.orderId, suborder_id: suborder.id, outcome: accepted ? 'accepted' : 'rejected' },
+    });
+  }
+  await enqueueRealtimeEvent(tx, {
+    name: accepted ? 'vendor.order.accepted' : 'vendor.order.rejected',
+    dedupeKey: `realtime:vendor:${accepted ? 'accepted' : 'rejected'}:${suborder.id}:${input.idempotencyKey ?? 'default'}`,
+    audience: suborder.sellerId ? NotificationAudience.VENDOR : NotificationAudience.ADMIN,
+    sellerId: suborder.sellerId,
+    orderId: suborder.orderId,
+    suborderId: suborder.id,
+    payload: { order_id: suborder.orderId, suborder_id: suborder.id, outcome: accepted ? 'accepted' : 'rejected' },
+  });
+  await enqueueRealtimeEvent(tx, {
+    name: 'admin.vendor.order.updated',
+    dedupeKey: `realtime:admin.vendor:${accepted ? 'accepted' : 'rejected'}:${suborder.id}:${input.idempotencyKey ?? 'default'}`,
+    audience: NotificationAudience.ADMIN,
+    orderId: suborder.orderId,
+    suborderId: suborder.id,
+    payload: { order_id: suborder.orderId, suborder_id: suborder.id, outcome: accepted ? 'accepted' : 'rejected' },
+  });
   return { suborder: updated, replayed: false };
 }
 

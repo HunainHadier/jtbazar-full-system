@@ -134,7 +134,6 @@ function LegacyOrdersPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
-  useEffect(() => { void load() }, [load])
 
   const groups = useMemo(() => groupOrders(orders), [orders])
 
@@ -399,7 +398,8 @@ function groupSuborders(rows: VendorSuborder[]): SuborderGroup[] {
 }
 
 function SuborderOrdersView() {
-  const { user } = useVendorAuth()
+  const { user, seller } = useVendorAuth()
+  const foodBusiness = ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase())
   const { pushToast } = useApp()
   const [suborders, setSuborders] = useState<VendorSuborder[]>([])
   const [total, setTotal] = useState(0)
@@ -409,7 +409,7 @@ function SuborderOrdersView() {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [status, setStatus] = useState<string>('all')
-  const [workflow, setWorkflow] = useState<VendorSuborderWorkflow | 'all'>('all')
+  const [workflow, setWorkflow] = useState<VendorSuborderWorkflow | 'all'>(foodBusiness ? 'food' : 'all')
   const [page, setPage] = useState(0)
   const [busySuborderId, setBusySuborderId] = useState<string | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
@@ -463,6 +463,24 @@ function SuborderOrdersView() {
   }, [search])
 
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (!user) return
+    let timer: number | null = null
+    const onRealtime = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string }>).detail
+      if (!detail?.name?.startsWith('vendor.order.') && !detail?.name?.startsWith('vendor.refund.')) return
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        void load(true)
+        if (detailId) void getVendorSuborder(detailId).then(setDetail).catch(() => undefined)
+      }, 150)
+    }
+    window.addEventListener('jtbazar-vendor-realtime', onRealtime)
+    return () => {
+      window.removeEventListener('jtbazar-vendor-realtime', onRealtime)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [user?.id, load, detailId])
 
   const openDetails = (suborderId: string) => {
     setDetailId(suborderId)
@@ -584,7 +602,7 @@ function SuborderOrdersView() {
       <PageHeader
         eyebrow={<><ShoppingBag size={12} /> Marketplace orders</>}
         title="Orders from your customers."
-        description="Suborders show only records your seller account is authorized to access. Food and commerce items share the same guarded fulfilment steps; JTBazar handles collection and delivery."
+        description={foodBusiness ? 'Food orders show your own food-category suborders. Accept or decline each order, start preparation, and mark it ready for JTBazar collection.' : 'Suborders show only records your seller account is authorized to access. Accept or decline orders, process them, then hand them to JTBazar for collection and delivery.'}
         actions={<Button variant="secondary" onClick={() => void load(true)} disabled={loading || refreshing}>
           {refreshing ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />} Refresh
         </Button>}
@@ -610,12 +628,12 @@ function SuborderOrdersView() {
               {SUBORDER_STATUS_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
           </label>
-          <label className="sm:w-44">
+          {!foodBusiness ? <label className="sm:w-44">
             <span className="mb-1 block text-[9px] font-semibold uppercase tracking-wider text-muted">Workflow</span>
             <select value={workflow} onChange={e => { setWorkflow(e.target.value as VendorSuborderWorkflow | 'all'); setPage(0) }} className="h-9 w-full rounded-lg border border-line bg-white px-3 text-[11px] font-semibold text-[#62695F]" aria-label="Filter suborders by workflow">
               {WORKFLOW_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>
-          </label>
+          </label> : null}
         </div>
       </Card>
       <Card className="overflow-hidden">
@@ -665,11 +683,11 @@ function SuborderOrdersView() {
                                 <Button size="sm" variant="outline" disabled={busy} onClick={() => void runAction(suborder, 'decline')}>Decline</Button>
                               ) : null}
                               {actions.includes('processing') ? (
-                                <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAction(suborder, 'processing')}>Start processing</Button>
+                                <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAction(suborder, 'processing')}>{suborder.workflow === 'food' ? 'Start preparation' : 'Start processing'}</Button>
                               ) : null}
                               {actions.includes('ready') ? (
                                 <Button size="sm" variant="primary" disabled={busy} onClick={() => void runAction(suborder, 'ready')}>
-                                  {busy ? <LoaderCircle size={12} className="animate-spin" /> : <CheckCircle2 size={12} />} Ready for dispatch
+                                  {busy ? <LoaderCircle size={12} className="animate-spin" /> : <CheckCircle2 size={12} />} {suborder.workflow === 'food' ? 'Ready for pickup' : 'Ready for dispatch'}
                                 </Button>
                               ) : null}
                             </div>

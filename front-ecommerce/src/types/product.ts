@@ -31,6 +31,8 @@ export interface Product {
   originalFoodUnitPrice?: number | null
   foodQuantityIncrement?: number | null
   foodMinimumQuantity?: number | null
+  foodProductType?: string | null
+  ingredients?: string[]
   isDailyItem?: boolean
   dailyStatus?: 'available' | 'not_today' | 'coming_soon'
   dailyAvailableOn?: string | null

@@ -90,6 +90,11 @@ const checkoutErrorMessages: Record<string, string> = {
   DELIVERY_QUOTE_INVALID: 'The delivery quote could not be verified. Confirm your location again.',
   DELIVERY_CONFIG_CHANGED: 'Delivery charges changed. Confirm your location to review the new fee.',
   DELIVERY_UNAVAILABLE: 'Delivery is not available for this location. Move the pin or enter another address.',
+  COUPON_INVALID: 'This coupon code is invalid or is not available.',
+  COUPON_EXPIRED: 'This coupon has expired.',
+  COUPON_NOT_APPLICABLE: 'This coupon does not apply to the items in your cart.',
+  COUPON_LIMIT_REACHED: 'This coupon has reached its usage limit.',
+  COUPON_CUSTOMER_LIMIT_REACHED: 'You have already used this coupon the allowed number of times.',
 }
 
 function newCheckoutKey() {
@@ -109,6 +114,7 @@ function checkoutKeySignature(input: {
   deliveryLng: number | null
   deliveryLocationName: string | null
   deliveryLocationCapturedAt: string | null
+  couponCode: string | null
 }) {
   return JSON.stringify(input)
 }
@@ -180,6 +186,7 @@ export function CheckoutPage() {
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null)
   const [deliveryQuoteLoading, setDeliveryQuoteLoading] = useState(false)
   const [quoteVersion, setQuoteVersion] = useState(0)
+  const [couponCode, setCouponCode] = useState('')
   const selectedSavedAddress = addresses.find((address) => address.id === selectedAddressId) ?? null
   const fallbackIdempotencyKey = useRef(newCheckoutKey())
   const submittingRef = useRef(false)
@@ -509,6 +516,7 @@ export function CheckoutPage() {
         deliveryLng,
         deliveryLocationName,
         deliveryLocationCapturedAt,
+        couponCode: couponCode.trim() || null,
       })
       const idempotencyKey = checkoutIdempotencyKey(userId, signature, fallbackIdempotencyKey.current)
 
@@ -527,6 +535,7 @@ export function CheckoutPage() {
         deliveryLocationName,
         deliveryLocationCapturedAt,
         deliveryQuoteToken: deliveryQuote?.token ?? null,
+        couponCode: couponCode.trim() || null,
       })
 
       if (saveAddress) {
@@ -648,6 +657,11 @@ export function CheckoutPage() {
 
         {!settings.codEnabled && <p className="field-error"><AlertCircle size={15} /> {t('Cash on delivery is currently unavailable. Please contact support before ordering.')}</p>}
         {tooManyLines && <p className="field-error" role="alert"><AlertCircle size={15} /> {t('Your cart has more than 50 product lines. Remove some items before placing your order.')}</p>}
+
+        <div className="form-field">
+          <label htmlFor="coupon-code">{t('Coupon code')}</label>
+          <input id="coupon-code" value={couponCode} onChange={(event) => setCouponCode(event.target.value.toUpperCase())} maxLength={80} placeholder="JTB..." />
+        </div>
 
         <button className="button button--dark button--full checkout-submit" type="submit" disabled={submitting || !linesAvailable || !settings.codEnabled || tooManyLines}>
           {t(submitting ? 'Placing order…' : 'Place order · Cash on delivery')} <ArrowRight size={16} />

@@ -4,7 +4,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { Archive, ArrowLeft, BarChart3, Bell, Boxes, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, Edit2, Film, FolderTree, Eye, EyeOff, Image as ImageIcon, Info, LayoutDashboard, LoaderCircle, LogOut, MapPin, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, MessageSquare, Package, PackageCheck, Plus, Printer, RefreshCw, Search, Send, Settings, ShieldAlert, Star, Store, Tag, Trash2, Truck, Users, Volume2, VolumeX, Wallet, X, Megaphone } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
-import { adjustInventory, adjustInventoryBatch, decideMarketplaceCase, deleteAdminHero, deleteAdminPromotion, deleteProductVariant, getAdminOrderDetail, getAdminProductEditor, getAdminStoreSettings, getAdminFoodDeliverySettings, getAdminCommissionSettings, getAdminSummary, getVendorDocumentSignedUrl, listAdminCategories, listAdminAuditLogsPage, listAdminPromotionsPage, listAdminHeroesPage, listSellerApplicationsPage, listAdminCategoriesPage, listAdminAccountSuspensions, listAdminCustomers, listAdminInventory, listAdminNotifications, listAdminOrders, listAdminOrderVendors, listAdminVendorPickups, markAdminVendorPickedUp, listAdminProducts, listAdminProductsPage, listAdminVendorDirectoryPage, listAdminCustomerReviews, setAdminCustomerReviewStatus, listAdminSupportTickets, listAdminSellerSupportMessages, sendAdminSellerSupportMessage, listAdminCustomerSupportMessages, sendAdminCustomerSupportMessage, listMarketplaceCases, listAdminRefundRecordsPage, listAdminVendorSettlementBalances, listAdminVendorSettlementCandidates, listAdminVendorSettlementBatchesPage, listAdminVendorSettlementItemsPage, recordAdminCaseRefund, updateAdminRefundStatus, createAdminVendorSettlement, countAdminUnreadNotifications, markAdminNotificationRead, markAllAdminNotificationsRead, sendAdminPushTest, sendAdminManualNotification, sendAdminProductBroadcast, listAdminPushRecipients, moderateProduct, deleteAdminProductImage, deleteAdminProductPermanently, deleteAdminProductDeletionRequest, listAdminProductDeletionRequests, reviewAdminProductDeletion, reviewSellerApplication, setAdminVendorLock, setAdminVendorCommissionEnabled, setAdminVendorProductPublishingPermission, setAdminSupportTicketStatus, saveAdminHero, saveAdminPromotion, reviewAdminPromotion, saveCategory, saveProduct, saveProductVariant, saveAdminProductInventory, setAdminAccountSuspension, updateAdminStoreSettings, updateAdminFoodDeliverySettings, updateAdminCommissionSettings, getAdminDeliveryPricingSettings, updateAdminDeliveryPricingSettings, updateAdminSupportTicket, saveDeliveryCollection, addOrderNote, rejectAdminOrder, findCustomerDeliveryOrders, confirmOrdersWithDeliveryBatch, createFollowupDeliveryBatch, listOrderDeliveryBatches, setAdminRefundMethod, updateProductStatus, updateProductsHotDeal, setAdminProductFeatured, uploadAdditionalProductImage, uploadPublicMedia, type AdminCaseDetail, type AdminCategory, type AdminCustomerReview, type AdminAccountSuspension, type AdminCustomer, type AdminHero, type AdminInventory, type AdminNotification, type AdminOrder, type AdminOrderVendor, type AdminProduct, type AdminProductDeletionRequest, type AdminPromotion, type AdminSeller, type AdminStoreSettings, type AdminFoodDeliverySettings, type AdminCommissionSettings, type AdminDeliveryPricingSettings, type AdminSummary, type AdminSupportInboxTicket, type AdminSupportChatMessage, type AdminVariant, type AdminRefundRecord, type AdminSettlementBalance, type AdminSettlementCandidate, type AdminSettlementBatch, type AdminSettlementLedgerItem } from '../services/admin/adminService'
+import { adjustInventory, adjustInventoryBatch, decideMarketplaceCase, deleteAdminHero, deleteAdminPromotion, deleteProductVariant, getAdminOrderDetail, getAdminProductEditor, getAdminStoreSettings, getAdminFoodDeliverySettings, getAdminCommissionSettings, getAdminSummary, getVendorDocumentSignedUrl, listAdminCategories, listAdminAuditLogsPage, listAdminPromotionsPage, listAdminHeroesPage, listSellerApplicationsPage, listAdminCategoriesPage, listAdminAccountSuspensions, listAdminCustomers, listAdminInventory, listAdminNotifications, listAdminOrders, listAdminOrderVendors, listAdminVendorPickups, markAdminVendorPickedUp, listAdminProducts, listAdminProductsPage, listAdminVendorDirectoryPage, listAdminCustomerReviews, setAdminCustomerReviewStatus, listAdminSupportTickets, listAdminSellerSupportMessages, sendAdminSellerSupportMessage, listAdminCustomerSupportMessages, sendAdminCustomerSupportMessage, listMarketplaceCases, listAdminRefundRecordsPage, listAdminRefundEligibleItemsPage, getAdminRefundDetail, getAdminRefundHistory, listAdminVendorSettlementBalances, listAdminVendorSettlementCandidates, listAdminVendorSettlementBatchesPage, listAdminVendorSettlementItemsPage, getAdminSettlementDetail, getAdminSettlementHistory, recordAdminCaseRefund, updateAdminRefundStatus, createAdminVendorSettlement, countAdminUnreadNotifications, markAdminNotificationRead, markAllAdminNotificationsRead, sendAdminPushTest, sendAdminManualNotification, sendAdminProductBroadcast, listAdminPushRecipients, moderateProduct, deleteAdminProductImage, deleteAdminProductPermanently, deleteAdminProductDeletionRequest, listAdminProductDeletionRequests, reviewAdminProductDeletion, reviewSellerApplication, setAdminVendorLock, setAdminVendorCommissionEnabled, setAdminVendorProductPublishingPermission, setAdminSupportTicketStatus, saveAdminHero, saveAdminPromotion, reviewAdminPromotion, saveCategory, saveProduct, saveProductVariant, saveAdminProductInventory, setAdminAccountSuspension, updateAdminStoreSettings, updateAdminFoodDeliverySettings, updateAdminCommissionSettings, getAdminDeliveryPricingSettings, updateAdminDeliveryPricingSettings, updateAdminSupportTicket, saveDeliveryCollection, addOrderNote, rejectAdminOrder, findCustomerDeliveryOrders, confirmOrdersWithDeliveryBatch, createFollowupDeliveryBatch, listOrderDeliveryBatches, setAdminRefundMethod, updateProductStatus, updateProductsHotDeal, setAdminProductFeatured, uploadAdditionalProductImage, uploadPublicMedia, type AdminCaseDetail, type AdminCategory, type AdminCustomerReview, type AdminAccountSuspension, type AdminCustomer, type AdminHero, type AdminInventory, type AdminNotification, type AdminOrder, type AdminOrderVendor, type AdminProduct, type AdminProductDeletionRequest, type AdminPromotion, type AdminSeller, type AdminStoreSettings, type AdminFoodDeliverySettings, type AdminCommissionSettings, type AdminDeliveryPricingSettings, type AdminSummary, type AdminSupportInboxTicket, type AdminSupportChatMessage, type AdminVariant, type AdminRefundRecord, type AdminRefundEligibleItem, type AdminFinanceAuditEvent, type AdminSettlementBalance, type AdminSettlementCandidate, type AdminSettlementBatch, type AdminSettlementLedgerItem } from '../services/admin/adminService'
 import type { Database } from '../types/database'
 import { countAdminOrdersByWorkflow, getAdminMarketingOverview, listAdminVendorBannerRequests, reviewAdminVendorBannerRequest, type AdminVendorBannerRequest } from '../services/admin/adminService'
 import { acceptAdminPlatformSuborder, allowedOrderTransitions, allowedSuborderTransitions, cancelAdminOrderItem, clearAdminOrderItemStockUnavailable, closeAdminStockReport, consolidateAdminOrder, createAdminIdempotencyKey, createAdminPlatformTakeover, declineAdminPlatformSuborder, getAdminOrderManagement, getAdminTakeoverQuote, markAdminOrderItemStockUnavailable, normalizeOrderStatus, recordAdminCustomerConfirmation, reviewAdminCancellationRequest, transitionAdminOrder, transitionAdminSuborder, type AdminOrderManagement } from '../services/admin/adminService'
@@ -2576,6 +2576,7 @@ function Sellers() {
   const [pageSize, setPageSize] = useState(12)
   const [total, setTotal] = useState(0)
   const [status, setStatus] = useState('all')
+  const [businessType, setBusinessType] = useState('all')
   const [error, setError] = useState<string | null>(null)
   const [detailsTarget, setDetailsTarget] = useState<AdminSeller | null>(null)
   const [detailsTab, setDetailsTab] = useState<'overview' | 'documents' | 'location'>('overview')
@@ -2596,9 +2597,9 @@ function Sellers() {
   const publishingInFlightRef = useRef<Set<string>>(new Set())
   const load = () => {
     setError(null)
-    void listSellerApplicationsPage(status, search, page, pageSize).then((result) => { setItems(result.items); setTotal(result.count) }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Seller applications could not be loaded.'))
+    void listSellerApplicationsPage(status, search, page, pageSize, businessType).then((result) => { setItems(result.items); setTotal(result.count) }).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Seller applications could not be loaded.'))
   }
-  useEffect(load, [status, search, page, pageSize])
+  useEffect(load, [status, search, page, pageSize, businessType])
   useAutoRefresh(load)
 
   async function review(item: AdminSeller, next: AdminSeller['status'], reviewReason?: string) {
@@ -2722,7 +2723,7 @@ function Sellers() {
   return <section className="admin-content">
     <div className="admin-page-heading">
       <div><p className="admin-kicker">Vendor marketplace</p><h2>Sellers</h2><p className="admin-copy">Review vendor applications, verification documents and account permissions before approval.</p></div>
-      <label className="admin-search"><Search size={16}/><input aria-label="Search sellers" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} placeholder="Search shop, email or phone"/></label><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0) }}>
+      <label className="admin-search"><Search size={16}/><input aria-label="Search sellers" value={search} onChange={(event) => { setSearch(event.target.value); setPage(0) }} placeholder="Search shop, email or phone"/></label><select aria-label="Filter vendors by business type" value={businessType} onChange={(event) => { setBusinessType(event.target.value); setPage(0) }}><option value="all">All business types</option><option value="restaurant">Restaurant / Food</option><option value="bakery">Bakery</option><option value="cafe">Cafe</option><option value="grocery_store">Grocery</option><option value="retail_store">E-commerce / Retail</option><option value="individual_seller">Individual seller</option></select><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0) }}>
         <option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="suspended">Suspended</option><option value="all">All</option>
       </select>
     </div>
@@ -3402,7 +3403,9 @@ function Promotions() {
     ? editingPromo.display_position
     : null
   const placementOptions = isVendorPromotion(editingPromo)
-    ? vendorPlacements
+    ? legacyVendorPlacement
+      ? [...vendorPlacements, legacyVendorPlacement]
+      : vendorPlacements
     : [...new Set([...platformPlacements, ...(editingPromo ? [editingPromo.display_position] : [])])]
 
   const load = (quiet = false) => {
@@ -3445,11 +3448,13 @@ function Promotions() {
         // placement model. Only ordinary details may be edited here; approval
         // and rejection go through reviewAdminPromotion below.
         const nextPlacement = String(data.get('display_position') ?? editingPromo.display_position)
-        if (!vendorPlacements.includes(nextPlacement)) throw new Error('Choose one of the three approved vendor shop placements.')
+        if (!legacyVendorPlacement && !vendorPlacements.includes(nextPlacement)) {
+          throw new Error('Choose one of the three approved vendor shop placements.')
+        }
         await saveAdminPromotion({
           ...common,
           seller_id: editingPromo.seller_id,
-          display_position: nextPlacement,
+          ...(!legacyVendorPlacement ? { display_position: nextPlacement } : {}),
           is_platform_wide: false,
           campaign_type: editingPromo.campaign_type,
           target_platform: editingPromo.target_platform,
@@ -3459,7 +3464,7 @@ function Promotions() {
           linked_campaign_id: editingPromo.linked_campaign_id ?? null,
         }, editingPromo.id)
         push(legacyVendorPlacement
-          ? `Vendor campaign saved. Legacy placement “${legacyVendorPlacement}” was repaired to Vendor shop — top.`
+          ? `Vendor campaign saved. Legacy placement “${legacyVendorPlacement}” was preserved; no unverified placement change was made.`
           : 'Vendor campaign details saved. Its review status and placement model are unchanged.')
       } else {
         await saveAdminPromotion({
@@ -3565,11 +3570,11 @@ function Promotions() {
             </label>
             <label>
               Display position
-              <select name="display_position" defaultValue={legacyVendorPlacement ? 'shop_top' : (editingPromo?.display_position ?? (isVendorPromotion(editingPromo) ? 'shop_top' : 'hero_banner'))}>
+              <select name="display_position" disabled={Boolean(legacyVendorPlacement)} defaultValue={legacyVendorPlacement ?? (editingPromo?.display_position ?? (isVendorPromotion(editingPromo) ? 'shop_top' : 'hero_banner'))}>
                 {placementOptions.map((value) => <option key={value} value={value}>{placementLabel(value)}</option>)}
               </select>
               <small>{isVendorPromotion(editingPromo) ? 'Vendor campaigns can only use one of the three approved shop positions.' : 'Choose the single storefront position for this platform campaign.'}</small>
-              {legacyVendorPlacement && <p className="admin-callout">Saved placement “{legacyVendorPlacement}” is not a supported shop position. The website now shows it at the top; saving this form will repair it to “Vendor shop — top”.</p>}
+              {legacyVendorPlacement && <p className="admin-callout">Saved placement “{legacyVendorPlacement}” is a legacy value. It is preserved until the original vendor placement is confirmed.</p>}
             </label>
             <label>
               Campaign type
@@ -3975,100 +3980,285 @@ function Heroes() {
 
 function Finance() {
   const { push } = useToast()
-  const [activeTab, setActiveTab] = useState<'refund' | 'balances' | 'payouts' | 'items' | 'history'>('refund')
+  const [activeTab, setActiveTab] = useState<'eligible' | 'refund' | 'balances' | 'payouts' | 'items' | 'history'>('eligible')
+  const [pageSize] = useState(12)
+
+  const [eligibleItems, setEligibleItems] = useState<AdminRefundEligibleItem[]>([])
+  const [eligiblePage, setEligiblePage] = useState(0)
+  const [eligibleCount, setEligibleCount] = useState(0)
+  const [eligibleStatus, setEligibleStatus] = useState('all')
+  const [eligibleSearch, setEligibleSearch] = useState('')
+  const [selectedEligibleId, setSelectedEligibleId] = useState<string | null>(null)
+  const [eligibleLoading, setEligibleLoading] = useState(true)
+  const [eligibleError, setEligibleError] = useState<string | null>(null)
+
   const [balances, setBalances] = useState<AdminSettlementBalance[]>([])
   const [sellerId, setSellerId] = useState('')
   const [candidates, setCandidates] = useState<AdminSettlementCandidate[]>([])
   const [candidatePage, setCandidatePage] = useState(0)
   const [candidateCount, setCandidateCount] = useState(0)
   const [selectedItems, setSelectedItems] = useState<string[]>([])
+  const [balancesLoading, setBalancesLoading] = useState(true)
+  const [balancesError, setBalancesError] = useState<string | null>(null)
+  const [candidatesLoading, setCandidatesLoading] = useState(false)
+  const [candidatesError, setCandidatesError] = useState<string | null>(null)
+
   const [refunds, setRefunds] = useState<AdminRefundRecord[]>([])
-  const [payouts, setPayouts] = useState<AdminSettlementBatch[]>([])
-  const [ledgerItems, setLedgerItems] = useState<AdminSettlementLedgerItem[]>([])
-  const [ledgerPage, setLedgerPage] = useState(0)
-  const [ledgerCount, setLedgerCount] = useState(0)
-  const [payoutPage, setPayoutPage] = useState(0)
-  const [payoutCount, setPayoutCount] = useState(0)
   const [refundStatus, setRefundStatus] = useState('all')
   const [refundPage, setRefundPage] = useState(0)
   const [refundCount, setRefundCount] = useState(0)
+  const [refundsLoading, setRefundsLoading] = useState(true)
+  const [refundsError, setRefundsError] = useState<string | null>(null)
   const [caseId, setCaseId] = useState('')
   const [refundAmount, setRefundAmount] = useState('')
   const [refundMethod, setRefundMethod] = useState('cash')
   const [refundReference, setRefundReference] = useState('')
   const [refundNote, setRefundNote] = useState('')
+  const [refundKey, setRefundKey] = useState(() => createAdminIdempotencyKey('case-refund'))
+  const [editingRefund, setEditingRefund] = useState<{ id: string; mode: 'method' | 'status'; status?: 'completed' | 'failed' | 'cancelled' } | null>(null)
+  const [editMethod, setEditMethod] = useState('cash')
+  const [editReference, setEditReference] = useState('')
+  const [editNote, setEditNote] = useState('')
+  const [selectedRefundId, setSelectedRefundId] = useState<string | null>(null)
+  const [refundDetail, setRefundDetail] = useState<AdminRefundRecord | null>(null)
+  const [refundHistory, setRefundHistory] = useState<AdminFinanceAuditEvent[]>([])
+  const [refundDetailLoading, setRefundDetailLoading] = useState(false)
+  const [refundDetailError, setRefundDetailError] = useState<string | null>(null)
+
+  const [payouts, setPayouts] = useState<AdminSettlementBatch[]>([])
+  const [payoutPage, setPayoutPage] = useState(0)
+  const [payoutCount, setPayoutCount] = useState(0)
+  const [payoutsLoading, setPayoutsLoading] = useState(true)
+  const [payoutsError, setPayoutsError] = useState<string | null>(null)
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null)
+  const [batchDetail, setBatchDetail] = useState<AdminSettlementBatch | null>(null)
+  const [batchHistory, setBatchHistory] = useState<AdminFinanceAuditEvent[]>([])
+  const [batchDetailLoading, setBatchDetailLoading] = useState(false)
+  const [batchDetailError, setBatchDetailError] = useState<string | null>(null)
+
+  const [ledgerItems, setLedgerItems] = useState<AdminSettlementLedgerItem[]>([])
+  const [ledgerPage, setLedgerPage] = useState(0)
+  const [ledgerCount, setLedgerCount] = useState(0)
+  const [ledgerLoading, setLedgerLoading] = useState(true)
+  const [ledgerError, setLedgerError] = useState<string | null>(null)
+
   const [payoutMethod, setPayoutMethod] = useState('bank_transfer')
   const [payoutReference, setPayoutReference] = useState('')
   const [payoutNote, setPayoutNote] = useState('')
+  const [payoutKey, setPayoutKey] = useState(() => createAdminIdempotencyKey('vendor-settlement'))
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [balancesLoading, setBalancesLoading] = useState(true)
-  const [balancesError, setBalancesError] = useState<string | null>(null)
-  const pageSize = 12
+  const selectedItemsKey = selectedItems.join(',')
+
+  const loadEligible = () => {
+    setEligibleLoading(true)
+    setEligibleError(null)
+    void listAdminRefundEligibleItemsPage(eligibleStatus, eligibleSearch, eligiblePage, pageSize)
+      .then(result => {
+        setEligibleItems(result.items)
+        setEligibleCount(result.count)
+        setSelectedEligibleId(current => current && result.items.some(row => row.order_item_id === current) ? current : result.items[0]?.order_item_id ?? null)
+      })
+      .catch(cause => setEligibleError(cause instanceof Error ? cause.message : 'Refund-eligible items could not be loaded.'))
+      .finally(() => setEligibleLoading(false))
+  }
   const loadBalances = () => {
     setBalancesLoading(true)
     setBalancesError(null)
     void listAdminVendorSettlementBalances()
-      .then(rows => { setBalances(rows); if (!sellerId && rows.length) setSellerId(rows[0].seller_id) })
+      .then(rows => { setBalances(rows); setSellerId(current => current && rows.some(row => row.seller_id === current) ? current : rows[0]?.seller_id ?? '') })
       .catch(cause => setBalancesError(cause instanceof Error ? cause.message : 'Vendor balances could not be loaded.'))
       .finally(() => setBalancesLoading(false))
   }
-  const loadRefunds = () => void listAdminRefundRecordsPage(refundStatus, refundPage, pageSize).then(result => { setRefunds(result.items); setRefundCount(result.count) }).catch(cause => setError(cause instanceof Error ? cause.message : 'Refund records could not be loaded.'))
-  const loadLedger = () => void listAdminVendorSettlementItemsPage(ledgerPage, pageSize).then(result => { setLedgerItems(result.items); setLedgerCount(result.count) }).catch(cause => setError(cause instanceof Error ? cause.message : 'Settlement ledger could not be loaded.'))
-  const loadPayouts = () => void listAdminVendorSettlementBatchesPage(payoutPage, pageSize).then(result => { setPayouts(result.items); setPayoutCount(result.count) }).catch(cause => setError(cause instanceof Error ? cause.message : 'Vendor payout history could not be loaded.'))
-  const loadCandidates = () => { if (!sellerId) { setCandidates([]); setCandidateCount(0); return } void listAdminVendorSettlementCandidates(sellerId, candidatePage, pageSize).then(result => { setCandidates(result.items); setCandidateCount(result.count); setSelectedItems([]) }).catch(cause => setError(cause instanceof Error ? cause.message : 'Payable order items could not be loaded.')) }
+  const loadRefunds = () => {
+    setRefundsLoading(true)
+    setRefundsError(null)
+    void listAdminRefundRecordsPage(refundStatus, refundPage, pageSize)
+      .then(result => { setRefunds(result.items); setRefundCount(result.count) })
+      .catch(cause => setRefundsError(cause instanceof Error ? cause.message : 'Refund records could not be loaded.'))
+      .finally(() => setRefundsLoading(false))
+  }
+  const loadLedger = () => {
+    setLedgerLoading(true)
+    setLedgerError(null)
+    void listAdminVendorSettlementItemsPage(ledgerPage, pageSize)
+      .then(result => { setLedgerItems(result.items); setLedgerCount(result.count) })
+      .catch(cause => setLedgerError(cause instanceof Error ? cause.message : 'Settlement ledger could not be loaded.'))
+      .finally(() => setLedgerLoading(false))
+  }
+  const loadPayouts = () => {
+    setPayoutsLoading(true)
+    setPayoutsError(null)
+    void listAdminVendorSettlementBatchesPage(payoutPage, pageSize)
+      .then(result => { setPayouts(result.items); setPayoutCount(result.count) })
+      .catch(cause => setPayoutsError(cause instanceof Error ? cause.message : 'Vendor payout history could not be loaded.'))
+      .finally(() => setPayoutsLoading(false))
+  }
+  const loadCandidates = () => {
+    if (!sellerId) { setCandidates([]); setCandidateCount(0); return }
+    setCandidatesLoading(true)
+    setCandidatesError(null)
+    void listAdminVendorSettlementCandidates(sellerId, candidatePage, pageSize)
+      .then(result => { setCandidates(result.items); setCandidateCount(result.count); setSelectedItems([]) })
+      .catch(cause => setCandidatesError(cause instanceof Error ? cause.message : 'Payable order items could not be loaded.'))
+      .finally(() => setCandidatesLoading(false))
+  }
+
+  useEffect(loadEligible, [eligibleStatus, eligibleSearch, eligiblePage])
   useEffect(loadBalances, [])
   useEffect(loadRefunds, [refundStatus, refundPage])
   useEffect(loadPayouts, [payoutPage])
   useEffect(loadLedger, [ledgerPage])
   useEffect(loadCandidates, [sellerId, candidatePage])
-  const selectedBalance = balances.find(row => row.seller_id === sellerId)
-  const selectedPayoutTotal = candidates.filter(row => selectedItems.includes(row.order_item_id)).reduce((sum,row) => sum + Number(row.payout_amount),0)
+  useEffect(() => {
+    let timer: number | null = null
+    const onRealtime = (event: Event) => {
+      const detail = (event as CustomEvent<{ name?: string }>).detail
+      if (!detail?.name) return
+      if (![
+        'admin.order.created',
+        'admin.order.updated',
+        'admin.order.status.changed',
+        'admin.vendor.order.updated',
+        'admin.refund.updated',
+        'admin.settlement.updated',
+      ].includes(detail.name)) return
+      const eventName = detail.name
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (eventName.startsWith('admin.refund')) {
+          void loadRefunds()
+          void loadEligible()
+        }
+        if (eventName.startsWith('admin.settlement')) {
+          void loadBalances()
+          void loadCandidates()
+          void loadPayouts()
+          void loadLedger()
+        }
+        if (eventName.startsWith('admin.order') || eventName.startsWith('admin.vendor.order')) {
+          void loadEligible()
+        }
+      }, 150)
+    }
+    window.addEventListener('jtbazar-admin-realtime', onRealtime)
+    return () => {
+      window.removeEventListener('jtbazar-admin-realtime', onRealtime)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [eligibleStatus, eligibleSearch, eligiblePage, refundStatus, refundPage, sellerId, candidatePage, payoutPage, ledgerPage])
+  useEffect(() => { setRefundKey(createAdminIdempotencyKey('case-refund')) }, [caseId, refundAmount, refundMethod, refundReference, refundNote])
+  useEffect(() => { setPayoutKey(createAdminIdempotencyKey('vendor-settlement')) }, [sellerId, selectedItemsKey, payoutMethod, payoutReference, payoutNote])
+  useEffect(() => {
+    if (!selectedRefundId) { setRefundDetail(null); setRefundHistory([]); return }
+    setRefundDetailLoading(true)
+    setRefundDetailError(null)
+    void Promise.all([getAdminRefundDetail(selectedRefundId), getAdminRefundHistory(selectedRefundId)])
+      .then(([detail, history]) => { setRefundDetail(detail); setRefundHistory(history) })
+      .catch(cause => setRefundDetailError(cause instanceof Error ? cause.message : 'Refund details could not be loaded.'))
+      .finally(() => setRefundDetailLoading(false))
+  }, [selectedRefundId])
+  useEffect(() => {
+    if (!selectedBatchId) { setBatchDetail(null); setBatchHistory([]); return }
+    setBatchDetailLoading(true)
+    setBatchDetailError(null)
+    void Promise.all([getAdminSettlementDetail(selectedBatchId), getAdminSettlementHistory(selectedBatchId)])
+      .then(([detail, history]) => { setBatchDetail(detail); setBatchHistory(history) })
+      .catch(cause => setBatchDetailError(cause instanceof Error ? cause.message : 'Settlement details could not be loaded.'))
+      .finally(() => setBatchDetailLoading(false))
+  }, [selectedBatchId])
+
+  const eligibleCaseOptions = eligibleItems.flatMap(item => item.cases.map(caseRecord => ({ item, caseRecord })))
+  const selectedEligible = eligibleItems.find(item => item.order_item_id === selectedEligibleId) ?? null
+  const selectedCaseOption = eligibleCaseOptions.find(option => option.caseRecord.id === caseId) ?? null
+  const selectedBalance = balances.find(row => row.seller_id === sellerId) ?? null
+  const selectedPayoutTotal = candidates
+    .filter(row => selectedItems.includes(row.order_item_id))
+    .reduce((sum, row) => sum + Number(row.payout_amount || 0), 0)
+
+  function openRefund(item: AdminRefundEligibleItem, nextCaseId?: string) {
+    setSelectedEligibleId(item.order_item_id)
+    setCaseId(nextCaseId ?? item.cases[0]?.id ?? '')
+    setRefundAmount(String(item.refundable_amount))
+    setActiveTab('refund')
+  }
+  function openRefundEdit(row: AdminRefundRecord, mode: 'method' | 'status', status?: 'completed' | 'failed' | 'cancelled') {
+    setEditingRefund({ id: row.id, mode, status })
+    setEditMethod(row.method)
+    setEditReference(row.reference ?? '')
+    setEditNote(row.admin_note ?? '')
+  }
   async function submitRefund(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setSaving(true)
+    event.preventDefault()
+    const option = eligibleCaseOptions.find(entry => entry.caseRecord.id === caseId)
+    const amount = Number(refundAmount)
+    if (!option) { push('Choose an eligible marketplace case from the list.', 'error'); return }
+    if (!Number.isFinite(amount) || amount <= 0) { push('Enter a refund amount greater than zero.', 'error'); return }
+    if (amount > Number(option.item.refundable_amount)) {
+      push(`The remaining eligible amount for this item is ${formatMoney(option.item.refundable_amount)}.`, 'error')
+      return
+    }
+    if (refundNote.trim().length < 3) { push('Add an admin note of at least 3 characters.', 'error'); return }
+    setSaving(true)
     try {
-      await recordAdminCaseRefund({ caseId: caseId.trim(), amount: Number(refundAmount), method: refundMethod, reference: refundReference, note: refundNote })
-      push('Refund record created as pending. Mark it completed only after the money has actually been returned.', 'success')
-      setCaseId(''); setRefundAmount(''); setRefundReference(''); setRefundNote(''); setRefundPage(0); await listAdminRefundRecordsPage(refundStatus, 0, pageSize).then(result => { setRefunds(result.items); setRefundCount(result.count) })
+      await recordAdminCaseRefund({
+        caseId: caseId.trim(), amount, method: refundMethod,
+        reference: refundReference, note: refundNote.trim(), idempotencyKey: refundKey,
+      })
+      push('Refund recorded as pending. Mark it completed only after the money has actually been returned.', 'success')
+      setCaseId(''); setRefundAmount(''); setRefundReference(''); setRefundNote('')
+      setSelectedRefundId(null); setRefundPage(0)
+      loadRefunds(); loadEligible()
     } catch (cause) { push(cause instanceof Error ? cause.message : 'Refund could not be recorded.', 'error') }
     finally { setSaving(false) }
   }
   async function payVendor() {
-    if (!sellerId || selectedItems.length === 0) return
-    if (!window.confirm('Confirm that this vendor payout has actually been sent? The selected order items will be permanently marked as settled.')) return
+    if (!sellerId || selectedItems.length === 0 || !selectedBalance) return
+    if (payoutNote.trim().length < 3) { push('Add an admin note of at least 3 characters.', 'error'); return }
+    if (selectedPayoutTotal > Number(selectedBalance.net_payable)) {
+      push('The selected payout exceeds the vendor balance calculated by the backend.', 'error')
+      return
+    }
     setSaving(true)
     try {
-      await createAdminVendorSettlement({ sellerId, orderItemIds: selectedItems, method: payoutMethod, reference: payoutReference, note: payoutNote })
+      await createAdminVendorSettlement({
+        sellerId, orderItemIds: selectedItems, method: payoutMethod,
+        reference: payoutReference, note: payoutNote.trim(), idempotencyKey: payoutKey,
+      })
       push('Vendor settlement recorded successfully.', 'success')
-      setSelectedItems([]); setPayoutReference(''); setPayoutNote(''); setPayoutPage(0); loadBalances(); loadCandidates(); loadPayouts()
+      setSelectedItems([]); setPayoutReference(''); setPayoutNote(''); setSelectedBatchId(null); setPayoutPage(0)
+      loadBalances(); loadCandidates(); loadPayouts(); loadLedger()
     } catch (cause) { push(cause instanceof Error ? cause.message : 'Vendor settlement could not be recorded.', 'error') }
     finally { setSaving(false) }
   }
-  async function changeRefundMethodRecord(row: AdminRefundRecord) {
-    const method = window.prompt('Refund method: cash, bank_transfer, wallet, card_gateway, other', row.method)
-    if (!method) return
-    const normalized = method.trim().toLowerCase()
-    if (!['cash','bank_transfer','wallet','card_gateway','other'].includes(normalized)) { push('Invalid refund method.', 'error'); return }
-    const reference = window.prompt('Transfer / receipt reference (optional)', row.reference ?? '') ?? undefined
+  async function saveRefundEdit() {
+    if (!editingRefund) return
+    const reference = editReference.trim() || null
+    const note = editNote.trim() || null
     setSaving(true)
-    try { await setAdminRefundMethod({ refundId: row.id, method: normalized, reference }); push('Refund method saved.', 'success'); loadRefunds() }
-    catch (cause) { push(cause instanceof Error ? cause.message : 'Refund method could not be saved.', 'error') }
+    try {
+      if (editingRefund.mode === 'method') {
+        await setAdminRefundMethod({ refundId: editingRefund.id, method: editMethod, reference: reference ?? undefined })
+        push('Refund method saved.', 'success')
+      } else if (editingRefund.status) {
+        await updateAdminRefundStatus({ refundId: editingRefund.id, status: editingRefund.status, reference: reference ?? undefined, note: note ?? undefined })
+        push('Refund status updated.', 'success')
+      }
+      setEditingRefund(null)
+      loadRefunds(); loadEligible()
+      if (selectedRefundId === editingRefund.id) setSelectedRefundId(null)
+    } catch (cause) { push(cause instanceof Error ? cause.message : 'Refund record could not be updated.', 'error') }
     finally { setSaving(false) }
   }
-  async function updateRefund(row: AdminRefundRecord, status: 'completed' | 'failed' | 'cancelled') {
-    const reference = status === 'completed' ? window.prompt('Enter bank / wallet / cash receipt reference (if available)', row.reference ?? '') ?? undefined : row.reference ?? undefined
-    if (status === 'completed' && reference === undefined) return
-    const note = window.prompt('Add a short admin note (optional)', row.admin_note) ?? undefined
-    if (note === undefined) return
-    setSaving(true)
-    try { await updateAdminRefundStatus({ refundId: row.id, status, reference, note }); push('Refund status updated.', 'success'); loadRefunds() }
-    catch (cause) { push(cause instanceof Error ? cause.message : 'Refund status could not be updated.', 'error') }
-    finally { setSaving(false) }
-  }
+
+  const auditTimeline = (events: AdminFinanceAuditEvent[]) => events.length === 0
+    ? <Empty title="No audit events" detail="Financial changes are recorded here as they happen." />
+    : <ol className="admin-audit-timeline">{events.map(event => <li key={event.id}><strong>{statusLabel(event.action)}</strong><span>{formatDate(event.created_at)}</span><code>{JSON.stringify(event.details)}</code></li>)}</ol>
+
   return <section className="admin-content admin-finance">
-    <div className="admin-page-heading admin-finance-heading"><div><p className="admin-kicker">Orders &amp; fulfilment</p><h2>Refunds &amp; settlements</h2><p className="admin-copy">Record refunds and verified vendor payouts. No bank or payment-gateway transfer is initiated from this screen.</p></div></div>
+    <div className="admin-page-heading admin-finance-heading"><div><p className="admin-kicker">Orders &amp; fulfilment</p><h2>Refunds &amp; settlements</h2><p className="admin-copy">Record refunds and verified vendor payouts. All balances come from the central backend. No bank or payment-gateway transfer is initiated from this screen.</p></div></div>
     <div className="admin-finance-tabs" role="tablist" aria-label="Finance sections">
       {([
+        ['eligible', 'Eligible Items & Cases', 'Inspect refundable orders'],
         ['refund', 'Record Refund', 'Create a customer refund'],
         ['balances', 'Settlement Balances', 'Vendor amounts due'],
         ['payouts', 'Settlement Ledger', 'Recorded vendor payouts'],
@@ -4076,6 +4266,40 @@ function Finance() {
         ['history', 'Refund History', 'Customer refund records'],
       ] as const).map(([key, label, description]) => <button key={key} type="button" role="tab" aria-selected={activeTab === key} className={`admin-finance-tab ${activeTab === key ? 'is-active' : ''}`} onClick={() => setActiveTab(key)}><span>{label}</span><small>{description}</small></button>)}
     </div>
+
+    {activeTab === 'eligible' && (
+    <section className="admin-panel admin-finance-panel">
+      <div className="admin-panel-heading"><div><p className="admin-kicker">Customer returns</p><h3>Eligible order items and cases</h3><p className="admin-copy">The remaining amount is recalculated by the backend from the delivered item value and all active refund records.</p></div><button type="button" className="admin-button admin-button--outline" onClick={loadEligible}><RefreshCw size={14}/> Refresh</button></div>
+      <div className="admin-form-grid">
+        <label className="admin-field"><span>Case status</span><select value={eligibleStatus} onChange={e=>{setEligibleStatus(e.target.value);setEligiblePage(0)}}><option value="all">All eligible cases</option><option value="approved">Approved</option><option value="resolved">Resolved</option></select></label>
+        <label className="admin-field"><span>Search order or item</span><input value={eligibleSearch} onChange={e=>{setEligibleSearch(e.target.value);setEligiblePage(0)}} placeholder="Order number or product"/></label>
+      </div>
+      {eligibleLoading ? <Loading/> : eligibleError ? <ErrorState message={eligibleError} retry={loadEligible}/> : eligibleItems.length===0 ? <Empty title="No refundable items" detail="Only delivered items on paid orders with a remaining eligible amount are shown."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Case</th><th>Order</th><th>Customer</th><th>Vendor</th><th>Item</th><th>Remaining eligible</th><th>Action</th></tr></thead><tbody>{eligibleItems.map(item=><tr key={item.order_item_id}>
+        <td className="admin-mono">{item.cases.length ? item.cases.map(entry=>`${entry.id.slice(0,8)} (${statusLabel(entry.status)})`).join(', ') : '—'}</td>
+        <td>{item.order_number}</td>
+        <td>{item.customer_name ?? '—'}<small>{item.customer_phone ?? ''}</small></td>
+        <td>{item.seller_name ?? 'Platform'}</td>
+        <td>{item.product_name}<small>Qty {item.quantity} · line {formatMoney(item.customer_line_total)} · refunded {formatMoney(item.recorded_refund_amount)}</small></td>
+        <td><strong>{formatMoney(item.refundable_amount)}</strong></td>
+        <td><RowActionMenu label={`Actions for ${item.product_name}`} actions={item.cases.length ? [
+          { label: selectedEligibleId===item.order_item_id?'Inspect selected item':'Inspect and refund', icon: <Eye size={14}/>, disabled: selectedEligibleId===item.order_item_id, onClick: () => openRefund(item) },
+        ] : [{ label: 'No approved case', icon: <CircleAlert size={14}/>, disabled: true, onClick: () => undefined }]} /></td>
+      </tr>)}</tbody></table><Pagination page={eligiblePage} pageSize={pageSize} total={eligibleCount} onPage={setEligiblePage} onPageSize={()=>setEligiblePage(0)}/></div>}
+      {selectedEligible && !eligibleLoading && (
+        <div className="admin-panel" style={{marginTop:18}}>
+          <div className="admin-panel-heading"><div><p className="admin-kicker">Selected item</p><h3>{selectedEligible.product_name}</h3></div><strong>{formatMoney(selectedEligible.refundable_amount)} refundable</strong></div>
+          <div className="admin-form-grid">
+            <div><small>Order</small><p>{selectedEligible.order_number} ({selectedEligible.suborder_number ?? 'main order'})</p></div>
+            <div><small>Customer</small><p>{selectedEligible.customer_name ?? '—'} {selectedEligible.customer_phone ?? ''}</p></div>
+            <div><small>Vendor / owner</small><p>{selectedEligible.seller_name ?? 'Platform'} · {statusLabel(selectedEligible.owner_type ?? 'platform')}</p></div>
+            <div><small>Item value</small><p>{formatMoney(selectedEligible.customer_line_total)} line · {formatMoney(selectedEligible.recorded_refund_amount)} already refunded</p></div>
+          </div>
+          {selectedEligible.cases.length > 0 && <ul>{selectedEligible.cases.map(entry => <li key={entry.id}><strong>{statusLabel(entry.case_kind)}</strong> · {statusLabel(entry.status)} · {entry.reason ?? 'No reason recorded'}</li>)}</ul>}
+        </div>
+      )}
+    </section>
+    )}
+
     {activeTab === 'refund' && (
     <section className="admin-panel admin-finance-panel admin-finance-refund">
       <div className="admin-panel-heading admin-finance-refund-heading"><div><p className="admin-kicker">Customer returns</p><h3>Record a case refund</h3><p className="admin-copy">Create an auditable pending record for an approved or resolved case.</p></div></div>
@@ -4084,62 +4308,106 @@ function Finance() {
           <span className="admin-finance-refund-icon"><Wallet size={23} aria-hidden="true"/></span>
           <p className="admin-finance-refund-aside-kicker">Refund record</p>
           <h4>Keep every customer refund traceable.</h4>
-          <p>Enter the case, amount and handling details. The record starts as pending and can be updated from Refund history after the refund is verified.</p>
-          <ul><li>Only approved or resolved cases</li><li>Refund amount checked against eligible order balance</li><li>No payment or bank transfer is initiated here</li></ul>
+          <p>The backend validates the case, delivery and payment state, and caps the amount at the remaining eligible item and order value.</p>
+          <ul><li>Only approved or resolved cases</li><li>Partial and full refunds supported</li><li>No payment or bank transfer is initiated here</li></ul>
         </aside>
         <form className="admin-finance-refund-form" onSubmit={submitRefund}>
           <div className="admin-finance-refund-fields">
-            <label className="admin-field admin-finance-field--wide"><span>Approved / resolved case ID <b>*</b></span><input required value={caseId} onChange={e=>setCaseId(e.target.value)} placeholder="Paste marketplace case UUID" autoComplete="off"/></label>
+            <label className="admin-field admin-finance-field--wide"><span>Eligible marketplace case <b>*</b></span><select required value={caseId} onChange={e=>{
+              const next = e.target.value
+              setCaseId(next)
+              const option = eligibleCaseOptions.find(entry => entry.caseRecord.id === next)
+              if (option) { setSelectedEligibleId(option.item.order_item_id); setRefundAmount(String(option.item.refundable_amount)) }
+            }}><option value="">Choose an eligible case</option>{eligibleCaseOptions.map(({item,caseRecord})=><option key={`${item.order_item_id}-${caseRecord.id}`} value={caseRecord.id}>{caseRecord.id.slice(0,8)} · {item.order_number} · {item.product_name} · {formatMoney(item.refundable_amount)}</option>)}</select></label>
             <label className="admin-field"><span>Refund amount (PKR) <b>*</b></span><input required type="number" min="0.01" step="0.01" value={refundAmount} onChange={e=>setRefundAmount(e.target.value)} placeholder="0.00" inputMode="decimal"/></label>
             <label className="admin-field"><span>Refund method <b>*</b></span><select value={refundMethod} onChange={e=>setRefundMethod(e.target.value)}><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="wallet">Wallet</option><option value="card_gateway">Card gateway (manual record)</option><option value="other">Other</option></select></label>
             <label className="admin-field admin-finance-field--wide"><span>Payment reference <small>Optional</small></span><input value={refundReference} onChange={e=>setRefundReference(e.target.value)} placeholder="Receipt or transaction ID (if available)"/></label>
             <label className="admin-field admin-finance-field--wide"><span>Admin note <b>*</b></span><textarea required minLength={3} rows={3} value={refundNote} onChange={e=>setRefundNote(e.target.value)} placeholder="Add the reason and how this refund was handled"/></label>
           </div>
-          <div className="admin-finance-refund-actions"><span>Creates a pending record only.</span><button className="admin-button" disabled={saving}><Wallet size={16} aria-hidden="true"/> Create pending refund record</button></div>
+          {selectedCaseOption && <p className="admin-copy">Selected item: {selectedCaseOption.item.product_name} · remaining eligible {formatMoney(selectedCaseOption.item.refundable_amount)} · customer {selectedCaseOption.item.customer_name ?? '—'} · vendor {selectedCaseOption.item.seller_name ?? 'Platform'}</p>}
+          <div className="admin-finance-refund-actions"><span>Creates a pending record only.</span><button className="admin-button" disabled={saving||!caseId}><Wallet size={16} aria-hidden="true"/> Create pending refund record</button></div>
         </form>
       </div>
     </section>
     )}
+
     {activeTab === 'balances' && (
     <section className="admin-panel admin-finance-panel admin-finance-balances" style={{marginBottom:20}}>
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Vendor payouts</p><h3>Settlement balances</h3></div><button type="button" className="admin-button admin-button--outline" onClick={loadBalances}><RefreshCw size={14}/> Refresh</button></div>
-      {balancesLoading ? <div role="status" style={{padding:18,color:'#526176'}}>Loading settlement balances…</div> : balancesError ? <div role="alert" style={{display:'grid',gap:10,padding:16,border:'1px solid #fecaca',borderRadius:12,color:'#991b1b',background:'#fff7f7'}}><strong>Settlement balances could not be loaded.</strong><span>{balancesError}</span><button type="button" className="admin-button admin-button--outline" onClick={loadBalances} style={{justifySelf:'start'}}>Try again</button></div> : balances.length===0 ? <Empty title="No eligible vendor settlements" detail="Delivered, paid vendor order items with verified order-time commission snapshots will appear here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Payable items</th><th>Outstanding payable</th><th>Previously paid</th><th>Action</th></tr></thead><tbody>{balances.map(row=><tr key={row.seller_id}><td><strong>{row.shop_name}</strong></td><td>{row.eligible_items}</td><td>{formatMoney(row.eligible_amount)}</td><td>{formatMoney(row.paid_amount)}</td><td><RowActionMenu label={`More actions for ${row.shop_name}`} actions={[{ label: sellerId===row.seller_id?'Selected':'View payable items', icon: <Eye size={14}/>, disabled: sellerId===row.seller_id, onClick: () => {setSellerId(row.seller_id);setCandidatePage(0)} }]} /></td></tr>)}</tbody></table></div>}
+      <div className="admin-panel-heading"><div><p className="admin-kicker">Vendor payouts</p><h3>Settlement balances</h3><p className="admin-copy">Gross sales, commission, refund adjustments and prior settlements are calculated by the central backend from order snapshots.</p></div><button type="button" className="admin-button admin-button--outline" onClick={loadBalances}><RefreshCw size={14}/> Refresh</button></div>
+      {balancesLoading ? <Loading/> : balancesError ? <ErrorState message={balancesError} retry={loadBalances}/> : balances.length===0 ? <Empty title="No eligible vendor settlements" detail="Delivered, paid vendor order items with saved historical prices will appear here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Payable items</th><th>Gross sales</th><th>Commission</th><th>Refund adjustment</th><th>Previously paid</th><th>Net payable</th><th>Action</th></tr></thead><tbody>{balances.map(row=><tr key={row.seller_id}><td><strong>{row.shop_name}</strong></td><td>{row.eligible_items}</td><td>{formatMoney(row.gross_sales)}</td><td>{formatMoney(row.commission_amount)}</td><td>{formatMoney(row.refund_adjustment)}</td><td>{formatMoney(row.paid_amount)}</td><td><strong>{formatMoney(row.net_payable)}</strong></td><td><RowActionMenu label={`More actions for ${row.shop_name}`} actions={[{ label: sellerId===row.seller_id?'Selected':'View payable items', icon: <Eye size={14}/>, disabled: sellerId===row.seller_id, onClick: () => {setSellerId(row.seller_id);setCandidatePage(0)} }]} /></td></tr>)}</tbody></table></div>}
       {selectedBalance && <div style={{marginTop:18,display:'grid',gap:12}}>
-        <div className="admin-panel-heading"><div><h3>Payable items — {selectedBalance.shop_name}</h3><p className="admin-copy">Only delivered and paid orders with saved historical prices are eligible. Vendor payout uses the order-time vendor base price × quantity; commission is shown separately. Each line can be settled once.</p></div><strong>{formatMoney(selectedBalance.eligible_amount)} outstanding</strong></div>
-        {candidates.length===0 ? <Empty title="No payable items on this page" detail="This vendor may have no remaining eligible delivered orders."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Select</th><th>Order</th><th>Product</th><th>Qty</th><th>Gross</th><th>Commission</th><th>Vendor payout</th></tr></thead><tbody>{candidates.map(row=><tr key={row.order_item_id}><td><input type="checkbox" checked={selectedItems.includes(row.order_item_id)} onChange={e=>setSelectedItems(current=>e.target.checked?[...current,row.order_item_id]:current.filter(id=>id!==row.order_item_id))}/></td><td>{row.order_number}</td><td>{row.product_name}</td><td>{row.quantity}</td><td>{formatMoney(row.gross_amount)}</td><td>{formatMoney(row.commission_amount)}</td><td><strong>{formatMoney(row.payout_amount)}</strong></td></tr>)}</tbody></table><Pagination page={candidatePage} pageSize={pageSize} total={candidateCount} onPage={setCandidatePage} onPageSize={()=>setCandidatePage(0)}/></div>}
+        <div className="admin-panel-heading"><div><h3>Payable items — {selectedBalance.shop_name}</h3><p className="admin-copy">Only delivered, paid vendor items that have not been settled are listed. A fully refunded item has no remaining payable amount and is excluded.</p></div><strong>{formatMoney(selectedBalance.net_payable)} net payable</strong></div>
+        {candidatesLoading ? <Loading/> : candidatesError ? <ErrorState message={candidatesError} retry={loadCandidates}/> : candidates.length===0 ? <Empty title="No payable items on this page" detail="This vendor may have no remaining eligible delivered orders."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Select</th><th>Order</th><th>Product</th><th>Qty</th><th>Gross</th><th>Commission</th><th>Refund adjustment</th><th>Vendor payout</th></tr></thead><tbody>{candidates.map(row=><tr key={row.order_item_id}><td><input type="checkbox" checked={selectedItems.includes(row.order_item_id)} onChange={e=>setSelectedItems(current=>e.target.checked?[...current,row.order_item_id]:current.filter(id=>id!==row.order_item_id))}/></td><td>{row.order_number}</td><td>{row.product_name}</td><td>{row.quantity}</td><td>{formatMoney(row.gross_amount)}</td><td>{formatMoney(row.commission_amount)}</td><td>{formatMoney(row.refund_adjustment)}</td><td><strong>{formatMoney(row.payout_amount)}</strong></td></tr>)}</tbody></table><Pagination page={candidatePage} pageSize={pageSize} total={candidateCount} onPage={setCandidatePage} onPageSize={()=>setCandidatePage(0)}/></div>}
         <div className="admin-form-grid">
           <label className="admin-field"><span>Payout method *</span><select value={payoutMethod} onChange={e=>setPayoutMethod(e.target.value)}><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="other">Other</option></select></label>
           <label className="admin-field"><span>Payment reference</span><input value={payoutReference} onChange={e=>setPayoutReference(e.target.value)} placeholder="Bank transaction / receipt ID"/></label>
-          <label className="admin-field"><span>Admin note *</span><input value={payoutNote} onChange={e=>setPayoutNote(e.target.value)} minLength={3} placeholder="Payout details"/></label>
+          <label className="admin-field admin-finance-field--wide"><span>Admin note *</span><input required value={payoutNote} onChange={e=>setPayoutNote(e.target.value)} minLength={3} placeholder="Payout details"/></label>
         </div>
         <button type="button" className="admin-button" disabled={saving||selectedItems.length===0||payoutNote.trim().length<3} onClick={()=>void payVendor()}>Record {formatMoney(selectedPayoutTotal)} payout for {selectedItems.length} items</button>
       </div>}
     </section>
     )}
+
     {activeTab === 'payouts' && (
     <section className="admin-panel admin-finance-panel admin-finance-ledger" style={{marginBottom:20}}>
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Settlement ledger</p><h3>{payoutCount} vendor payouts recorded</h3></div></div>
-      {payouts.length===0 ? <Empty title="No vendor payouts recorded" detail="Every recorded settlement will appear here with its vendor, amount, payment reference and date."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Paid at</th><th>Batch ID</th></tr></thead><tbody>{payouts.map(row=><tr key={row.id}><td><strong>{row.shop_name}</strong></td><td>{formatMoney(row.amount)}</td><td>{statusLabel(row.method)}</td><td>{row.reference??'—'}</td><td><em className={statusClass(row.status)}>{statusLabel(row.status)}</em></td><td>{formatDate(row.paid_at)}</td><td className="admin-mono">{row.id}</td></tr>)}</tbody></table><Pagination page={payoutPage} pageSize={pageSize} total={payoutCount} onPage={setPayoutPage} onPageSize={()=>setPayoutPage(0)}/></div>}
+      <div className="admin-panel-heading"><div><p className="admin-kicker">Settlement ledger</p><h3>{payoutCount} vendor payouts recorded</h3></div><button type="button" className="admin-button admin-button--outline" onClick={loadPayouts}><RefreshCw size={14}/> Refresh</button></div>
+      {payoutsLoading ? <Loading/> : payoutsError ? <ErrorState message={payoutsError} retry={loadPayouts}/> : payouts.length===0 ? <Empty title="No vendor payouts recorded" detail="Every recorded settlement will appear here with its vendor, amount, payment reference and date."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th>Paid at</th><th>Batch ID</th><th>Action</th></tr></thead><tbody>{payouts.map(row=><tr key={row.id}><td><strong>{row.shop_name}</strong></td><td>{formatMoney(row.amount)}</td><td>{statusLabel(row.method)}</td><td>{row.reference??'—'}</td><td><em className={statusClass(row.status)}>{statusLabel(row.status)}</em></td><td>{formatDate(row.paid_at)}</td><td className="admin-mono">{row.id}</td><td><RowActionMenu label={`Settlement details ${row.id}`} actions={[{ label:'View details', icon: <Eye size={14}/>, onClick: ()=>setSelectedBatchId(row.id) }]} /></td></tr>)}</tbody></table><Pagination page={payoutPage} pageSize={pageSize} total={payoutCount} onPage={setPayoutPage} onPageSize={()=>setPayoutPage(0)}/></div>}
+      {selectedBatchId && <div className="admin-panel" style={{marginTop:18}}>
+        {batchDetailLoading ? <Loading/> : batchDetailError ? <ErrorState message={batchDetailError} retry={()=>setSelectedBatchId(`${selectedBatchId}`)}/> : batchDetail && <>
+          <div className="admin-panel-heading"><div><p className="admin-kicker">Settlement detail</p><h3>{batchDetail.shop_name} · {formatMoney(batchDetail.amount)}</h3></div><button type="button" className="admin-button admin-button--outline" onClick={()=>setSelectedBatchId(null)}><X size={14}/> Close</button></div>
+          <div className="admin-form-grid"><div><small>Method</small><p>{statusLabel(batchDetail.method)}</p></div><div><small>Reference</small><p>{batchDetail.reference ?? '—'}</p></div><div><small>Paid at</small><p>{formatDate(batchDetail.paid_at)}</p></div><div><small>Recorded by</small><p>{batchDetail.created_by?.full_name ?? '—'}</p></div><div className="admin-finance-field--wide"><small>Admin note</small><p>{batchDetail.admin_note ?? '—'}</p></div></div>
+          <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Order</th><th>Product</th><th>Qty</th><th>Gross</th><th>Commission</th><th>Payout</th></tr></thead><tbody>{(batchDetail.items ?? []).map(item=><tr key={item.id}><td>{item.order_number ?? item.order_id}</td><td>{item.product_name_snapshot}</td><td>{item.quantity}</td><td>{formatMoney(item.gross_amount)}</td><td>{formatMoney(item.commission_amount)}</td><td>{formatMoney(item.payout_amount)}</td></tr>)}</tbody></table></div>
+          <h4>Audit history</h4>{auditTimeline(batchHistory)}
+        </>}
+      </div>}
     </section>
     )}
+
     {activeTab === 'items' && (
     <section className="admin-panel admin-finance-panel admin-finance-items" style={{marginBottom:20}}>
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Vendor line-item ledger</p><h3>{ledgerCount} settled order items</h3></div></div>
-      {ledgerItems.length===0 ? <Empty title="No settled order items" detail="Each order item included in a vendor payout will be recorded here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Order</th><th>Product</th><th>Qty</th><th>Gross</th><th>Commission</th><th>Paid to vendor</th><th>Settlement batch</th></tr></thead><tbody>{ledgerItems.map(row=><tr key={row.id}><td>{row.shop_name}</td><td>{row.order_number}</td><td>{row.product_name_snapshot}</td><td>{row.quantity}</td><td>{formatMoney(row.gross_amount)}</td><td>{formatMoney(row.commission_amount)}</td><td><strong>{formatMoney(row.payout_amount)}</strong></td><td className="admin-mono">{row.batch_id}</td></tr>)}</tbody></table><Pagination page={ledgerPage} pageSize={pageSize} total={ledgerCount} onPage={setLedgerPage} onPageSize={()=>setLedgerPage(0)}/></div>}
+      <div className="admin-panel-heading"><div><p className="admin-kicker">Vendor line-item ledger</p><h3>{ledgerCount} settled order items</h3></div><button type="button" className="admin-button admin-button--outline" onClick={loadLedger}><RefreshCw size={14}/> Refresh</button></div>
+      {ledgerLoading ? <Loading/> : ledgerError ? <ErrorState message={ledgerError} retry={loadLedger}/> : ledgerItems.length===0 ? <Empty title="No settled order items" detail="Each order item included in a vendor payout will be recorded here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Vendor</th><th>Order</th><th>Product</th><th>Qty</th><th>Gross</th><th>Commission</th><th>Paid to vendor</th><th>Settlement batch</th></tr></thead><tbody>{ledgerItems.map(row=><tr key={row.id}><td>{row.shop_name}</td><td>{row.order_number}</td><td>{row.product_name_snapshot}</td><td>{row.quantity}</td><td>{formatMoney(row.gross_amount)}</td><td>{formatMoney(row.commission_amount)}</td><td><strong>{formatMoney(row.payout_amount)}</strong></td><td className="admin-mono">{row.batch_id}</td></tr>)}</tbody></table><Pagination page={ledgerPage} pageSize={pageSize} total={ledgerCount} onPage={setLedgerPage} onPageSize={()=>setLedgerPage(0)}/></div>}
     </section>
     )}
+
     {activeTab === 'history' && (
     <section className="admin-panel admin-finance-panel admin-finance-history">
-      <div className="admin-panel-heading"><div><p className="admin-kicker">Refund history</p><h3>{refundCount} recorded refunds</h3></div><select value={refundStatus} onChange={e=>{setRefundStatus(e.target.value);setRefundPage(0)}}><option value="all">All statuses</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
-      {refunds.length===0 ? <Empty title="No refund records" detail="Refund records created from approved or resolved marketplace cases will appear here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Source / Case</th><th>Order</th><th>Amount</th><th>Method</th><th>Status</th><th>Reference</th><th>Created</th><th>Actions</th></tr></thead><tbody>{refunds.map(row=><tr key={row.id}><td className="admin-mono">{row.case_id ?? 'Stock-out cancellation'}</td><td className="admin-mono">{row.order_id}</td><td>{formatMoney(row.amount)}</td><td>{statusLabel(row.method)}</td><td><em className={statusClass(row.status)}>{statusLabel(row.status)}</em></td><td>{row.reference??'—'}</td><td>{formatDate(row.created_at)}</td><td>{row.status==='pending' ? <RowActionMenu label={`More actions for refund ${row.case_id ?? row.order_id}`} actions={[
-          { label: 'Set refund method', icon: <Wallet size={14}/>, disabled: saving, onClick: () => void changeRefundMethodRecord(row) },
-          { label: 'Mark refunded', icon: <Check size={14}/>, disabled: saving, onClick: () => void updateRefund(row, 'completed') },
-          { label: 'Mark failed', icon: <X size={14}/>, danger: true, disabled: saving, onClick: () => void updateRefund(row, 'failed') },
-          { label: 'Cancel record', icon: <X size={14}/>, danger: true, disabled: saving, onClick: () => void updateRefund(row, 'cancelled') },
-        ]} /> : '—'}</td></tr>)}</tbody></table><Pagination page={refundPage} pageSize={pageSize} total={refundCount} onPage={setRefundPage} onPageSize={()=>setRefundPage(0)}/></div>}
+      <div className="admin-panel-heading"><div><p className="admin-kicker">Refund history</p><h3>{refundCount} recorded refunds</h3></div><div className="admin-finance-history-tools"><select value={refundStatus} onChange={e=>{setRefundStatus(e.target.value);setRefundPage(0)}}><option value="all">All statuses</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select><button type="button" className="admin-button admin-button--outline" onClick={loadRefunds}><RefreshCw size={14}/> Refresh</button></div></div>
+      {refundsLoading ? <Loading/> : refundsError ? <ErrorState message={refundsError} retry={loadRefunds}/> : refunds.length===0 ? <Empty title="No refund records" detail="Refund records created from eligible marketplace cases will appear here."/> : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Source / Case</th><th>Order / Item</th><th>Amount</th><th>Method</th><th>Status</th><th>Reference</th><th>Created</th><th>Actions</th></tr></thead><tbody>{refunds.map(row=><tr key={row.id}><td className="admin-mono">{row.case_id ?? 'Manual record'}</td><td className="admin-mono">{row.order_id}<small>{row.order_item?.product_name_snapshot ?? row.order?.order_number ?? '—'}</small></td><td>{formatMoney(row.amount)}</td><td>{statusLabel(row.method)}</td><td><em className={statusClass(row.status)}>{statusLabel(row.status)}</em></td><td>{row.reference??'—'}</td><td>{formatDate(row.created_at)}</td><td><RowActionMenu label={`More actions for refund ${row.id}`} actions={[
+        { label:'View details', icon: <Eye size={14}/>, onClick: ()=>setSelectedRefundId(row.id) },
+        ...(row.status==='pending' ? [
+          { label:'Edit pending record', icon: <Edit2 size={14}/>, disabled: saving, onClick: ()=>openRefundEdit(row,'method') },
+          { label:'Mark refunded', icon: <Check size={14}/>, disabled: saving, onClick: ()=>openRefundEdit(row,'status','completed') },
+          { label:'Mark failed', icon: <X size={14}/>, danger: true, disabled: saving, onClick: ()=>openRefundEdit(row,'status','failed') },
+          { label:'Cancel record', icon: <X size={14}/>, danger: true, disabled: saving, onClick: ()=>openRefundEdit(row,'status','cancelled') },
+        ] : []),
+      ]} /></td></tr>)}</tbody></table><Pagination page={refundPage} pageSize={pageSize} total={refundCount} onPage={setRefundPage} onPageSize={()=>setRefundPage(0)}/></div>}
+      {editingRefund && <div className="admin-panel" style={{marginTop:18}}>
+        <div className="admin-panel-heading"><div><p className="admin-kicker">Pending refund</p><h3>{editingRefund.mode==='method'?'Edit refund method':`Mark refund ${editingRefund.status}`}</h3></div><button type="button" className="admin-button admin-button--outline" onClick={()=>setEditingRefund(null)}><X size={14}/> Cancel</button></div>
+        <div className="admin-form-grid">
+          {editingRefund.mode==='method' && <label className="admin-field"><span>Method</span><select value={editMethod} onChange={e=>setEditMethod(e.target.value)}><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="wallet">Wallet</option><option value="card_gateway">Card gateway (manual record)</option><option value="other">Other</option></select></label>}
+          <label className="admin-field"><span>Reference <small>Optional</small></span><input value={editReference} onChange={e=>setEditReference(e.target.value)} placeholder="Receipt or transaction ID"/></label>
+          <label className="admin-field admin-finance-field--wide"><span>Admin note <small>Optional</small></span><textarea rows={2} value={editNote} onChange={e=>setEditNote(e.target.value)} placeholder="How was this refund handled?"/></label>
+        </div>
+        <button type="button" className="admin-button" disabled={saving} onClick={()=>void saveRefundEdit()}>Save refund record</button>
+      </div>}
+      {selectedRefundId && <div className="admin-panel" style={{marginTop:18}}>
+        {refundDetailLoading ? <Loading/> : refundDetailError ? <ErrorState message={refundDetailError} retry={()=>setSelectedRefundId(`${selectedRefundId}`)}/> : refundDetail && <>
+          <div className="admin-panel-heading"><div><p className="admin-kicker">Refund detail</p><h3>{formatMoney(refundDetail.amount)} · {statusLabel(refundDetail.status)}</h3></div><button type="button" className="admin-button admin-button--outline" onClick={()=>setSelectedRefundId(null)}><X size={14}/> Close</button></div>
+          <div className="admin-form-grid">
+            <div><small>Order / item</small><p>{refundDetail.order?.order_number ?? refundDetail.order_id} · {refundDetail.order_item?.product_name_snapshot ?? refundDetail.order_item_id ?? '—'}</p></div>
+            <div><small>Customer</small><p>{refundDetail.order?.customer_name ?? refundDetail.buyer?.full_name ?? '—'} {refundDetail.order?.customer_phone ?? refundDetail.buyer?.phone ?? ''}</p></div>
+            <div><small>Payment state</small><p>{statusLabel(refundDetail.order?.payment_status ?? 'unknown')}</p></div>
+            <div><small>Method / reference</small><p>{statusLabel(refundDetail.method)} · {refundDetail.reference ?? '—'}</p></div>
+            <div><small>Recorded by</small><p>{refundDetail.created_by?.full_name ?? '—'}</p></div>
+            <div><small>Completed</small><p>{refundDetail.completed_at ? formatDate(refundDetail.completed_at) : '—'}</p></div>
+            <div className="admin-finance-field--wide"><small>Admin note</small><p>{refundDetail.admin_note ?? '—'}</p></div>
+          </div>
+          <h4>Audit history</h4>{auditTimeline(refundHistory)}
+        </>}
+      </div>}
     </section>
     )}
-    {error && <ErrorState message={error} retry={()=>{loadBalances();loadRefunds();loadCandidates()}}/>}
   </section>
 }
 

@@ -70,6 +70,7 @@ export interface PlaceOrderInput {
   deliveryLocationName: string | null
   deliveryLocationCapturedAt: string | null
   deliveryQuoteToken?: string | null
+  couponCode?: string | null
 }
 
 export interface PlacedOrder {

@@ -355,6 +355,35 @@ export async function listVendorOrders(options: { page?: number; pageSize?: numb
   return response.items
 }
 
+export type VendorSettlementItem = {
+  id: string
+  order_number: string | null
+  product_name_snapshot: string
+  quantity: number
+  gross_amount: number
+  commission_amount: number
+  payout_amount: number
+}
+
+export type VendorSettlementBatch = {
+  id: string
+  amount: number
+  currency: string
+  method: string
+  reference: string | null
+  admin_note: string
+  status: string
+  paid_at: string
+  items: VendorSettlementItem[]
+}
+
+export async function listVendorSettlements(page = 0, pageSize = 20): Promise<{ batches: VendorSettlementBatch[]; count: number; paid_total: number }> {
+  const safePage = Math.max(0, Math.floor(page))
+  const safePageSize = Math.max(1, Math.min(50, Math.floor(pageSize)))
+  const response = await apiGet<{ batches: VendorSettlementBatch[]; count: number; paid_total: number }>(`/vendor/settlements?page=${safePage}&page_size=${safePageSize}`)
+  return { ...response, batches: response.batches ?? [], count: Number(response.count ?? 0), paid_total: Number(response.paid_total ?? 0) }
+}
+
 export async function listVendorCases(): Promise<VendorCase[]> {
   const response = await apiGet<{ cases: VendorCase[] }>('/vendor/cases')
   return response.cases
@@ -881,8 +910,8 @@ export async function setVendorDailyAvailability(input: { productId: string; isD
   return response.product
 }
 
-export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number }) {
-  await apiPatch(`/vendor/products/${encodeURIComponent(input.productId)}/food-details`, {
+export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number; foodProductType?: string | null; ingredients?: string[] }) {
+  const response = await apiPatch<{ product: VendorProduct }>(`/vendor/products/${encodeURIComponent(input.productId)}/food-details`, {
     selling_unit: input.sellingUnit,
     unit_price: input.unitPrice,
     quantity_increment: input.quantityIncrement,
@@ -890,7 +919,11 @@ export async function setVendorFoodProductDetails(input: { productId: string; se
     is_daily_item: input.isDailyItem,
     daily_status: input.dailyStatus,
     daily_available_quantity: input.dailyAvailableQuantity,
+    food_product_type: input.foodProductType ?? null,
+    ingredients: input.ingredients ?? [],
   })
+  if (!response.product) throw new Error('Food product details were not saved.')
+  return response.product
 }
 
 export async function finalizeVendorProductSubmission(productId: string) {
@@ -984,6 +1017,7 @@ export async function updateVendorShopProfile(input: {
   shop_name: string; slug?: string; description: string; phone: string;
   current_address: string; complete_address: string; shop_lat?: number | null;
   shop_lng?: number | null; shop_location_label?: string; show_shop_on_map?: boolean;
+  preparation_minutes?: number;
   shop_image_url?: string | null;
   document_path?: string | null; cnic_front_path?: string | null; cnic_back_path?: string | null;
 }) {

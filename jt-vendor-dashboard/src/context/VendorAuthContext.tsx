@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { apiGet, isApiConfigured } from '../lib/apiClient'
 import { restoreVendorSession, signOutVendor } from '../lib/authService'
 import { getSession, onAuthStateChange, type AuthSession, type AuthUser } from '../lib/authSession'
+import { connectRealtime, disconnectRealtime } from '../lib/realtime'
 
 export interface VendorAuthValue {
   user: AuthUser | null
@@ -126,6 +127,12 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', refresh)
     }
   }, [refreshSellerForCurrentUser])
+
+  useEffect(() => {
+    if (session?.access_token) connectRealtime()
+    else disconnectRealtime()
+    return () => disconnectRealtime()
+  }, [session?.access_token])
 
   const setSellerProfile = useCallback((profile: Record<string, any>) => {
     setSeller(profile)
