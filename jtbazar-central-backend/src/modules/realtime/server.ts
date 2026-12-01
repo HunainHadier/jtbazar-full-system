@@ -7,24 +7,30 @@ import { logger } from '../../config/logger';
 import { verifyAccessToken } from '../auth/tokens';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
+import { RedisAdapterLifecycle } from './redisLifecycle';
 
 let io: SocketServer | null = null;
 let timer: NodeJS.Timeout | null = null;
 let redisPub: ReturnType<typeof createClient> | null = null;
 let redisSub: ReturnType<typeof createClient> | null = null;
-let redisReady = false;
 let redisConfigured = false;
+const redisLifecycle = new RedisAdapterLifecycle();
+let redisConnectPromise: Promise<void> | null = null;
 
 export function validateRedisUrl(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (!['redis:', 'rediss:'].includes(parsed.protocol)) return null;
+    if (!['redis:', 'rediss:'].includes(parsed.protocol) || !parsed.hostname) return null;
     return trimmed;
   } catch {
     return null;
   }
+}
+
+export function isSocketAdmissionAllowed(redisIsConfigured: boolean, redisIsReady: boolean): boolean {
+  return !redisIsConfigured || redisIsReady;
 }
 
 function allowedOrigins(): string[] {
@@ -54,43 +60,75 @@ async function authenticateSocket(token: unknown) {
 
 export function createRealtimeServer(httpServer: HttpServer): SocketServer {
   if (io) return io;
+  redisConfigured = Boolean(env.REDIS_URL.trim());
+  const redisUrl = redisConfigured ? validateRedisUrl(env.REDIS_URL) : null;
+  if (redisConfigured && !redisUrl) throw new Error('REDIS_URL must be a valid redis:// or rediss:// URL');
   const origins = allowedOrigins();
   io = new SocketServer(httpServer, {
     cors: origins.length ? { origin: origins, credentials: true } : { origin: false },
   });
-  if (env.REDIS_URL.trim()) {
-    redisConfigured = true;
-    const redisUrl = validateRedisUrl(env.REDIS_URL);
-    if (!redisUrl) throw new Error('REDIS_URL must use redis:// or rediss://');
+  if (redisConfigured && redisUrl) {
     redisPub = createClient({ url: redisUrl });
     redisSub = redisPub.duplicate();
-    redisPub.on('error', (error) => {
-      redisReady = false;
-      logger.error('Socket Redis publisher connection error', { reason: error instanceof Error ? error.name : 'RedisError' });
-    });
-    redisSub.on('error', (error) => {
-      redisReady = false;
-      logger.error('Socket Redis subscriber connection error', { reason: error instanceof Error ? error.name : 'RedisError' });
-    });
-    redisPub.on('ready', () => logger.info('Socket Redis publisher connected'));
-    redisSub.on('ready', () => logger.info('Socket Redis subscriber connected'));
-    redisPub.on('reconnecting', () => logger.warn('Socket Redis publisher reconnecting'));
-    redisSub.on('reconnecting', () => logger.warn('Socket Redis subscriber reconnecting'));
-    void Promise.all([redisPub.connect(), redisSub.connect()])
-      .then(() => {
+    const updateRedisState = (transition: string) => {
+      const wasReady = realtimeRedisStatus().ready;
+      const installAdapter = () => {
+        const previousAdapter = io!.of('/').adapter;
+        if (typeof previousAdapter.close === 'function') {
+          void Promise.resolve(previousAdapter.close()).catch((error) => {
+            logger.warn('Previous Socket.IO adapter close failed during Redis recovery', { reason: error instanceof Error ? error.name : 'AdapterCloseError' });
+          });
+        }
         io!.adapter(createAdapter(redisPub!, redisSub!));
-        redisReady = true;
-        logger.info('Socket.IO Redis adapter enabled');
-      })
+      };
+      let ready = false;
+      try {
+        if (redisPub && redisSub) {
+          redisLifecycle.update('publisher', redisPub.isReady, installAdapter);
+          ready = redisLifecycle.update('subscriber', redisSub.isReady, installAdapter);
+        }
+      } catch (error) {
+        logger.error('Socket.IO Redis adapter installation failed', { reason: error instanceof Error ? error.name : 'AdapterError' });
+      }
+      if (ready !== wasReady) {
+        logger[ready ? 'info' : 'warn'](`Socket Redis ${ready ? 'ready' : 'degraded'}`, { mode: ready ? 'multi-instance' : 'unavailable', transition });
+        if (!ready) io?.disconnectSockets(true);
+      }
+    };
+    for (const [client, label] of [[redisPub, 'publisher'], [redisSub, 'subscriber']] as const) {
+      client.on('error', (error) => {
+        updateRedisState(`${label}-error`);
+        logger.error(`Socket Redis ${label} error`, { reason: error instanceof Error ? error.name : 'RedisError' });
+      });
+      client.on('ready', () => {
+        logger.info(`Socket Redis ${label} connected`);
+        updateRedisState(`${label}-ready`);
+      });
+      client.on('reconnecting', () => {
+        updateRedisState(`${label}-reconnecting`);
+        logger.warn(`Socket Redis ${label} reconnecting`);
+      });
+      client.on('end', () => {
+        updateRedisState(`${label}-end`);
+      });
+    }
+    // node-redis owns reconnect retries after the initial connect attempt. A failed
+    // initial Promise does not prevent later `ready` events from installing adapter.
+    redisConnectPromise = Promise.all([redisPub.connect(), redisSub.connect()])
+      .then(() => { updateRedisState('initial-connect'); })
       .catch((error) => {
-        redisReady = false;
-        logger.error('Socket.IO Redis adapter unavailable', { reason: error instanceof Error ? error.name : 'RedisConnectionError' });
+        updateRedisState('initial-connect-failed');
+        logger.error('Socket.IO Redis unavailable; socket admission is gated', { reason: error instanceof Error ? error.name : 'RedisConnectionError' });
       });
   } else {
     logger.info('Socket.IO running in single-instance mode', { redis: 'disabled' });
   }
 
   io.use(async (socket, next) => {
+    if (!isSocketAdmissionAllowed(redisConfigured, realtimeRedisStatus().ready)) {
+      next(new Error('REALTIME_NOT_READY'));
+      return;
+    }
     try {
       const auth = await authenticateSocket(socket.handshake.auth?.token);
       socket.data.userId = auth.claims.userId;
@@ -140,7 +178,7 @@ function roomForAudience(event: { audience: NotificationAudience; userId: string
 }
 
 async function dispatchBatch(): Promise<void> {
-  if (!io) return;
+  if (!io || (redisConfigured && !realtimeRedisStatus().ready)) return;
   const rows = await prisma.$queryRaw<Array<{
     id: string; sequence: bigint; name: string; audience: NotificationAudience;
     userId: string | null; sellerId: string | null; payload: unknown;
@@ -199,16 +237,26 @@ function startRealtimeDispatcher() {
 
 export function realtimeRedisStatus() {
   return redisConfigured
-    ? { configured: true, ready: redisReady }
-    : { configured: false, ready: true };
+    ? { configured: true, ready: redisLifecycle.isReady(), adapterInstalled: redisLifecycle.isAdapterInstalled(), mode: redisLifecycle.isReady() ? 'multi-instance' : 'degraded' as const }
+    : { configured: false, ready: true, adapterInstalled: false, mode: 'single-instance' as const };
 }
 
 export function stopRealtimeServer(): Promise<void> {
   if (timer) { clearInterval(timer); timer = null; }
+  redisLifecycle.reset();
+  const closeClient = async (client: typeof redisPub) => {
+    if (!client) return;
+    if (client.isOpen) {
+      try { await client.quit(); }
+      catch { await client.disconnect(); }
+    } else {
+      await client.disconnect();
+    }
+  };
   const closeRedis = Promise.all([
-    redisPub?.isOpen ? redisPub.quit().catch(() => redisPub!.disconnect()) : Promise.resolve(),
-    redisSub?.isOpen ? redisSub.quit().catch(() => redisSub!.disconnect()) : Promise.resolve(),
-  ]).then(() => { redisPub = null; redisSub = null; });
+    closeClient(redisPub),
+    closeClient(redisSub),
+  ]).then(() => { redisPub = null; redisSub = null; redisConnectPromise = null; redisLifecycle.reset(); redisConfigured = false; });
   const closeIo = io ? new Promise<void>((resolve) => io!.close(() => { io = null; resolve(); })) : Promise.resolve();
   return Promise.all([closeIo, closeRedis]).then(() => undefined);
 }

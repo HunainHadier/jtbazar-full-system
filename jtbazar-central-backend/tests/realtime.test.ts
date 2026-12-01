@@ -32,7 +32,8 @@ vi.mock('../src/modules/storage/localStorage', () => ({
 import { prisma } from '../src/config/database';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/modules/auth/tokens';
-import { validateRedisUrl, realtimeRedisStatus } from '../src/modules/realtime/server';
+import { validateRedisUrl, realtimeRedisStatus, isSocketAdmissionAllowed } from '../src/modules/realtime/server';
+import { RedisAdapterLifecycle } from '../src/modules/realtime/redisLifecycle';
 
 const db = prisma as any;
 const app = createApp();
@@ -94,5 +95,31 @@ describe('Redis realtime configuration', () => {
 
   it('reports single-instance mode when REDIS_URL is not configured', () => {
     expect(realtimeRedisStatus()).toMatchObject({ configured: false, ready: true });
+    expect(isSocketAdmissionAllowed(false, false)).toBe(true);
+    expect(isSocketAdmissionAllowed(true, false)).toBe(false);
+    expect(isSocketAdmissionAllowed(true, true)).toBe(true);
+  });
+
+  it('installs the adapter only when both clients are ready, then survives independent reconnects', () => {
+    const lifecycle = new RedisAdapterLifecycle();
+    const install = vi.fn();
+    expect(lifecycle.update('publisher', true, install)).toBe(false);
+    expect(install).not.toHaveBeenCalled();
+    expect(lifecycle.update('subscriber', true, install)).toBe(true);
+    expect(install).toHaveBeenCalledTimes(1);
+
+    expect(lifecycle.update('publisher', false, install)).toBe(false);
+    expect(lifecycle.update('subscriber', false, install)).toBe(false);
+    expect(lifecycle.update('publisher', true, install)).toBe(false);
+    expect(lifecycle.update('subscriber', true, install)).toBe(true);
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries adapter installation if setup throws before a valid installation', () => {
+    const lifecycle = new RedisAdapterLifecycle();
+    expect(() => lifecycle.update('publisher', true, () => undefined)).not.toThrow();
+    expect(() => lifecycle.update('subscriber', true, () => { throw new Error('install failed'); })).toThrow('install failed');
+    expect(lifecycle.isReady()).toBe(false);
+    expect(lifecycle.update('subscriber', true, () => undefined)).toBe(true);
   });
 });

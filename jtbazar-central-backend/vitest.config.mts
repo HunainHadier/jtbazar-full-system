@@ -7,6 +7,13 @@ export default defineConfig({
   resolve: {
     alias: {
       '@frontend-api-client': resolve(process.cwd(), '../front-ecommerce/src/lib/apiClient.ts'),
+      '@customer-api-client': resolve(process.cwd(), '../front-ecommerce/src/lib/apiClient.ts'),
+      '@vendor-api-client': resolve(process.cwd(), '../jt-vendor-dashboard/src/lib/apiClient.ts'),
+      '@admin-api-client': resolve(process.cwd(), '../admin-dashboard-ecommers/ecommers-admin-dashboard/src/lib/apiClient.ts'),
+      '@customer-realtime-client': resolve(process.cwd(), '../front-ecommerce/src/lib/realtime.ts'),
+      '@vendor-realtime-client': resolve(process.cwd(), '../jt-vendor-dashboard/src/lib/realtime.ts'),
+      '@admin-realtime-client': resolve(process.cwd(), '../admin-dashboard-ecommers/ecommers-admin-dashboard/src/lib/realtime.ts'),
+      'socket.io-client': resolve(process.cwd(), '../front-ecommerce/node_modules/socket.io-client'),
       '@frontend-auth-session': resolve(process.cwd(), '../front-ecommerce/src/lib/authSession.ts'),
       '@frontend-auth-service': resolve(process.cwd(), '../front-ecommerce/src/services/auth/authService.ts'),
       '@frontend-avatar-url': resolve(process.cwd(), '../front-ecommerce/src/utils/avatarUrl.ts'),

@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { createApp } from './app';
 import { disconnectDatabase } from './config/database';
 import { env } from './config/env';
@@ -7,8 +8,9 @@ import { createRealtimeServer, stopRealtimeServer } from './modules/realtime/ser
 
 const app = createApp();
 
-const server = app.listen(env.PORT, () => {
-  createRealtimeServer(server);
+const server = createServer(app);
+createRealtimeServer(server);
+server.listen(env.PORT, () => {
   logger.info('JTBazar backend started', {
     port: env.PORT,
     environment: env.NODE_ENV,
@@ -18,10 +20,13 @@ const server = app.listen(env.PORT, () => {
   void startStorageCleanupWorker();
 });
 
+let shuttingDown = false;
 function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info('Shutting down JTBazar backend', { signal });
-  server.close(async () => {
-    await stopRealtimeServer();
+  void stopRealtimeServer().then(async () => {
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     stopStorageCleanupWorker();
     await disconnectDatabase();
     process.exit(0);
