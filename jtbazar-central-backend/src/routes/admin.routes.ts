@@ -1606,14 +1606,17 @@ router.patch('/sellers/:id/publishing', validate(z.object({ body: z.object({ ena
 
 router.get('/sellers/:id/document-url', asyncHandler(async (req, res) => {
   const id = idParam(req);
-  const column = String(query(req).column ?? 'document_path');
-  const allowed = new Set(['document_path', 'cnic_front_path', 'cnic_back_path']);
-  if (!allowed.has(column)) throw new ApiError(400, 'VALIDATION_ERROR', 'The document is not supported.');
+  const documentType = String(query(req).document_type ?? 'business_document');
+  const documentColumns: Record<string, 'documentPath' | 'cnicFrontPath' | 'cnicBackPath'> = {
+    business_document: 'documentPath', cnic_front: 'cnicFrontPath', cnic_back: 'cnicBackPath',
+  };
+  const column = documentColumns[documentType];
+  if (!column) throw new ApiError(400, 'VALIDATION_ERROR', 'document_type must be business_document, cnic_front, or cnic_back.');
   const seller = await prisma.sellerProfile.findUnique({ where: { id } });
   if (!seller) throw new ApiError(404, 'NOT_FOUND', 'Seller not found.');
-  const key = (seller as any)[column === 'document_path' ? 'documentPath' : column === 'cnic_front_path' ? 'cnicFrontPath' : 'cnicBackPath'];
+  const key = seller[column];
   if (!key) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
-  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'SellerProfile', id, { column });
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'SellerProfile', id, { document_type: documentType });
   res.json({ url: signedUrl('vendor-documents', String(key).replace(/^vendor-documents\//, '')) });
 }));
 
@@ -3021,7 +3024,7 @@ router.post('/notifications/broadcast', validate(z.object({ body: z.object({
   await prisma.$transaction(async (tx) => {
     await tx.notification.createMany({ data: recipients.map((row) => ({
       userId: row.id, title: b.title, body: b.body, kind: NotificationKind.STORE,
-      audience: NotificationAudience.CUSTOMER, linkUrl: productSlug ? `/products/slug/${productSlug}` : null,
+      audience: NotificationAudience.CUSTOMER, linkUrl: productSlug ? `/products/${encodeURIComponent(productSlug)}` : null,
     })) });
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'NotificationBroadcast', entityId: b.product_id ?? 'all', details: { recipients: recipients.length } } });
   });

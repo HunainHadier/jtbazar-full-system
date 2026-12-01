@@ -393,7 +393,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
         // Serialize CSV SKU resolution per seller, so concurrent retries re-read
         // the row created by the preceding transaction instead of duplicating it.
         await tx.sellerProfile.findUnique({ where: { id: seller.id }, select: { id: true } });
-        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true } } } });
+        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, name: true, vendorBasePrice: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true } } } });
         const other = await tx.product.findFirst({ where: { sku: input.sku, ...(existing ? { id: { not: existing.id } } : {}) }, select: { sellerId: true } });
         if (other) throw new Error(other.sellerId === seller.id ? 'SKU is already used by another product in your catalog.' : 'SKU belongs to another vendor.');
         const categoryInput = input.provided_fields.includes('category') ? input.category : undefined;
@@ -413,7 +413,14 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
           ...(input.provided_fields.includes('short_description') ? { shortDescription: input.short_description } : {}),
           ...(input.provided_fields.includes('weight_grams') ? { weightGrams: input.weight_grams } : {}) };
         if (existing) {
-          await tx.product.update({ where: { id: existing.id }, data: { ...editableData, moderationStatus: ModerationStatus.PENDING_REVIEW, moderationReason: null } });
+          const moderationSensitiveChange = existing.categoryId !== categoryId || existing.name !== editableData.name || Number(existing.vendorBasePrice) !== editableData.vendorBasePrice
+            || (input.provided_fields.includes('description') && existing.description !== editableData.description)
+            || (input.provided_fields.includes('short_description') && existing.shortDescription !== editableData.shortDescription)
+            || (input.provided_fields.includes('weight_grams') && existing.weightGrams !== editableData.weightGrams);
+          await tx.product.update({ where: { id: existing.id }, data: {
+            ...editableData,
+            ...(moderationSensitiveChange ? { moderationStatus: ModerationStatus.PENDING_REVIEW, moderationReason: null } : {}),
+          } });
           await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'Product', entityId: existing.id, details: { source: 'vendor_csv' } } });
           return 'updated';
         }
