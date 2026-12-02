@@ -31,7 +31,7 @@ import {
   removeCustomerWishlistItem,
   replaceCustomerCart,
 } from '../modules/customer/customerLists.service';
-import { saveBase64Upload, removeUpload } from '../modules/storage/localStorage';
+import { readUpload, saveBase64Upload, removeUpload } from '../modules/storage/localStorage';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -337,12 +337,85 @@ router.delete('/cart', validate(cartRemoveSchema), asyncHandler(async (req, res)
   res.status(204).send();
 }));
 
+const driverApplicationSchema = z.object({
+  body: z.object({
+    full_name: z.string().trim().min(2).max(150),
+    phone: z.string().trim().min(7).max(32),
+    vehicle_type: z.string().trim().min(2).max(80),
+    current_address: z.string().trim().min(3).max(1000),
+    cnic_front_path: z.string().trim().min(1).max(512),
+    cnic_back_path: z.string().trim().min(1).max(512),
+    vehicle_plate_image_path: z.string().trim().min(1).max(512),
+  }),
+});
+
+async function driverApplicationAccess(userId: string) {
+  const [user, access, application] = await Promise.all([
+    prisma.user.findFirst({
+      where: { id: userId, status: 'ACTIVE', roles: { some: { role: 'CUSTOMER' } } },
+      select: { id: true },
+    }),
+    prisma.customerDriverAccess.findUnique({ where: { userId }, select: { enabled: true } }),
+    prisma.driverApplication.findUnique({ where: { userId }, select: { id: true, status: true, createdAt: true } }),
+  ]);
+  if (!user) throw new ApiError(403, 'CUSTOMER_REQUIRED', 'An active customer account is required.');
+  return { enabled: access?.enabled ?? false, application };
+}
+
+router.get('/driver/application-access', asyncHandler(async (req, res) => {
+  const state = await driverApplicationAccess(req.auth!.userId);
+  res.json({ enabled: state.enabled, application_status: state.application?.status.toLowerCase() ?? null });
+}));
+
+router.get('/driver/application', asyncHandler(async (req, res) => {
+  const state = await driverApplicationAccess(req.auth!.userId);
+  res.json({ application: state.application });
+}));
+
+router.post('/driver/application', validate(driverApplicationSchema), asyncHandler(async (req, res) => {
+  const userId = req.auth!.userId;
+  const state = await driverApplicationAccess(userId);
+  if (!state.enabled) throw new ApiError(403, 'DRIVER_APPLICATION_NOT_ENABLED', 'Driver application access has not been enabled for this account.');
+  if (state.application) throw new ApiError(409, 'DUPLICATE_APPLICATION', 'A Driver application already exists for this account.');
+
+  const body = (req.parsed as z.infer<typeof driverApplicationSchema>).body;
+  const paths = [body.cnic_front_path, body.cnic_back_path, body.vehicle_plate_image_path];
+  for (const key of paths) {
+    if (!key.startsWith(`${userId}/`) || key.slice(userId.length + 1).includes('/') || key.includes('..') || key.includes('\\')) {
+      throw new ApiError(403, 'FORBIDDEN', 'Driver documents must be private uploads owned by this account.');
+    }
+    await readUpload('driver-documents', key);
+  }
+
+  try {
+    const application = await prisma.driverApplication.create({
+      data: {
+        userId,
+        fullName: body.full_name,
+        phone: body.phone,
+        vehicleType: body.vehicle_type,
+        currentAddress: body.current_address,
+        cnicFrontPath: body.cnic_front_path,
+        cnicBackPath: body.cnic_back_path,
+        vehiclePlateImagePath: body.vehicle_plate_image_path,
+      },
+      select: { id: true, status: true, createdAt: true },
+    });
+    res.status(201).json({ application });
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+      throw new ApiError(409, 'DUPLICATE_APPLICATION', 'A Driver application already exists for this account.');
+    }
+    throw error;
+  }
+}));
+
 const uploadSchema = z.object({
   body: z.object({
-    bucket: z.enum(['customer-avatars', 'vendor-documents', 'complaint-evidence']),
+    bucket: z.enum(['customer-avatars', 'vendor-documents', 'complaint-evidence', 'driver-documents']),
     key: z.string().min(1).max(300),
     mimeType: z.string().max(80),
-    base64: z.string().min(1),
+    base64: z.string().min(1).max(7_000_000),
   }),
 });
 
@@ -597,7 +670,7 @@ router.get('/evidence-url', asyncHandler(async (req, res) => {
 
 const signedUrlSchema = z.object({
   query: z.object({
-    bucket: z.enum(['customer-avatars', 'vendor-documents', 'complaint-evidence']),
+    bucket: z.enum(['customer-avatars', 'vendor-documents', 'complaint-evidence', 'driver-documents']),
     path: z.string().min(1).max(300),
   }),
 });

@@ -115,6 +115,7 @@ beforeEach(() => {
   });
   db.user.findUnique.mockResolvedValue({ status: 'ACTIVE' });
   db.user.findUniqueOrThrow.mockResolvedValue({ email: 'buyer@example.com' });
+  db.driverApplication.findFirst.mockResolvedValue({ id: 'approved-driver-application' });
   db.sellerProfile.findUnique.mockResolvedValue({
     id: sellerId,
     userId: vendorUserId,

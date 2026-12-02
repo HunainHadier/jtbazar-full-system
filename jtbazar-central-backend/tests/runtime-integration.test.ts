@@ -895,7 +895,7 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       .post(`/api/v1/admin/orders/${placed.orderId}/cod-collection`)
       .set('Authorization', await bearer(adminId, ['ADMIN']))
       .send({ amounts: [{ id: item.id, amount: 600 }] });
-    expect(collected.status).toBe(200);
+    expect(collected.status, JSON.stringify(collected.body)).toBe(200);
 
     const updatedItem = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
     const updatedAssignment = await prisma.driverAssignment.findUniqueOrThrow({
@@ -1209,6 +1209,16 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       .send({ note: 'Rider on the way' });
     expect(out.status).toBe(200);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } })).orderStatus).toBe('OUT_FOR_DELIVERY');
+
+    const otp = await request(app)
+      .post(`/api/v1/admin/orders/${placed.orderId}/otp/generate`)
+      .set('Authorization', admin);
+    expect(otp.status).toBe(200);
+    const verified = await request(app)
+      .post(`/api/v1/driver/assignments/${assignment.id}/verify-otp`)
+      .set('Authorization', driver)
+      .send({ code: otp.body.code });
+    expect(verified.status).toBe(200);
 
     const delivered = await request(app)
       .post(`/api/v1/driver/assignments/${assignment.id}/delivered`)
@@ -2330,6 +2340,105 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).manualStockReserved).toBe(true);
       expect(await prisma.inventory.findFirstOrThrow({ where: { productId: vendorProduct.id } })).toMatchObject({ quantity: 4, reservedQuantity: 1 });
       expect(await prisma.inventory.findFirstOrThrow({ where: { productId: platformProduct.id } })).toMatchObject({ quantity: 3, reservedQuantity: 1 });
+    });
+
+    it('MANUAL-9: delivers and reconciles a manual order through the shared Driver workflow', async () => {
+      const product = await createFixtureProduct({
+        label: `manual-driver-flow-${randomUUID()}`,
+        price: 180,
+        stock: 3,
+      });
+      const email = `audit+manual-driver-${randomUUID()}@test.local`;
+      const draft = manualPayload({
+        key: `audit-manual-driver-${randomUUID()}`,
+        email,
+        items: [{ product_id: product.id, quantity: 1 }],
+        paidAmount: 40,
+      });
+      const quote = await quoteFor(draft);
+      const created = await createManual(manualPayload({
+        ...draft,
+        paidAmount: 40,
+        expected_lines: [{ product_id: product.id, quantity: 1, unit_price: quote.lines[0].unit_price }],
+      }));
+      expect(created.status).toBe(201);
+      const orderId = created.body.order.id;
+      const manualCustomerId = created.body.order.customer_id;
+      const codPayment = await prisma.paymentTransaction.findFirstOrThrow({
+        where: { orderId, provider: 'COD' },
+      });
+      expect(codPayment.status).toBe('PENDING');
+      const manualOrder = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+      const codDue = Number(manualOrder.total) - 40;
+      expect(Number(codPayment.amount)).toBe(codDue);
+      const admin = await bearer(adminId, ['ADMIN']);
+      expect((await request(app).post(`/api/v1/admin/orders/${orderId}/confirm`)
+        .set('Authorization', admin).send({ note: 'audit-manual-customer-confirmed' })).status).toBe(200);
+      const platformSuborder = await prisma.suborder.findFirstOrThrow({
+        where: { orderId, ownerType: 'PLATFORM' },
+      });
+      expect((await request(app).post(`/api/v1/admin/orders/suborders/${platformSuborder.id}/accept`)
+        .set('Authorization', admin).send({ reason: 'audit-manual-platform-accepted' })).status).toBe(200);
+      expect((await request(app).post(`/api/v1/admin/manual-orders/${orderId}/reserve`)
+        .set('Authorization', admin)).status).toBe(200);
+      expect((await request(app).post(`/api/v1/admin/orders/suborders/${platformSuborder.id}/transition`)
+        .set('Authorization', admin).send({ target: 'processing', reason: 'audit-manual-processing' })).status).toBe(200);
+      expect((await request(app).post(`/api/v1/admin/orders/suborders/${platformSuborder.id}/transition`)
+        .set('Authorization', admin).send({ target: 'ready_for_dispatch', reason: 'audit-manual-ready' })).status).toBe(200);
+
+      await prisma.driverApplication.upsert({
+        where: { userId: driverId },
+        create: { userId: driverId, fullName: 'audit-driver', phone: '03000000000', status: 'APPROVED' },
+        update: { status: 'APPROVED' },
+      });
+      const driverAssignmentRequest = () => request(app)
+        .post(`/api/v1/admin/manual-orders/${orderId}/assign-driver`)
+        .set('Authorization', admin)
+        .send({ driver_user_id: driverId });
+      const assignments = await Promise.all([driverAssignmentRequest(), driverAssignmentRequest()]);
+      expect(assignments.map((response) => response.status)).toEqual([200, 200]);
+      const assignment = await prisma.driverAssignment.findUniqueOrThrow({ where: { orderId } });
+      expect(await prisma.driverAssignment.count({ where: { orderId } })).toBe(1);
+      expect(await prisma.driverEvent.count({
+        where: { assignmentId: assignment.id, eventType: 'ASSIGNED' },
+      })).toBe(1);
+
+      const driver = await bearer(driverId, ['DRIVER']);
+      expect((await request(app).post(`/api/v1/driver/assignments/${assignment.id}/pickup`)
+        .set('Authorization', driver).send({ note: 'audit-manual-picked-up' })).status).toBe(200);
+      expect((await request(app).post(`/api/v1/driver/assignments/${assignment.id}/out-for-delivery`)
+        .set('Authorization', driver).send({ note: 'audit-manual-out-for-delivery' })).status).toBe(200);
+
+      const customer = await bearer(manualCustomerId, ['CUSTOMER']);
+      expect((await request(app).post(`/api/v1/orders/${orderId}/delivery-otp/request`)
+        .set('Authorization', customer)).status).toBe(200);
+      const otpMessage = await prisma.notificationOutbox.findFirstOrThrow({
+        where: { recipientUserId: manualCustomerId, subject: { contains: 'Delivery verification for order' } },
+        orderBy: { createdAt: 'desc' },
+      });
+      const otpCode = decryptSecret((otpMessage.payload as { encryptedCode: string }).encryptedCode);
+      expect((await request(app).post(`/api/v1/driver/assignments/${assignment.id}/verify-otp`)
+        .set('Authorization', driver).send({ code: otpCode })).status).toBe(200);
+      expect((await request(app).post(`/api/v1/driver/assignments/${assignment.id}/delivered`)
+        .set('Authorization', driver).send({ note: 'audit-manual-delivered' })).status).toBe(200);
+
+      const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+      const collected = await request(app)
+        .post(`/api/v1/driver/assignments/${assignment.id}/cod`)
+        .set('Authorization', driver)
+        .send({ amount: codDue, idempotency_key: `manual-cod-${randomUUID()}` });
+      expect(collected.status, JSON.stringify(collected.body)).toBe(200);
+      const reconciled = await request(app)
+        .post('/api/v1/admin/drivers/cash/reconcile')
+        .set('Authorization', admin)
+        .send({ assignment_id: assignment.id, amount: codDue });
+      expect(reconciled.status).toBe(200);
+      const reconciledAssignment = await prisma.driverAssignment.findUniqueOrThrow({ where: { id: assignment.id } });
+      expect(Number(reconciledAssignment.cashReconciledAmount)).toBe(codDue);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).paymentStatus).toBe('PAID');
+      expect(await prisma.driverEvent.count({
+        where: { assignmentId: assignment.id, eventType: 'OUT_FOR_DELIVERY' },
+      })).toBe(1);
     });
   });
 });

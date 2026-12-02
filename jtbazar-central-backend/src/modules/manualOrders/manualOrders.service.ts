@@ -409,6 +409,19 @@ async function createOrderFromInput(client: Tx, input: ManualOrderInput, key: st
     });
   }
 
+  if (paymentMethod === PaymentMethod.COD && paid.lessThan(quote.total)) {
+    const expectedCodAmount = apiMoney(money(quote.total).minus(paid));
+    await client.paymentTransaction.create({
+      data: {
+        orderId,
+        provider: 'COD',
+        amount: expectedCodAmount,
+        status: PaymentStatus.PENDING,
+        safeMetadata: { platform: 'manual', expected_cod_amount: expectedCodAmount },
+      },
+    });
+  }
+
   if (!paid.isZero()) {
     await client.paymentTransaction.create({
       data: {

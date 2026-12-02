@@ -77,14 +77,23 @@ const vendorApiPaths = {
   '/driver/assignments/{id}/out-for-delivery': {
     post: { tags: ['Driver'], summary: 'Move a picked-up order to out_for_delivery', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Milestone recorded' } } },
   },
+  '/driver/assignments/{id}/verify-otp': {
+    post: { tags: ['Driver'], summary: 'Verify the time-limited, single-use customer delivery OTP', security: [{ bearerAuth: [] }], responses: { '200': { description: 'OTP verified' }, '400': { description: 'Invalid, expired, or exhausted OTP' }, '409': { description: 'OTP already used' } } },
+  },
+  '/driver/assignments/{id}/proof': {
+    post: { tags: ['Driver'], summary: 'Upload private delivery proof for an owned assignment', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Proof uploaded' }, '409': { description: 'Proof already uploaded or assignment closed' } } },
+  },
   '/driver/assignments/{id}/delivered': {
-    post: { tags: ['Driver'], summary: 'Record customer delivery and move the order to delivered', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' } } },
+    post: { tags: ['Driver'], summary: 'Complete an owned delivery after successful OTP verification', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' }, '403': { description: 'Delivery OTP required' }, '409': { description: 'Invalid status' } } },
   },
   '/driver/assignments/{id}/failed': {
     post: { tags: ['Driver'], summary: 'Record a failed delivery with a mandatory failure reason', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Failure recorded' } } },
   },
   '/driver/assignments/{id}/refused': {
     post: { tags: ['Driver'], summary: 'Record customer refusal and return the parcel', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Refusal recorded' } } },
+  },
+  '/driver/assignments/{id}/cod': {
+    post: { tags: ['Driver'], summary: 'Record idempotent COD collection against an owned delivered assignment', security: [{ bearerAuth: [] }], responses: { '200': { description: 'COD recorded' }, '409': { description: 'COD not collectable or over-collected' } } },
   },
   '/vendor/orders': {
     get: { tags: ['Vendor'], summary: 'List own seller order items, maximum 12 distinct orders per page', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Order items grouped by order' } } },
@@ -232,6 +241,8 @@ const adminApiPaths = {
   '/admin/orders/drivers': { get: adminRead('Approved driver options') },
   '/admin/orders/drivers/cash': { get: adminRead('Driver cash summary') },
   '/admin/orders/drivers/cash/reconcile': { post: adminWrite('Reconcile driver cash') },
+  '/admin/orders/{id}/otp/generate': { post: adminWrite('Generate a single-use expiring delivery OTP for a picked-up assignment') },
+  '/admin/orders/{id}/otp': { get: adminRead('Read delivery OTP availability and attempt state') },
   '/admin/manual-orders': { get: adminRead('Paged manual orders'), post: adminWrite('Create a manual order with server-calculated prices, Parent Order, Suborders and deferred stock reservation') },
   '/admin/manual-orders/quote': { post: adminWrite('Price a manual order from live catalog, delivery settings and campaigns without writing data') },
   '/admin/manual-orders/drafts': { get: adminRead('Paged unconverted manual order drafts'), post: adminWrite('Save a manual order draft without reservation or a confirmed order') },
@@ -423,8 +434,15 @@ const customerApiPaths = {
     delete: { tags: ['Customer'], summary: 'Remove selected cart lines', security: [{ bearerAuth: [] }], responses: { '204': { description: 'Removed' } } },
   },
   '/customer/uploads': {
-    post: { tags: ['Customer'], summary: 'Save a base64 image under the caller-owned path', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Uploaded' } } },
+    post: { tags: ['Customer'], summary: 'Save an image under the caller-owned path, including private Driver documents', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Uploaded' } } },
     delete: { tags: ['Customer'], summary: 'Remove a caller-owned upload', security: [{ bearerAuth: [] }], responses: { '204': { description: 'Removed' } } },
+  },
+  '/customer/driver/application-access': {
+    get: { tags: ['Customer'], summary: 'Check whether Admin enabled Driver application access', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Access state and application status' }, '403': { description: 'Active customer account required' } } },
+  },
+  '/customer/driver/application': {
+    get: { tags: ['Customer'], summary: 'Read own Driver application status', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Application status or null' } } },
+    post: { tags: ['Customer'], summary: 'Submit a Driver application referencing caller-owned private documents', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Application submitted' }, '403': { description: 'Access not enabled or document not owned' }, '409': { description: 'Duplicate application' } } },
   },
   '/customer/push-token': {
     post: { tags: ['Customer'], summary: 'Register a web push token', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Registered' } } },

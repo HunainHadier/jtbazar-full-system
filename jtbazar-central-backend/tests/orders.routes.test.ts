@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tx = {
   $executeRaw: vi.fn(),
+  $queryRaw: vi.fn(),
   order: { create: vi.fn() },
   suborder: { create: vi.fn() },
   orderItem: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
@@ -18,6 +19,8 @@ const tx = {
   paymentTransaction: { create: vi.fn() },
   notification: { create: vi.fn() },
   notificationOutbox: { create: vi.fn() },
+  driverAssignment: { findUnique: vi.fn() },
+  deliveryOtpSecret: { findUnique: vi.fn(), upsert: vi.fn() },
 };
 
 vi.mock('../src/config/database', () => ({
@@ -40,6 +43,7 @@ vi.mock('../src/config/database', () => ({
     sellerProfile: { findUnique: vi.fn() },
     productMedia: { findMany: vi.fn() },
     deliveryOtpSecret: { findMany: vi.fn() },
+    driverAssignment: { findUnique: vi.fn() },
     case: { findMany: vi.fn(), create: vi.fn() },
     review: { findMany: vi.fn(), create: vi.fn() },
     notificationOutbox: { create: vi.fn() },
@@ -181,6 +185,10 @@ beforeEach(() => {
   tx.inventory.findMany.mockResolvedValue([]);
   tx.inventory.updateMany.mockResolvedValue({ count: 1 });
   tx.$executeRaw.mockResolvedValue(1);
+  tx.$queryRaw.mockResolvedValue([]);
+  tx.driverAssignment.findUnique.mockResolvedValue({ status: 'PICKED_UP' });
+  tx.deliveryOtpSecret.findUnique.mockResolvedValue(null);
+  tx.deliveryOtpSecret.upsert.mockResolvedValue({ id: 'delivery-otp' });
   tx.productCampaign.findMany.mockResolvedValue([]);
   tx.sellerProfile.findUnique.mockResolvedValue(null);
   db.product.findMany.mockResolvedValue([productRow()]);
@@ -844,5 +852,36 @@ describe('Order API contracts', () => {
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('REVIEW_NOT_ELIGIBLE');
     expect(db.review.create).not.toHaveBeenCalled();
+  });
+
+  it('creates a hashed, encrypted, expiring delivery OTP for an active picked-up order', async () => {
+    db.order.findFirst.mockResolvedValue({
+      id: orderId,
+      orderNumber,
+      source: 'WEBSITE',
+      assignments: [{ id: 'delivery-assignment', status: 'PICKED_UP' }],
+    });
+
+    const response = await request(app)
+      .post(`/api/v1/orders/${orderId}/delivery-otp/request`)
+      .set('Authorization', auth());
+
+    expect(response.status).toBe(200);
+    expect(response.body.accepted).toBe(true);
+    expect(tx.deliveryOtpSecret.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { assignmentId: 'delivery-assignment' },
+      create: expect.objectContaining({
+        orderId,
+        otpHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        expiresAt: expect.any(Date),
+      }),
+    }));
+    const outboxData = tx.notificationOutbox.create.mock.calls[0][0].data;
+    expect(outboxData.payload).toEqual(expect.objectContaining({
+      purpose: 'delivery',
+      encryptedCode: expect.any(String),
+      expiresInSeconds: 1800,
+    }));
+    expect(outboxData.payload).not.toHaveProperty('code');
   });
 });

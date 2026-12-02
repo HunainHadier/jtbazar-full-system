@@ -283,6 +283,7 @@ enum DriverEventType {
   ASSIGNED
   REASSIGNED
   PICKED_UP
+  OUT_FOR_DELIVERY
   DELIVERED
   FAILED
   OTP_VERIFIED
@@ -885,7 +886,6 @@ model Inventory {
   variantId         String?  @db.Char(36)
   quantity          Int      @default(0)
   reservedQuantity  Int      @default(0)
-  reservationBackfillCorrected Boolean @default(false)
   lowStockThreshold Int?
   updatedAt         DateTime @updatedAt @db.DateTime(6)
 

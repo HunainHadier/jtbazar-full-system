@@ -2307,6 +2307,7 @@ export async function driverMilestone(
     idempotencyKey?: string | null;
   },
 ) {
+  await tx.$queryRaw`SELECT \`id\` FROM \`DriverAssignment\` WHERE \`orderId\` = ${input.orderId} FOR UPDATE`;
   if (input.idempotencyKey) {
     const existing = await tx.orderEvent.findUnique({
       where: { idempotencyKey: eventKey(input.orderId, input.idempotencyKey) },
@@ -2332,6 +2333,12 @@ export async function driverMilestone(
   if (order.orderStatus === OrderStatus.CANCELLED || order.orderStatus === OrderStatus.RETURNED) {
     fail(409, 'INVALID_STATUS', 'This order is no longer in customer delivery.');
   }
+  if (input.milestone === 'out_for_delivery' && order.orderStatus === OrderStatus.OUT_FOR_DELIVERY) {
+    fail(409, 'INVALID_STATUS', 'This delivery is already out for delivery.');
+  }
+  if (input.milestone === 'delivered' && order.orderStatus !== OrderStatus.OUT_FOR_DELIVERY) {
+    fail(409, 'INVALID_STATUS', 'The order must be out for delivery before it can be marked delivered.');
+  }
 
   const actor: Actor = { id: input.driverId, role: 'DRIVER' };
   const reason = input.reason?.trim() || `Driver recorded ${input.milestone.replace(/_/g, ' ')}`;
@@ -2355,6 +2362,7 @@ export async function driverMilestone(
     target = VendorFulfillmentStatus.OUT_FOR_DELIVERY;
     parentTarget = OrderStatus.OUT_FOR_DELIVERY;
     assignmentStatus = DriverAssignmentStatus.PICKED_UP;
+    eventType = DriverEventType.OUT_FOR_DELIVERY;
   } else if (input.milestone === 'delivered') {
     if (assignment.status !== DriverAssignmentStatus.PICKED_UP) {
       fail(409, 'INVALID_STATUS', 'Only a picked-up delivery can be marked delivered.');
@@ -2466,6 +2474,7 @@ export async function collectCod(
   tx: Tx,
   input: { orderId: string; actor: Actor; amount: number; idempotencyKey?: string | null },
 ) {
+  await tx.$queryRaw`SELECT \`id\` FROM \`Order\` WHERE \`id\` = ${input.orderId} FOR UPDATE`;
   if (input.idempotencyKey) {
     const existing = await tx.orderEvent.findUnique({
       where: { idempotencyKey: eventKey(input.orderId, input.idempotencyKey) },
@@ -2492,12 +2501,18 @@ export async function collectCod(
   }
   const amount = money(input.amount);
   if (amount.lessThanOrEqualTo(0)) fail(400, 'VALIDATION_ERROR', 'Collected amount must be positive.');
-  const expected = money(order.total);
   const payment = await tx.paymentTransaction.findFirst({
     where: { orderId: order.id, provider: 'COD' },
     orderBy: { createdAt: 'asc' },
   });
   if (!payment) fail(409, 'COD_PAYMENT_MISSING', 'No COD record exists for this order.');
+  const paymentMetadata = payment.safeMetadata;
+  const expectedCodAmount = paymentMetadata
+    && typeof paymentMetadata === 'object'
+    && !Array.isArray(paymentMetadata)
+    ? paymentMetadata.expected_cod_amount
+    : undefined;
+  const expected = money(expectedCodAmount ?? order.total);
   const already = money(payment.status === PaymentStatus.PENDING ? 0 : payment.amount);
   if (already.plus(amount).greaterThan(expected)) {
     fail(409, 'COD_OVERCOLLECTION', 'Collected COD cannot exceed the adjusted expected amount.', {

@@ -24,9 +24,11 @@ vi.mock('../src/config/database', () => ({
     productVariant: { findMany: vi.fn() },
     inventory: { findMany: vi.fn() },
     pushToken: { upsert: vi.fn(), deleteMany: vi.fn(), findFirst: vi.fn() },
-    user: { findUniqueOrThrow: vi.fn() },
+    user: { findUniqueOrThrow: vi.fn(), findFirst: vi.fn() },
     sellerProfile: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     notificationOutbox: { create: vi.fn() },
+    customerDriverAccess: { findUnique: vi.fn() },
+    driverApplication: { findUnique: vi.fn(), create: vi.fn() },
   },
 }));
 
@@ -39,12 +41,16 @@ vi.mock('../src/modules/storage/localStorage', () => ({
 }));
 
 import { prisma } from '../src/config/database';
-import { saveBase64Upload, removeUpload } from '../src/modules/storage/localStorage';
+import { saveBase64Upload, removeUpload, readUpload } from '../src/modules/storage/localStorage';
 import { createApp } from '../src/app';
 import { signAccessToken } from '../src/modules/auth/tokens';
 
 const db = prisma as unknown as Record<string, any>;
-const storage = { saveBase64Upload: saveBase64Upload as ReturnType<typeof vi.fn>, removeUpload: removeUpload as ReturnType<typeof vi.fn> };
+const storage = {
+  saveBase64Upload: saveBase64Upload as ReturnType<typeof vi.fn>,
+  removeUpload: removeUpload as ReturnType<typeof vi.fn>,
+  readUpload: readUpload as ReturnType<typeof vi.fn>,
+};
 const app = createApp();
 const userId = '44444444-4444-4444-8444-444444444444';
 const otherUserId = '55555555-5555-4555-8555-555555555555';
@@ -159,6 +165,15 @@ beforeEach(() => {
   tx.cartItem.createMany.mockResolvedValue({ count: 1 });
   db.pushToken.findFirst.mockResolvedValue(null);
   db.sellerProfile.findUnique.mockResolvedValue(null);
+  db.user.findFirst.mockResolvedValue({ id: userId });
+  db.customerDriverAccess.findUnique.mockResolvedValue({ enabled: true });
+  db.driverApplication.findUnique.mockResolvedValue(null);
+  db.driverApplication.create.mockResolvedValue({
+    id: 'driver-application-id',
+    status: 'PENDING',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  });
+  storage.readUpload.mockResolvedValue({ buffer: Buffer.from('document'), mimeType: 'image/jpeg' });
   storage.saveBase64Upload.mockResolvedValue({ bucket: 'customer-avatars', key: `${userId}/a.png`, url: `/files/customer-avatars/${userId}/a.png` });
   tx.cartItem.findFirst.mockResolvedValue(null);
   tx.supportTicket.create.mockResolvedValue({
@@ -181,6 +196,83 @@ describe('Customer API contracts', () => {
     const response = await request(app).get('/api/v1/customer/cart');
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('prevents a customer without Admin-enabled access from applying as a Driver', async () => {
+    db.customerDriverAccess.findUnique.mockResolvedValue({ enabled: false });
+    const response = await request(app)
+      .post('/api/v1/customer/driver/application')
+      .set('Authorization', auth())
+      .send({
+        full_name: 'Buyer Driver',
+        phone: '03001234567',
+        vehicle_type: 'Motorcycle',
+        current_address: 'Street 1, Lahore',
+        cnic_front_path: `${userId}/front.jpg`,
+        cnic_back_path: `${userId}/back.jpg`,
+        vehicle_plate_image_path: `${userId}/plate.jpg`,
+      });
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('DRIVER_APPLICATION_NOT_ENABLED');
+    expect(db.driverApplication.create).not.toHaveBeenCalled();
+  });
+
+  it('submits one application using only the customer own private documents', async () => {
+    const response = await request(app)
+      .post('/api/v1/customer/driver/application')
+      .set('Authorization', auth())
+      .send({
+        full_name: 'Buyer Driver',
+        phone: '03001234567',
+        vehicle_type: 'Motorcycle',
+        current_address: 'Street 1, Lahore',
+        cnic_front_path: `${userId}/front.jpg`,
+        cnic_back_path: `${userId}/back.jpg`,
+        vehicle_plate_image_path: `${userId}/plate.jpg`,
+      });
+    expect(response.status).toBe(201);
+    expect(response.body.application.status).toBe('PENDING');
+    expect(storage.readUpload).toHaveBeenCalledTimes(3);
+    expect(db.driverApplication.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ userId, fullName: 'Buyer Driver' }),
+    }));
+  });
+
+  it('rejects Driver application document paths owned by another account', async () => {
+    const response = await request(app)
+      .post('/api/v1/customer/driver/application')
+      .set('Authorization', auth())
+      .send({
+        full_name: 'Buyer Driver',
+        phone: '03001234567',
+        vehicle_type: 'Motorcycle',
+        current_address: 'Street 1, Lahore',
+        cnic_front_path: `${otherUserId}/front.jpg`,
+        cnic_back_path: `${userId}/back.jpg`,
+        vehicle_plate_image_path: `${userId}/plate.jpg`,
+      });
+    expect(response.status).toBe(403);
+    expect(storage.readUpload).not.toHaveBeenCalled();
+    expect(db.driverApplication.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate Driver applications', async () => {
+    db.driverApplication.findUnique.mockResolvedValue({ id: 'existing', status: 'REJECTED' });
+    const response = await request(app)
+      .post('/api/v1/customer/driver/application')
+      .set('Authorization', auth())
+      .send({
+        full_name: 'Buyer Driver',
+        phone: '03001234567',
+        vehicle_type: 'Motorcycle',
+        current_address: 'Street 1, Lahore',
+        cnic_front_path: `${userId}/front.jpg`,
+        cnic_back_path: `${userId}/back.jpg`,
+        vehicle_plate_image_path: `${userId}/plate.jpg`,
+      });
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('DUPLICATE_APPLICATION');
+    expect(db.driverApplication.create).not.toHaveBeenCalled();
   });
 
   it('scopes addresses to the signed-in account', async () => {

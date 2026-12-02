@@ -15,6 +15,7 @@ import {
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { prisma } from '../config/database';
+import { encryptSecret, hashOtp, numericCode } from '../modules/auth/crypto';
 import {
   assertReplayFingerprint,
   checkoutFingerprint,
@@ -771,26 +772,54 @@ router.post('/:id/delivery-otp/request', asyncHandler(async (req, res) => {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { email: true } });
   const order = await prisma.order.findFirst({
     where: { id: req.params.id, ...(await orderWhere(req.auth!.userId, user.email)) },
-    include: { assignments: { select: { status: true } } },
+    include: { assignments: { select: { id: true, status: true } } },
   });
   if (!order) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
-  const pickedUp = order.assignments.some((assignment) => assignment.status === DriverAssignmentStatus.PICKED_UP);
-  if (!pickedUp) {
+  const assignment = order.assignments.find((row) => row.status === DriverAssignmentStatus.PICKED_UP);
+  if (!assignment) {
     throw new ApiError(
       400,
       'DELIVERY_OTP_UNAVAILABLE',
       'There is no active picked-up delivery for this order. OTP becomes available after the assigned driver picks up the parcel.',
     );
   }
-  await prisma.notificationOutbox.create({
-    data: {
-      channel: OutboxChannel.EMAIL,
-      dedupeKey: `delivery-otp-request:${order.id}:${Date.now()}`,
-      recipientUserId: req.auth!.userId,
-      recipientEmail: user.email,
-      subject: `Delivery verification for order ${order.orderNumber}`,
-      payload: { event: 'delivery_otp', order_id: order.id, order_number: order.orderNumber, platform: 'website' },
-    },
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT \`id\` FROM \`DriverAssignment\` WHERE \`id\` = ${assignment.id} FOR UPDATE`;
+    const activeAssignment = await tx.driverAssignment.findUnique({ where: { id: assignment.id }, select: { status: true } });
+    if (!activeAssignment || activeAssignment.status !== DriverAssignmentStatus.PICKED_UP) {
+      throw new ApiError(409, 'DELIVERY_OTP_UNAVAILABLE', 'The delivery is no longer active.');
+    }
+    const now = new Date();
+    const existing = await tx.deliveryOtpSecret.findUnique({ where: { assignmentId: assignment.id } });
+    if (
+      existing?.verifiedAt ||
+      (existing && existing.expiresAt > now && existing.attempts < 5)
+    ) return;
+
+    const code = numericCode(6);
+    const expiresAt = new Date(now.getTime() + 30 * 60_000);
+    await tx.deliveryOtpSecret.upsert({
+      where: { assignmentId: assignment.id },
+      create: { assignmentId: assignment.id, orderId: order.id, otpHash: hashOtp('delivery', code), expiresAt },
+      update: { otpHash: hashOtp('delivery', code), expiresAt, attempts: 0, verifiedAt: null },
+    });
+    await tx.notificationOutbox.create({
+      data: {
+        channel: OutboxChannel.EMAIL,
+        dedupeKey: `delivery-otp-request:${assignment.id}:${expiresAt.getTime()}`,
+        recipientUserId: req.auth!.userId,
+        recipientEmail: user.email,
+        subject: `Delivery verification for order ${order.orderNumber}`,
+        payload: {
+          purpose: 'delivery',
+          encryptedCode: encryptSecret(code),
+          expiresInSeconds: 30 * 60,
+          order_id: order.id,
+          order_number: order.orderNumber,
+          platform: order.source.toLowerCase(),
+        },
+      },
+    });
   });
   res.json({ accepted: true });
 }));

@@ -1,16 +1,31 @@
 import { Router, type Request } from 'express';
-import { DriverAssignmentStatus, DriverFailureReason, OrderStatus, VendorFulfillmentStatus } from '@prisma/client';
+import { DriverAssignmentStatus, DriverEventType, DriverFailureReason, OrderStatus, VendorFulfillmentStatus } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '../config/database';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
 import { apiMoney } from '../modules/checkout/money';
-import { driverMilestone, type DriverMilestone } from '../modules/orderManagement/orderManagement.service';
+import { collectCod, driverMilestone, type DriverMilestone } from '../modules/orderManagement/orderManagement.service';
+import { constantTimeEqual, hashOtp } from '../modules/auth/crypto';
+import { deleteUpload, saveBase64Upload } from '../modules/storage/localStorage';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 router.use(requireAuth, requireRole('DRIVER'));
+router.use(asyncHandler(async (req, _res, next) => {
+  const eligible = await prisma.driverApplication.findFirst({
+    where: {
+      userId: req.auth!.userId,
+      status: 'APPROVED',
+      user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
+    },
+    select: { id: true },
+  });
+  if (!eligible) throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An active, approved Driver account is required.');
+  next();
+}));
 
 const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : null);
 const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : null);
@@ -146,7 +161,6 @@ router.get('/assignments/:id', asyncHandler(async (req, res) => {
 const noteSchema = z.object({
   body: z.object({
     note: z.string().trim().max(1000).optional(),
-    proof_path: z.string().trim().max(512).optional(),
     idempotency_key: z.string().trim().min(8).max(120).optional(),
   }).passthrough(),
 });
@@ -167,15 +181,21 @@ const exceptionSchema = z.object({
 async function applyMilestone(req: Request, milestone: DriverMilestone) {
   const assignment = await ownedAssignment(req);
   const body = req.parsed ? (req.parsed as any).body : req.body;
-  const result = await prisma.$transaction((tx) => driverMilestone(tx, {
-    orderId: assignment.orderId,
-    driverId: req.auth!.userId,
-    milestone,
-    reason: body?.note ?? null,
-    proofPath: body?.proof_path ?? null,
-    failureReason: body?.failure_reason as DriverFailureReason | undefined,
-    idempotencyKey: requestKey(req),
-  }));
+  const result = await prisma.$transaction(async (tx) => {
+    if (milestone === 'delivered') {
+      const otp = await tx.deliveryOtpSecret.findUnique({ where: { assignmentId: assignment.id } });
+      if (!otp?.verifiedAt) throw new ApiError(403, 'DELIVERY_OTP_REQUIRED', 'A valid delivery OTP must be verified before completing delivery.');
+    }
+    return driverMilestone(tx, {
+      orderId: assignment.orderId,
+      driverId: req.auth!.userId,
+      milestone,
+      reason: body?.note ?? null,
+      proofPath: milestone === 'delivered' ? assignment.deliveryProofPath : null,
+      failureReason: body?.failure_reason as DriverFailureReason | undefined,
+      idempotencyKey: requestKey(req),
+    });
+  });
   return result;
 }
 
@@ -187,6 +207,88 @@ router.post('/assignments/:id/pickup', validate(noteSchema), asyncHandler(async 
 router.post('/assignments/:id/out-for-delivery', validate(noteSchema), asyncHandler(async (req, res) => {
   const result = await applyMilestone(req, 'out_for_delivery');
   res.json({ replayed: result.replayed, status: lower(result.assignment.status), order_status: lower(result.order.orderStatus) as OrderStatus | null });
+}));
+
+router.post('/assignments/:id/verify-otp', validate(z.object({
+  body: z.object({ code: z.string().regex(/^\d{6}$/) }),
+})), asyncHandler(async (req, res) => {
+  const assignment = await ownedAssignment(req);
+  if (assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(409, 'INVALID_STATUS', 'The delivery must be picked up before OTP verification.');
+  }
+  const { code } = (req.parsed as { body: { code: string } }).body;
+  const result = await prisma.$transaction(async (tx) => {
+    const secret = await tx.deliveryOtpSecret.findUnique({ where: { assignmentId: assignment.id } });
+    const now = new Date();
+    if (!secret || secret.verifiedAt || secret.expiresAt <= now || secret.attempts >= 5) {
+      return { kind: 'invalid' as const };
+    }
+    if (!constantTimeEqual(secret.otpHash, hashOtp('delivery', code))) {
+      await tx.deliveryOtpSecret.updateMany({
+        where: { id: secret.id, verifiedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+        data: { attempts: { increment: 1 } },
+      });
+      return { kind: 'invalid' as const };
+    }
+    const claimed = await tx.deliveryOtpSecret.updateMany({
+      where: { id: secret.id, verifiedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+      data: { verifiedAt: now },
+    });
+    if (claimed.count !== 1) return { kind: 'already_used' as const };
+    await tx.driverEvent.create({
+      data: {
+        assignmentId: assignment.id,
+        orderId: assignment.orderId,
+        driverUserId: req.auth!.userId,
+        eventType: DriverEventType.OTP_VERIFIED,
+      },
+    });
+    return { kind: 'verified' as const };
+  });
+  if (result.kind === 'invalid') throw new ApiError(400, 'INVALID_DELIVERY_OTP', 'The delivery OTP is invalid, expired, or already used.');
+  if (result.kind === 'already_used') throw new ApiError(409, 'DELIVERY_OTP_ALREADY_USED', 'The delivery OTP has already been used.');
+  res.json({ verified: true });
+}));
+
+const proofSchema = z.object({
+  body: z.object({
+    mime_type: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/avif']),
+    base64: z.string().min(1).max(7_000_000),
+  }),
+});
+
+router.post('/assignments/:id/proof', validate(proofSchema), asyncHandler(async (req, res) => {
+  const assignment = await ownedAssignment(req);
+  if (assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(409, 'INVALID_STATUS', 'Delivery proof can only be uploaded for an active picked-up delivery.');
+  }
+  if (assignment.deliveryProofPath) throw new ApiError(409, 'PROOF_ALREADY_UPLOADED', 'Delivery proof has already been uploaded.');
+  const { mime_type: mimeType, base64 } = (req.parsed as z.infer<typeof proofSchema>).body;
+  const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : mimeType === 'image/avif' ? 'avif' : 'jpg';
+  const key = `${assignment.id}/${req.auth!.userId}-${randomUUID()}.${extension}`;
+  const upload = await saveBase64Upload('delivery-proofs', key, base64, mimeType, 5 * 1024 * 1024);
+  try {
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.driverAssignment.updateMany({
+        where: { id: assignment.id, driverUserId: req.auth!.userId, deliveryProofPath: null, status: DriverAssignmentStatus.PICKED_UP },
+        data: { deliveryProofPath: upload.key },
+      });
+      if (updated.count !== 1) throw new ApiError(409, 'PROOF_ALREADY_UPLOADED', 'Delivery proof has already been uploaded or the assignment is no longer active.');
+      await tx.driverEvent.create({
+        data: {
+          assignmentId: assignment.id,
+          orderId: assignment.orderId,
+          driverUserId: req.auth!.userId,
+          eventType: DriverEventType.PROOF_UPLOADED,
+          details: { proof_path: upload.key },
+        },
+      });
+    });
+  } catch (error) {
+    await deleteUpload('delivery-proofs', upload.key);
+    throw error;
+  }
+  res.status(201).json({ uploaded: true });
 }));
 
 router.post('/assignments/:id/delivered', validate(noteSchema), asyncHandler(async (req, res) => {
@@ -202,6 +304,41 @@ router.post('/assignments/:id/failed', validate(exceptionSchema), asyncHandler(a
 router.post('/assignments/:id/refused', validate(exceptionSchema), asyncHandler(async (req, res) => {
   const result = await applyMilestone(req, 'refused');
   res.json({ replayed: result.replayed, status: lower(result.assignment.status), order_status: lower(result.order.orderStatus) as OrderStatus | null });
+}));
+
+router.post('/assignments/:id/cod', validate(z.object({
+  body: z.object({ amount: z.coerce.number().positive(), idempotency_key: z.string().trim().min(8).max(120) }),
+})), asyncHandler(async (req, res) => {
+  const assignment = await ownedAssignment(req);
+  if (assignment.status !== DriverAssignmentStatus.DELIVERED) {
+    throw new ApiError(409, 'INVALID_STATUS', 'COD can only be recorded after delivery.');
+  }
+  const { amount, idempotency_key: idempotencyKey } = (req.parsed as { body: { amount: number; idempotency_key: string } }).body;
+  const result = await prisma.$transaction(async (tx) => {
+    const collected = await collectCod(tx, {
+      orderId: assignment.orderId,
+      actor: { id: req.auth!.userId, role: 'DRIVER' },
+      amount,
+      idempotencyKey,
+    });
+    if (collected.replayed) return { replayed: true, amount: assignment.codCollectedAmount === null ? null : apiMoney(assignment.codCollectedAmount) };
+    const total = collected.payment ? apiMoney(collected.payment.amount) : amount;
+    await tx.driverAssignment.update({
+      where: { id: assignment.id },
+      data: { codCollectedAmount: total, codCollectedAt: new Date() },
+    });
+    await tx.driverEvent.create({
+      data: {
+        assignmentId: assignment.id,
+        orderId: assignment.orderId,
+        driverUserId: req.auth!.userId,
+        eventType: DriverEventType.COD_COLLECTED,
+        details: { amount, total_collected: total },
+      },
+    });
+    return { replayed: false, amount: total };
+  });
+  res.json(result);
 }));
 
 export default router;

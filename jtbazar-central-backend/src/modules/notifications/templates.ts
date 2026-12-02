@@ -174,6 +174,14 @@ function otpBody(kind: string, code: string, expirySeconds?: number): EmailBody 
         expirySeconds,
         note: 'Never share this code with anyone. If you did not request it, ignore this email and contact support.',
       };
+    case 'delivery':
+      return {
+        heading: 'Confirm Your Delivery',
+        paragraphs: ['Give this six-digit code to your delivery driver to confirm that your order was handed over.'],
+        code,
+        expirySeconds,
+        note: 'Only share this code when you have received your order. JTBazar staff will never ask for it by phone.',
+      };
     case 'google_bridge':
     case 'password_verify':
       return {
@@ -200,6 +208,7 @@ const otpSubjects: Record<string, string> = {
   password_reset: 'Reset your JTBazar password',
   password_verify: 'Confirm your JTBazar sign-in',
   mfa: 'Your JTBazar authenticator code',
+  delivery: 'Your JTBazar delivery verification code',
   google_bridge: 'Confirm your JTBazar sign-in',
 };
 

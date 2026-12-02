@@ -171,11 +171,12 @@ function mapUser(row: AnyRow): AnyRow {
   const user = row.user ?? {}
   return {
     ...row,
-    full_name: row.full_name ?? user.full_name ?? null,
+    full_name: row.full_name ?? row.fullName ?? user.full_name ?? user.fullName ?? null,
     email: row.email ?? user.email ?? null,
     phone: row.phone ?? user.phone ?? null,
-    user_id: row.user_id ?? row.id ?? null,
-    driver_enabled: row.enabled ?? row.driver_enabled ?? false,
+    user_id: row.user_id ?? row.userId ?? row.id ?? null,
+    driver_enabled: row.customerDriverAccess?.enabled ?? row.enabled ?? row.driver_enabled ?? false,
+    application_status: row.driverApplication?.status ?? row.application_status ?? null,
     company_name: row.company_name ?? null,
   }
 }

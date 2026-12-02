@@ -19,6 +19,7 @@ vi.mock('../src/config/database', () => {
     {
       $transaction: vi.fn(),
       $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([]),
       checkDatabase: vi.fn(),
       disconnectDatabase: vi.fn(),
     } as Record<string, unknown>,
@@ -771,17 +772,24 @@ describe('Admin operations contract details', () => {
     }));
   });
 
-  it('suspends the linked user when a driver application is rejected', async () => {
+  it('rejects a Driver application without suspending the customer account', async () => {
+    db.driverApplication.findUnique.mockResolvedValue({
+      id: productId,
+      userId: protectedCustomerId,
+      status: 'PENDING',
+      user: { status: 'ACTIVE' },
+    });
     db.driverApplication.update.mockResolvedValue({ id: productId, userId: protectedCustomerId, status: 'REJECTED' });
+    db.userRole.findUnique.mockResolvedValue({ userId: protectedCustomerId });
     const response = await request(app)
       .patch(`/api/v1/admin/drivers/applications/${productId}/review`)
       .set('Authorization', token())
       .send({ status: 'rejected', note: 'Documents not valid' });
     expect(response.status).toBe(200);
-    expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: protectedCustomerId },
-      data: expect.objectContaining({ status: 'SUSPENDED' }),
-    }));
+    expect(db.userRole.delete).toHaveBeenCalledWith({
+      where: { userId_role: { userId: protectedCustomerId, role: 'DRIVER' } },
+    });
+    expect(db.user.update).not.toHaveBeenCalled();
   });
 
   it('enqueues an email reply when an admin answers a support ticket', async () => {
@@ -931,5 +939,173 @@ describe('Admin operations contract details', () => {
     expect(db.auditLog.count).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ action: 'REFUND', entity: expect.anything() }),
     }));
+  });
+
+  it('grants only the DRIVER role on approval and revokes existing sessions', async () => {
+    const applicationId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    db.driverApplication.findUnique.mockResolvedValue({
+      id: applicationId,
+      userId: sellerUserId,
+      status: 'PENDING',
+      user: { status: 'ACTIVE' },
+    });
+    db.driverApplication.update.mockResolvedValue({ id: applicationId, userId: sellerUserId, status: 'APPROVED' });
+    db.userRole.findUnique.mockResolvedValue(null);
+
+    const response = await request(app)
+      .patch(`/api/v1/admin/drivers/applications/${applicationId}/review`)
+      .set('Authorization', token())
+      .send({ status: 'approved' });
+
+    expect(response.status).toBe(200);
+    expect(db.userRole.create).toHaveBeenCalledWith({
+      data: { userId: sellerUserId, role: 'DRIVER', assignedById: adminId },
+    });
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId: sellerUserId, revokedAt: null },
+    }));
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('revokes DRIVER access without suspending the customer account on suspension', async () => {
+    const applicationId = 'bbbbbbbb-1111-4111-8111-111111111111';
+    db.driverApplication.findUnique.mockResolvedValue({
+      id: applicationId,
+      userId: sellerUserId,
+      status: 'APPROVED',
+      user: { status: 'ACTIVE' },
+    });
+    db.driverApplication.update.mockResolvedValue({ id: applicationId, userId: sellerUserId, status: 'SUSPENDED' });
+    db.userRole.findUnique.mockResolvedValue({ userId: sellerUserId });
+
+    const response = await request(app)
+      .patch(`/api/v1/admin/drivers/applications/${applicationId}/review`)
+      .set('Authorization', token())
+      .send({ status: 'suspended', note: 'Driver access suspended' });
+
+    expect(response.status).toBe(200);
+    expect(db.userRole.delete).toHaveBeenCalledWith({
+      where: { userId_role: { userId: sellerUserId, role: 'DRIVER' } },
+    });
+    expect(db.refreshToken.updateMany).toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('requires an explanation when reconciled cash differs from reported COD', async () => {
+    db.driverAssignment.findUnique.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: null,
+      cashReconciledAt: null,
+      cashReconciliationNote: null,
+    });
+    const response = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 20 });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('RECONCILIATION_NOTE_REQUIRED');
+    expect(db.driverAssignment.update).not.toHaveBeenCalled();
+  });
+
+  it('reconciles cash with a note and treats an identical retry as a replay', async () => {
+    const reconciledAt = new Date();
+    db.driverAssignment.findUnique.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: null,
+      cashReconciledAt: null,
+      cashReconciliationNote: null,
+    });
+    db.driverAssignment.update.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: 20,
+      cashReconciledAt: reconciledAt,
+      cashReconciliationNote: 'Short by five',
+    });
+    const response = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 20, note: 'Short by five' });
+    expect(response.status).toBe(200);
+    expect(db.driverEvent.create).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    db.$transaction.mockImplementation(async (input: unknown) =>
+      typeof input === 'function' ? input(db) : Promise.all(input as unknown[]),
+    );
+    db.refreshToken.findFirst.mockResolvedValue({
+      aal: 'aal2',
+      mfaVerified: true,
+      expiresAt: new Date(Date.now() + 3_600_000),
+      user: { status: 'ACTIVE' },
+    });
+    db.driverAssignment.findUnique.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: 20,
+      cashReconciledAt: reconciledAt,
+      cashReconciliationNote: 'Short by five',
+    });
+    const replay = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 20, note: 'Short by five' });
+    expect(replay.status).toBe(200);
+    expect(replay.body.replayed).toBe(true);
+    expect(db.driverEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('only assigns manual orders to active approved Drivers', async () => {
+    db.order.findFirst.mockResolvedValue({ id: orderId });
+    db.$queryRaw.mockResolvedValue([
+      { orderStatus: 'READY_FOR_DISPATCH' },
+    ]);
+    db.driverApplication.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+      user: { status: 'ACTIVE', roles: [{ role: 'DRIVER' }] },
+    });
+    db.driverAssignment.findUnique.mockResolvedValue(null);
+
+    const response = await request(app)
+      .post(`/api/v1/admin/manual-orders/${orderId}/assign-driver`)
+      .set('Authorization', token())
+      .send({ driver_user_id: sellerUserId });
+
+    expect(response.status).toBe(200);
+    expect(db.driverAssignment.create).toHaveBeenCalledWith({
+      data: { orderId, driverUserId: sellerUserId, assignedById: adminId },
+    });
+    expect(db.driverEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: 'ASSIGNED', driverUserId: sellerUserId }),
+    }));
+  });
+
+  it('generates only a hashed, expiring OTP for an active website delivery', async () => {
+    db.driverAssignment.findUnique.mockResolvedValue({ id: inventoryId, status: 'PICKED_UP' });
+    const response = await request(app)
+      .post(`/api/v1/admin/orders/${orderId}/otp/generate`)
+      .set('Authorization', token());
+
+    expect(response.status).toBe(200);
+    expect(response.body.code).toMatch(/^\d{6}$/);
+    expect(db.deliveryOtpSecret.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { assignmentId: inventoryId },
+      create: expect.objectContaining({
+        orderId,
+        otpHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        expiresAt: expect.any(Date),
+      }),
+    }));
+    expect(db.deliveryOtpSecret.upsert.mock.calls[0][0].create).not.toHaveProperty('code');
   });
 });

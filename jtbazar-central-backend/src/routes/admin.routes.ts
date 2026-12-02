@@ -218,6 +218,40 @@ async function audit(actorId: string, action: AuditAction, entity: string, entit
   await prisma.auditLog.create({ data: { actorId, action, entity, entityId, details } });
 }
 
+async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT \`id\` FROM \`DriverApplication\` WHERE \`userId\` = ${userId} FOR UPDATE`;
+  const application = await tx.driverApplication.findUnique({
+    where: { userId },
+    select: {
+      status: true,
+      user: {
+        select: {
+          status: true,
+          roles: { where: { role: 'DRIVER' }, select: { role: true } },
+        },
+      },
+    },
+  });
+  if (
+    !application ||
+    application.status !== DriverApplicationStatus.APPROVED ||
+    application.user.status !== 'ACTIVE' ||
+    application.user.roles.length === 0
+  ) {
+    throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An active, approved Driver account is required.');
+  }
+}
+
+async function lockEligibleDeliveryOrder(tx: Prisma.TransactionClient, orderId: string): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ orderStatus: OrderStatus }>>`
+    SELECT \`orderStatus\` FROM \`Order\` WHERE \`id\` = ${orderId} FOR UPDATE
+  `;
+  if (!rows.length) throw new ApiError(404, 'NOT_FOUND', 'Order not found.');
+  if (new Set<OrderStatus>([OrderStatus.CANCELLED, OrderStatus.FAILED, OrderStatus.RETURNED, OrderStatus.DELIVERED]).has(rows[0].orderStatus)) {
+    throw new ApiError(409, 'INVALID_ORDER_STATUS', 'Cancelled or completed orders cannot be assigned for delivery.');
+  }
+}
+
 async function paged(name: string, args: Record<string, any>, q: Record<string, any>, defaultSize = 20) {
   const { page, pageSize, skip, take } = paging(q, defaultSize);
   const where = args.where ?? {};
@@ -1691,7 +1725,10 @@ router.get('/orders/pickups/overdue', asyncHandler(async (_req, res) => {
 
 router.get('/orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
-    where: { status: DriverApplicationStatus.APPROVED },
+    where: {
+      status: DriverApplicationStatus.APPROVED,
+      user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
+    },
     include: { user: { select: { fullName: true, phone: true } } },
     orderBy: { createdAt: 'desc' },
   });
@@ -1788,20 +1825,47 @@ router.post('/orders/batches/combined', validate(batchSchema), asyncHandler(asyn
 
 router.post('/orders/batches/:id/assign-driver', validate(z.object({ body: z.object({ driver_user_id: z.string().uuid() }) }).passthrough()), asyncHandler(async (req, res) => {
   const batchId = idParam(req);
-  const batch = await prisma.deliveryBatch.findUnique({ where: { id: batchId }, include: { orders: { select: { orderId: true } } } });
+  const batch = await prisma.deliveryBatch.findUnique({
+    where: { id: batchId },
+    include: { orders: { select: { orderId: true, order: { select: { orderStatus: true } } } } },
+  });
   if (!batch) throw new ApiError(404, 'NOT_FOUND', 'Delivery batch not found.');
-  const driver = await prisma.driverApplication.findUnique({ where: { userId: body(req).driver_user_id }, select: { status: true } });
-  if (!driver || driver.status !== DriverApplicationStatus.APPROVED) throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An approved driver is required.');
   const assignments = await prisma.$transaction(async (tx) => {
+    const lockedBatch = await tx.$queryRaw<Array<{ status: DeliveryBatchStatus }>>`
+      SELECT \`status\` FROM \`DeliveryBatch\` WHERE \`id\` = ${batchId} FOR UPDATE
+    `;
+    if (!lockedBatch.length) throw new ApiError(404, 'NOT_FOUND', 'Delivery batch not found.');
+    if (lockedBatch[0].status === DeliveryBatchStatus.CANCELLED || lockedBatch[0].status === DeliveryBatchStatus.DELIVERED) {
+      throw new ApiError(409, 'INVALID_BATCH_STATUS', 'A cancelled or completed batch cannot be assigned.');
+    }
+    await assertAssignableDriver(tx, body(req).driver_user_id);
     const rows: any[] = [];
     for (const order of batch.orders) {
-      const row = await tx.driverAssignment.upsert({
-        where: { orderId: order.orderId },
-        create: { orderId: order.orderId, driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId },
-        update: { driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId, status: DriverAssignmentStatus.ASSIGNED },
-      });
+      await lockEligibleDeliveryOrder(tx, order.orderId);
+      const existing = await tx.driverAssignment.findUnique({ where: { orderId: order.orderId } });
+      if (existing && existing.status !== DriverAssignmentStatus.ASSIGNED) {
+        throw new ApiError(409, 'INVALID_ASSIGNMENT_STATUS', 'A delivery cannot be reassigned after pickup or closure.');
+      }
+      const row = existing
+        ? await tx.driverAssignment.update({
+          where: { id: existing.id },
+          data: { driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId },
+        })
+        : await tx.driverAssignment.create({
+          data: { orderId: order.orderId, driverUserId: body(req).driver_user_id, assignedById: actor(req), deliveryBatchId: batchId },
+        });
       rows.push(row);
-      await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: order.orderId, driverUserId: body(req).driver_user_id, eventType: DriverEventType.ASSIGNED, details: { batch_id: batchId } } });
+      if (!existing || existing.driverUserId !== body(req).driver_user_id || existing.deliveryBatchId !== batchId) {
+        await tx.driverEvent.create({
+          data: {
+            assignmentId: row.id,
+            orderId: order.orderId,
+            driverUserId: body(req).driver_user_id,
+            eventType: existing ? DriverEventType.REASSIGNED : DriverEventType.ASSIGNED,
+            details: { batch_id: batchId },
+          },
+        });
+      }
     }
     await tx.deliveryBatch.update({ where: { id: batchId }, data: { status: DeliveryBatchStatus.IN_TRANSIT } });
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverAssignment', entityId: batchId, details: { count: rows.length } } });
@@ -2299,7 +2363,10 @@ router.get('/manual-orders', validate(genericListSchema), asyncHandler(async (re
 
 router.get('/manual-orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
-    where: { status: DriverApplicationStatus.APPROVED },
+    where: {
+      status: DriverApplicationStatus.APPROVED,
+      user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
+    },
     include: { user: { select: { fullName: true, phone: true } } },
   });
   res.json(serialize(rows));
@@ -2338,6 +2405,39 @@ router.post('/manual-orders/:id/otp/generate', asyncHandler(async (req, res) => 
   res.json({ generated: true, code });
 }));
 
+router.post('/orders/:id/otp/generate', asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: id } });
+  if (!assignment || assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(400, 'INVALID_STATUS', 'A delivery OTP can only be generated for an active picked-up assignment.');
+  }
+  const code = numericCode(6);
+  const expiresAt = new Date(Date.now() + 30 * 60_000);
+  await prisma.deliveryOtpSecret.upsert({
+    where: { assignmentId: assignment.id },
+    create: { assignmentId: assignment.id, orderId: id, otpHash: hashOtp('delivery', code), expiresAt },
+    update: { otpHash: hashOtp('delivery', code), expiresAt, attempts: 0, verifiedAt: null },
+  });
+  await audit(actor(req), AuditAction.UPDATE, 'DeliveryOtp', id);
+  res.json({ generated: true, code, expires_at: expiresAt.toISOString() });
+}));
+
+router.get('/orders/:id/otp', asyncHandler(async (req, res) => {
+  const assignment = await prisma.driverAssignment.findUnique({
+    where: { orderId: idParam(req) },
+    include: { otp: { select: { expiresAt: true, verifiedAt: true, attempts: true } } },
+  });
+  if (!assignment?.otp || assignment.status !== DriverAssignmentStatus.PICKED_UP) {
+    throw new ApiError(404, 'NOT_FOUND', 'No active delivery OTP was found.');
+  }
+  await audit(actor(req), AuditAction.VIEW_VENDOR_DOCUMENT, 'DeliveryOtp', assignment.orderId);
+  res.json({
+    status: assignment.otp.verifiedAt ? 'verified' : assignment.otp.expiresAt <= new Date() ? 'expired' : 'available',
+    expires_at: assignment.otp.expiresAt.toISOString(),
+    attempts: assignment.otp.attempts,
+  });
+}));
+
 router.get('/manual-orders/:id/otp', asyncHandler(async (req, res) => {
   const assignment = await prisma.driverAssignment.findUnique({ where: { orderId: idParam(req) }, include: { otp: true } });
   if (!assignment?.otp || assignment.status !== DriverAssignmentStatus.PICKED_UP) {
@@ -2353,15 +2453,31 @@ router.post('/manual-orders/:id/assign-driver', validate(z.object({ body: z.obje
   const id = idParam(req);
   const order = await prisma.order.findFirst({ where: { id, source: OrderSource.MANUAL }, select: { id: true } });
   if (!order) throw new ApiError(404, 'NOT_FOUND', 'Manual order not found.');
-  const driver = await prisma.driverApplication.findUnique({ where: { userId: body(req).driver_user_id }, select: { status: true } });
-  if (!driver || driver.status !== DriverApplicationStatus.APPROVED) throw new ApiError(403, 'DRIVER_NOT_APPROVED', 'An approved driver is required.');
   const assignment = await prisma.$transaction(async (tx) => {
-    const row = await tx.driverAssignment.upsert({
-      where: { orderId: id },
-      create: { orderId: id, driverUserId: body(req).driver_user_id, assignedById: actor(req) },
-      update: { driverUserId: body(req).driver_user_id, assignedById: actor(req), status: DriverAssignmentStatus.ASSIGNED },
-    });
-    await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: id, driverUserId: body(req).driver_user_id, eventType: DriverEventType.ASSIGNED } });
+    await assertAssignableDriver(tx, body(req).driver_user_id);
+    await lockEligibleDeliveryOrder(tx, id);
+    const existing = await tx.driverAssignment.findUnique({ where: { orderId: id } });
+    if (existing && existing.status !== DriverAssignmentStatus.ASSIGNED) {
+      throw new ApiError(409, 'INVALID_ASSIGNMENT_STATUS', 'A delivery cannot be reassigned after pickup or closure.');
+    }
+    const row = existing
+      ? await tx.driverAssignment.update({
+        where: { id: existing.id },
+        data: { driverUserId: body(req).driver_user_id, assignedById: actor(req) },
+      })
+      : await tx.driverAssignment.create({
+        data: { orderId: id, driverUserId: body(req).driver_user_id, assignedById: actor(req) },
+      });
+    if (!existing || existing.driverUserId !== body(req).driver_user_id) {
+      await tx.driverEvent.create({
+        data: {
+          assignmentId: row.id,
+          orderId: id,
+          driverUserId: body(req).driver_user_id,
+          eventType: existing ? DriverEventType.REASSIGNED : DriverEventType.ASSIGNED,
+        },
+      });
+    }
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'ManualOrderDriver', entityId: id } });
     return row;
   });
@@ -2723,19 +2839,31 @@ router.post('/inventory/bulk', validate(z.object({ body: z.object({
 router.get('/drivers/customers', validate(genericListSchema), asyncHandler(async (req, res) => {
   const q = query(req);
   const search = contains(q.search);
-  res.json(await paged('customerDriverAccess', {
-    where: search ? { user: { OR: [{ fullName: search }, { phone: search }, { email: search }] } } : {},
-    include: { user: { select: { fullName: true, email: true, phone: true, status: true } } },
-    orderBy: { updatedAt: 'desc' },
+  res.json(await paged('user', {
+    where: {
+      roles: { some: { role: 'CUSTOMER' } },
+      ...(search ? { OR: [{ fullName: search }, { phone: search }, { email: search }] } : {}),
+    },
+    include: {
+      customerDriverAccess: { select: { enabled: true } },
+      driverApplication: { select: { status: true } },
+    },
+    orderBy: { createdAt: 'desc' },
   }, q));
 }));
 
 router.patch('/drivers/customers/:id/access', validate(z.object({ body: z.object({ enabled: z.boolean() }) }).passthrough()), asyncHandler(async (req, res) => {
   const id = idParam(req);
   const row = await prisma.$transaction(async (tx) => {
-    const access = await tx.customerDriverAccess.update({
+    const customer = await tx.user.findFirst({
+      where: { id, roles: { some: { role: 'CUSTOMER' } } },
+      select: { id: true },
+    });
+    if (!customer) throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer account not found.');
+    const access = await tx.customerDriverAccess.upsert({
       where: { userId: id },
-      data: { enabled: body(req).enabled, enabledById: actor(req), enabledAt: new Date() },
+      create: { userId: id, enabled: body(req).enabled, enabledById: actor(req), enabledAt: new Date() },
+      update: { enabled: body(req).enabled, enabledById: actor(req), enabledAt: new Date() },
     });
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'CustomerDriverAccess', entityId: id, details: { enabled: body(req).enabled } } });
     return access;
@@ -2763,15 +2891,37 @@ router.patch('/drivers/applications/:id/review', validate(z.object({ body: z.obj
   const b = body(req);
   const status = upper(b.status) as DriverApplicationStatus;
   const application = await prisma.$transaction(async (tx) => {
+    const current = await tx.driverApplication.findUnique({
+      where: { id },
+      include: { user: { select: { status: true } } },
+    });
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Driver application not found.');
+    if (status === DriverApplicationStatus.APPROVED && current.user.status !== 'ACTIVE') {
+      throw new ApiError(409, 'ACCOUNT_NOT_ACTIVE', 'A suspended or deleted customer account cannot be approved as a Driver.');
+    }
     const row = await tx.driverApplication.update({
       where: { id },
       data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date() },
     });
-    if (status === DriverApplicationStatus.SUSPENDED || status === DriverApplicationStatus.REJECTED) {
-      await tx.user.update({ where: { id: row.userId }, data: { status: 'SUSPENDED', suspensionReason: optionalText(b.note, 1000), suspendedById: actor(req), suspendedAt: new Date() } });
-      await tx.refreshToken.updateMany({ where: { userId: row.userId, revokedAt: null }, data: { revokedAt: new Date() } });
-    } else if (status === DriverApplicationStatus.APPROVED) {
-      await tx.user.update({ where: { id: row.userId }, data: { status: 'ACTIVE', suspensionReason: null, suspendedById: null, suspendedAt: null } });
+    const driverRole = await tx.userRole.findUnique({
+      where: { userId_role: { userId: row.userId, role: 'DRIVER' } },
+      select: { userId: true },
+    });
+    let roleChanged = false;
+    if (status === DriverApplicationStatus.APPROVED) {
+      if (!driverRole) {
+        await tx.userRole.create({ data: { userId: row.userId, role: 'DRIVER', assignedById: actor(req) } });
+        roleChanged = true;
+      }
+    } else if (driverRole) {
+      await tx.userRole.delete({ where: { userId_role: { userId: row.userId, role: 'DRIVER' } } });
+      roleChanged = true;
+    }
+    if (roleChanged || current.status !== status) {
+      await tx.refreshToken.updateMany({
+        where: { userId: row.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     }
     await tx.auditLog.create({ data: { actorId: actor(req), action: status === DriverApplicationStatus.SUSPENDED ? AuditAction.SUSPEND : AuditAction.UPDATE, entity: 'DriverApplication', entityId: id, details: { status: lower(status) } } });
     return row;
@@ -2816,14 +2966,28 @@ router.post('/drivers/cash/reconcile', validate(z.object({ body: z.object({
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
   const row = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT \`id\` FROM \`DriverAssignment\` WHERE \`id\` = ${b.assignment_id} FOR UPDATE`;
+    const current = await tx.driverAssignment.findUnique({ where: { id: b.assignment_id } });
+    if (!current || current.codCollectedAmount === null) {
+      throw new ApiError(409, 'COD_NOT_COLLECTED', 'Driver-reported COD must exist before reconciliation.');
+    }
+    const note = optionalText(b.note, 1000);
+    if (Number(current.codCollectedAmount) !== Number(b.amount) && !note) {
+      throw new ApiError(400, 'RECONCILIATION_NOTE_REQUIRED', 'A reconciliation note is required when the received amount differs from the driver-reported amount.');
+    }
+    if (
+      current.cashReconciledAt &&
+      Number(current.cashReconciledAmount) === Number(b.amount) &&
+      current.cashReconciliationNote === note
+    ) return { assignment: current, replayed: true };
     const assignment = await tx.driverAssignment.update({ where: { id: b.assignment_id }, data: {
-      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: optionalText(b.note, 1000),
+      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: note,
     } });
     await tx.driverEvent.create({ data: { assignmentId: assignment.id, orderId: assignment.orderId, driverUserId: assignment.driverUserId, eventType: DriverEventType.CASH_RECONCILED, details: { amount: b.amount } } });
     await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverCash', entityId: assignment.id, details: { amount: b.amount } } });
-    return assignment;
+    return { assignment, replayed: false };
   });
-  res.json(serialize(row));
+  res.json({ ...serialize(row.assignment), replayed: row.replayed });
 }));
 
 router.get('/drivers/:id/document-url', asyncHandler(async (req, res) => {
