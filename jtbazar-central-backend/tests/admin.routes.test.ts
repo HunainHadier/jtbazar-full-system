@@ -1065,6 +1065,68 @@ describe('Admin operations contract details', () => {
     expect(db.driverEvent.create).not.toHaveBeenCalled();
   });
 
+  it('rejects reconciliation above the driver-reported collected amount', async () => {
+    db.driverAssignment.findUnique.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: null,
+      cashReconciledAt: null,
+      cashReconciliationNote: null,
+    });
+    const response = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 30, note: 'Over-collected' });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('RECONCILIATION_ABOVE_COLLECTED');
+    expect(db.driverAssignment.update).not.toHaveBeenCalled();
+    expect(db.driverEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a conflicting second reconciliation without writing duplicate financial records', async () => {
+    const reconciledAt = new Date();
+    db.driverAssignment.findUnique.mockResolvedValue({
+      id: inventoryId,
+      orderId,
+      driverUserId: sellerUserId,
+      codCollectedAmount: 25,
+      cashReconciledAmount: 20,
+      cashReconciledAt: reconciledAt,
+      cashReconciliationNote: 'Short by five',
+    });
+    const response = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 25, note: 'Different amount' });
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('ALREADY_RECONCILED');
+    expect(db.driverAssignment.update).not.toHaveBeenCalled();
+    expect(db.driverEvent.create).not.toHaveBeenCalled();
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the driver assignment does not exist', async () => {
+    db.driverAssignment.findUnique.mockResolvedValue(null);
+    const response = await request(app)
+      .post('/api/v1/admin/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 10 });
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('NOT_FOUND');
+  });
+
+  it('removes the unused legacy orders/drivers/cash/reconcile endpoint', async () => {
+    const response = await request(app)
+      .post('/api/v1/admin/orders/drivers/cash/reconcile')
+      .set('Authorization', token())
+      .send({ assignment_id: inventoryId, amount: 10 });
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('NOT_FOUND');
+    expect(db.driverAssignment.update).not.toHaveBeenCalled();
+  });
+
   it('only assigns manual orders to active approved Drivers', async () => {
     db.order.findFirst.mockResolvedValue({ id: orderId });
     db.$queryRaw.mockResolvedValue([

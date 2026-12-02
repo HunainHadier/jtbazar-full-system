@@ -19,24 +19,24 @@ import { ProductVideos } from './ProductVideos'
 import '../admin.css'
 
 const nav = [
-  { section: 'Dashboard', to: '/admin', label: 'Overview', icon: LayoutDashboard },
-  { section: 'Product catalogue & merchandising', to: '/admin/products', label: 'Products', icon: Package },
-  { section: 'Product catalogue & merchandising', to: '/admin/categories', label: 'Categories', icon: FolderTree },
-  { section: 'Product catalogue & merchandising', to: '/admin/marketing', label: 'Promotions & Marketing', icon: Megaphone },
-  { section: 'Product catalogue & merchandising', to: '/admin/product-videos', label: 'Product Videos', icon: Film },
-  { section: 'Product catalogue & merchandising', to: '/admin/reviews', label: 'Customer reviews', icon: Star },
-  { section: 'Vendor marketplace', to: '/admin/vendor-products', label: 'Vendor Products', icon: Store },
-  { section: 'Vendor marketplace', to: '/admin/sellers', label: 'Sellers', icon: Store },
-  { section: 'Vendor marketplace', to: '/admin/vendor-pickups', label: 'Vendor Pickups', icon: PackageCheck },
-  { section: 'Orders & fulfilment', to: '/admin/finance', label: 'Refunds & Settlements', icon: Wallet },
-  { section: 'Orders & fulfilment', to: '/admin/orders', label: 'Orders', icon: ClipboardList },
-  { section: 'Orders & fulfilment', to: '/admin/manual-orders', label: 'Manual Orders', icon: Plus },
-  { section: 'Orders & fulfilment', to: '/admin/inventory', label: 'Inventory', icon: Boxes },
-  { section: 'People & marketplace', to: '/admin/drivers', label: 'Drivers', icon: Truck },
-  { section: 'People & marketplace', to: '/admin/customers', label: 'Customers', icon: Users },
-  { section: 'Communication & support', to: '/admin/push-notifications', label: 'Push Notifications', icon: Bell },
-  { section: 'Communication & support', to: '/admin/cases', label: 'Cases', icon: MessageSquare },
-  { section: 'Communication & support', to: '/admin/tickets', label: 'Support tickets', icon: MessageSquare },
+  { section: 'Workspace', to: '/admin', label: 'Overview', icon: LayoutDashboard },
+  { section: 'Catalogue', to: '/admin/products', label: 'Products', icon: Package },
+  { section: 'Catalogue', to: '/admin/categories', label: 'Categories', icon: FolderTree },
+  { section: 'Catalogue', to: '/admin/marketing', label: 'Promotions & Marketing', icon: Megaphone },
+  { section: 'Catalogue', to: '/admin/product-videos', label: 'Product Videos', icon: Film },
+  { section: 'Catalogue', to: '/admin/reviews', label: 'Customer reviews', icon: Star },
+  { section: 'Marketplace', to: '/admin/vendor-products', label: 'Vendor Products', icon: Store },
+  { section: 'Marketplace', to: '/admin/sellers', label: 'Sellers', icon: Store },
+  { section: 'Marketplace', to: '/admin/vendor-pickups', label: 'Vendor Pickups', icon: PackageCheck },
+  { section: 'Orders & finance', to: '/admin/orders', label: 'Orders', icon: ClipboardList },
+  { section: 'Orders & finance', to: '/admin/manual-orders', label: 'Manual Orders', icon: Plus },
+  { section: 'Orders & finance', to: '/admin/finance', label: 'Refunds & Settlements', icon: Wallet },
+  { section: 'Orders & finance', to: '/admin/inventory', label: 'Inventory', icon: Boxes },
+  { section: 'People & delivery', to: '/admin/drivers', label: 'Drivers', icon: Truck },
+  { section: 'People & delivery', to: '/admin/customers', label: 'Customers', icon: Users },
+  { section: 'Support & activity', to: '/admin/cases', label: 'Cases', icon: MessageSquare },
+  { section: 'Support & activity', to: '/admin/tickets', label: 'Support tickets', icon: MessageSquare },
+  { section: 'Support & activity', to: '/admin/push-notifications', label: 'Push Notifications', icon: Bell },
   { section: 'System', to: '/admin/settings', label: 'Store settings', icon: Settings },
   { section: 'System', to: '/admin/audit', label: 'Audit log', icon: ShieldAlert },
 ]
@@ -361,9 +361,18 @@ function AdminShell({ children }: { children: ReactNode }) {
     }
     catch (cause) { setNotificationError(cause instanceof Error ? cause.message : 'Notifications could not be updated.') }
   }
+  const activeNav = nav.find((item) => location.pathname === item.to)
+    ?? nav.filter((item) => item.to !== '/admin' && location.pathname.startsWith(item.to + '/')).sort((left, right) => right.to.length - left.to.length)[0]
+  const pageTitle = location.pathname.startsWith('/admin/manual-orders/') ? 'Manual order detail'
+    : location.pathname.startsWith('/admin/orders/') ? 'Order detail'
+    : activeNav?.label ?? 'Admin studio'
+  const pageSection = activeNav?.section ?? 'Operations'
+  const accountInitial = (displayName ?? 'A').slice(0, 1).toUpperCase()
   return <div className={`admin-app${collapsed ? ' admin-app--collapsed' : ''}`}>
-    <aside className={`admin-sidebar ${open ? 'is-open' : ''}`}>
-      <div className="admin-brand"><img className="admin-brand-logo" src="/jtbazar-logo.webp" alt="JTBazar" /><span>JTBazar<small>ADMIN STUDIO</small></span><button type="button" className="admin-sidebar-toggle admin-sidebar-toggle--brand" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed((value) => !value)}>{collapsed ? <PanelLeftOpen size={18}/> : <PanelLeftClose size={18}/>}</button></div>
+    <a className="admin-skip-link" href="#admin-main">Skip to admin content</a>
+    <aside className={`admin-sidebar ${open ? 'is-open' : ''}`} aria-label="Admin sidebar">
+      <div className="admin-brand"><img className="admin-brand-logo" src="/jtbazar-logo.webp" alt="JTBazar" /><span>JTBazar<small>Marketplace operations</small></span><button type="button" className="admin-sidebar-toggle admin-sidebar-toggle--brand" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed((value) => !value)}>{collapsed ? <PanelLeftOpen size={18}/> : <PanelLeftClose size={18}/>}</button></div>
+      <div className="admin-sidebar-context"><span>Admin workspace</span><strong>Operations console</strong></div>
       <nav className="admin-nav" aria-label="Admin navigation">{nav.map(({ section, to, label, icon: Icon }, index) => {
         const badgeCount = notifications.filter((item) => !item.read_at && notificationSectionPath(item) === to).length
         const sectionCount = notifications.filter((item) => !item.read_at && nav.some((entry) => entry.section === section && notificationSectionPath(item) === entry.to)).length
@@ -373,10 +382,14 @@ function AdminShell({ children }: { children: ReactNode }) {
           <NavLink to={to} end={to === '/admin'} onClick={() => { setOpen(false); void markNavigationSectionRead(section) }} title={collapsed ? `${section} — ${label}` : `${section} — ${label}`} aria-current={location.pathname === to ? 'page' : undefined}><Icon size={17} /><span>{label}</span>{badgeCount > 0 && <b className="admin-nav-badge" aria-label={badgeCount + " new items"}>{badgeCount > 99 ? "99+" : badgeCount}</b>}</NavLink>
         </Fragment>
       })}</nav>
-      <div className="admin-sidebar-footer"><Link to="/"><ArrowLeft size={15} /> View storefront</Link><button onClick={() => void logout()}><LogOut size={15} /> Sign out</button></div>
+      <div className="admin-sidebar-footer">
+        <div className="admin-sidebar-user"><span className="admin-avatar">{accountInitial}</span><div><strong>{displayName ?? 'Administrator'}</strong><small>Administrator</small></div></div>
+        <Link to="/"><ArrowLeft size={15} /> View storefront</Link>
+        <button onClick={() => void logout()}><LogOut size={15} /> Sign out</button>
+      </div>
     </aside>
     {open && <button className="admin-overlay" aria-label="Close navigation" onClick={() => setOpen(false)} />}
-    <main className="admin-main"><header className="admin-topbar"><button className="admin-menu" aria-label="Open navigation" onClick={() => setOpen(true)}><Menu size={20} /></button><div><span className="admin-kicker">JTBazar operations</span><h1>{location.pathname.startsWith('/admin/manual-orders/') ? 'Manual order detail' : location.pathname.startsWith('/admin/orders/') ? 'Order detail' : nav.find((item) => location.pathname === item.to)?.label ?? 'Admin studio'}</h1></div><div className="admin-topbar-actions"><button type="button" className="admin-notification-button" aria-label={soundEnabled ? "Mute notification sound" : "Enable notification sound"} title={soundEnabled ? "Mute notification sound" : "Enable notification sound"} aria-pressed={soundEnabled} onClick={toggleNotificationSound}>{soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}</button><div className="admin-notification-wrap"><button type="button" className="admin-notification-button" aria-label={`Notifications${unreadCount ? `, ${unreadCount >= 25 ? '25 or more' : unreadCount} unread` : ''}`} aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((value) => !value); if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission(); loadNotifications() }}><Bell size={19} />{unreadCount > 0 && <span className="admin-notification-count">{unreadCount >= 25 ? '25+' : unreadCount > 9 ? '9+' : unreadCount}</span>}</button>{notificationsOpen && <div className="admin-notification-popover" role="dialog" aria-label="Admin notifications"><div className="admin-notification-heading"><strong>Notifications</strong><button type="button" onClick={() => void markAllRead()} disabled={!unreadCount}><CheckCheck size={14} /> Mark all read</button></div>{notificationError && <p className="admin-notification-error">{notificationError}</p>}{notifications.length === 0 ? <p className="admin-notification-empty">No activity notifications yet.</p> : notifications.map((item) => <button type="button" key={item.id} className={`admin-notification-item${item.read_at ? '' : ' is-unread'}`} onClick={() => void openNotification(item)}><span><strong>{item.title}</strong><small>{item.body}</small><small>{formatDate(item.created_at)}</small></span>{!item.read_at && <i aria-label="Unread" />}</button>)}</div>}</div><div className="admin-user"><span>{displayName ?? 'Administrator'}</span><span className="admin-avatar">{(displayName ?? 'A').slice(0, 1).toUpperCase()}</span></div></div></header>{children}</main>
+    <main className="admin-main" id="admin-main"><header className="admin-topbar"><button className="admin-menu" aria-label="Open navigation" onClick={() => setOpen(true)}><Menu size={20} /></button><div className="admin-topbar-title"><div className="admin-breadcrumb"><span>JTBazar admin</span><ChevronRight size={12} /><span>{pageSection}</span></div><h1>{pageTitle}</h1></div><div className="admin-topbar-actions"><button type="button" className="admin-notification-button" aria-label={soundEnabled ? "Mute notification sound" : "Enable notification sound"} title={soundEnabled ? "Mute notification sound" : "Enable notification sound"} aria-pressed={soundEnabled} onClick={toggleNotificationSound}>{soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}</button><div className="admin-notification-wrap"><button type="button" className="admin-notification-button" aria-label={`Notifications${unreadCount ? `, ${unreadCount >= 25 ? '25 or more' : unreadCount} unread` : ''}`} aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((value) => !value); if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission(); loadNotifications() }}><Bell size={19} />{unreadCount > 0 && <span className="admin-notification-count">{unreadCount >= 25 ? '25+' : unreadCount > 9 ? '9+' : unreadCount}</span>}</button>{notificationsOpen && <div className="admin-notification-popover" role="dialog" aria-label="Admin notifications"><div className="admin-notification-heading"><strong>Notifications</strong><button type="button" onClick={() => void markAllRead()} disabled={!unreadCount}><CheckCheck size={14} /> Mark all read</button></div>{notificationError && <p className="admin-notification-error">{notificationError}</p>}{notifications.length === 0 ? <p className="admin-notification-empty">No activity notifications yet.</p> : notifications.map((item) => <button type="button" key={item.id} className={`admin-notification-item${item.read_at ? '' : ' is-unread'}`} onClick={() => void openNotification(item)}><span><strong>{item.title}</strong><small>{item.body}</small><small>{formatDate(item.created_at)}</small></span>{!item.read_at && <i aria-label="Unread" />}</button>)}</div>}</div><div className="admin-user"><span className="admin-user-name">{displayName ?? 'Administrator'}</span><span className="admin-avatar">{accountInitial}</span></div></div></header>{children}</main>
   </div>
 }
 

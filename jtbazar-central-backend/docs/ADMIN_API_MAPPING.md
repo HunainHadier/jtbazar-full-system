@@ -121,7 +121,6 @@ Campaign product targets are replaced atomically inside `POST /admin/campaigns` 
 | `GET /admin/orders/pickups/overdue` | Overdue vendor pickups | `VendorPickup` |
 | `GET /admin/orders/drivers` | Approved driver options | `User`, `DriverApplication` |
 | `GET /admin/orders/drivers/cash` | Driver cash reconciliation | `DriverAssignment` |
-| `POST /admin/orders/drivers/cash/reconcile` | Reconcile driver cash | `DriverAssignment`, `DriverEvent` |
 | `GET /admin/manual-orders` | Paged manual orders | `Order(source=MANUAL_ADMIN)` |
 | `GET /admin/manual-orders/:id` | Manual order detail | `Order`, `OrderItem` |
 | `POST /admin/manual-orders` | Create manual order | `Order`, `OrderItem`, `PaymentTransaction` |

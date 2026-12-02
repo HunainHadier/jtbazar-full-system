@@ -886,6 +886,10 @@ model Inventory {
   variantId         String?  @db.Char(36)
   quantity          Int      @default(0)
   reservedQuantity  Int      @default(0)
+  /// Permanent one-time marker for the reverse-untracked-inventory backfill.
+  /// It prevents the corrective subtraction from being applied twice; do not
+  /// reset it without a new, audited data repair migration.
+  reservationBackfillCorrected Boolean @default(false)
   lowStockThreshold Int?
   updatedAt         DateTime @updatedAt @db.DateTime(6)
 

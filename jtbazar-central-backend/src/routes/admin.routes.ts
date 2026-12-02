@@ -1744,21 +1744,6 @@ router.get('/orders/drivers/cash', asyncHandler(async (_req, res) => {
   res.json(serialize(rows));
 }));
 
-router.post('/orders/drivers/cash/reconcile', validate(z.object({ body: z.object({
-  assignment_id: z.string().uuid(), amount: z.coerce.number().min(0), note: z.string().max(1000).optional(),
-}) }).passthrough()), asyncHandler(async (req, res) => {
-  const b = body(req);
-  const assignment = await prisma.$transaction(async (tx) => {
-    const row = await tx.driverAssignment.update({ where: { id: b.assignment_id }, data: {
-      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: optionalText(b.note, 1000),
-    } });
-    await tx.driverEvent.create({ data: { assignmentId: row.id, orderId: row.orderId, driverUserId: row.driverUserId, eventType: DriverEventType.CASH_RECONCILED, details: { amount: b.amount } } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverCash', entityId: row.id, details: { amount: b.amount } } });
-    return row;
-  });
-  res.json(serialize(assignment));
-}));
-
 router.get('/orders/:id/batches', asyncHandler(async (req, res) => {
   const rows = await prisma.deliveryBatch.findMany({
     where: { orders: { some: { orderId: idParam(req) } } },
@@ -2965,29 +2950,68 @@ router.post('/drivers/cash/reconcile', validate(z.object({ body: z.object({
   assignment_id: z.string().uuid(), amount: z.coerce.number().min(0), note: z.string().max(1000).optional(),
 }).passthrough() }).passthrough()), asyncHandler(async (req, res) => {
   const b = body(req);
-  const row = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
+    // Serialise financial posting for this assignment. The lock is held for the
+    // whole transaction so concurrent retries cannot post twice.
     await tx.$queryRaw`SELECT \`id\` FROM \`DriverAssignment\` WHERE \`id\` = ${b.assignment_id} FOR UPDATE`;
     const current = await tx.driverAssignment.findUnique({ where: { id: b.assignment_id } });
-    if (!current || current.codCollectedAmount === null) {
+    if (!current) throw new ApiError(404, 'NOT_FOUND', 'Driver assignment not found.');
+    if (current.codCollectedAmount === null) {
       throw new ApiError(409, 'COD_NOT_COLLECTED', 'Driver-reported COD must exist before reconciliation.');
     }
+    const collectedAmount = Number(current.codCollectedAmount);
+    const amount = Math.round(Number(b.amount) * 100) / 100;
+    if (amount > collectedAmount) {
+      throw new ApiError(
+        400,
+        'RECONCILIATION_ABOVE_COLLECTED',
+        'Reconciled cash cannot exceed the amount the driver reported as collected.',
+        { collected_amount: collectedAmount },
+      );
+    }
     const note = optionalText(b.note, 1000);
-    if (Number(current.codCollectedAmount) !== Number(b.amount) && !note) {
+    if (amount !== collectedAmount && !note) {
       throw new ApiError(400, 'RECONCILIATION_NOTE_REQUIRED', 'A reconciliation note is required when the received amount differs from the driver-reported amount.');
     }
-    if (
-      current.cashReconciledAt &&
-      Number(current.cashReconciledAmount) === Number(b.amount) &&
-      current.cashReconciliationNote === note
-    ) return { assignment: current, replayed: true };
+    // A completed reconciliation is an immutable financial record. An exact
+    // retry returns the original result; any differing retry is rejected.
+    if (current.cashReconciledAt) {
+      if (Number(current.cashReconciledAmount) === amount && (current.cashReconciliationNote ?? null) === note) {
+        return { assignment: current, replayed: true };
+      }
+      throw new ApiError(
+        409,
+        'ALREADY_RECONCILED',
+        'This assignment has already been reconciled with different financial details.',
+        { reconciled_amount: decimalNumber(current.cashReconciledAmount) },
+      );
+    }
     const assignment = await tx.driverAssignment.update({ where: { id: b.assignment_id }, data: {
-      cashReconciledAmount: b.amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: note,
+      cashReconciledAmount: amount, cashReconciledAt: new Date(), cashReconciledById: actor(req), cashReconciliationNote: note,
     } });
-    await tx.driverEvent.create({ data: { assignmentId: assignment.id, orderId: assignment.orderId, driverUserId: assignment.driverUserId, eventType: DriverEventType.CASH_RECONCILED, details: { amount: b.amount } } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'DriverCash', entityId: assignment.id, details: { amount: b.amount } } });
+    const eventDetails = {
+      amount,
+      collected_amount: collectedAmount,
+      note,
+      reconciled_by: actor(req),
+    };
+    await tx.driverEvent.create({ data: {
+      assignmentId: assignment.id,
+      orderId: assignment.orderId,
+      driverUserId: assignment.driverUserId,
+      eventType: DriverEventType.CASH_RECONCILED,
+      details: eventDetails,
+    } });
+    await tx.auditLog.create({ data: {
+      actorId: actor(req),
+      action: AuditAction.UPDATE,
+      entity: 'DriverCash',
+      entityId: assignment.id,
+      details: { ...eventDetails, order_id: assignment.orderId, driver_user_id: assignment.driverUserId },
+    } });
     return { assignment, replayed: false };
   });
-  res.json({ ...serialize(row.assignment), replayed: row.replayed });
+  res.json({ ...serialize(result.assignment), replayed: result.replayed });
 }));
 
 router.get('/drivers/:id/document-url', asyncHandler(async (req, res) => {

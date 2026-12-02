@@ -240,7 +240,6 @@ const adminApiPaths = {
   '/admin/orders/pickups/overdue': { get: adminRead('Overdue vendor pickups') },
   '/admin/orders/drivers': { get: adminRead('Approved driver options') },
   '/admin/orders/drivers/cash': { get: adminRead('Driver cash summary') },
-  '/admin/orders/drivers/cash/reconcile': { post: adminWrite('Reconcile driver cash') },
   '/admin/orders/{id}/otp/generate': { post: adminWrite('Generate a single-use expiring delivery OTP for a picked-up assignment') },
   '/admin/orders/{id}/otp': { get: adminRead('Read delivery OTP availability and attempt state') },
   '/admin/manual-orders': { get: adminRead('Paged manual orders'), post: adminWrite('Create a manual order with server-calculated prices, Parent Order, Suborders and deferred stock reservation') },
