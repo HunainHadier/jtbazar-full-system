@@ -47,6 +47,7 @@ import { prisma } from '../config/database';
 import { env } from '../config/env';
 import { hashOtp, numericCode } from '../modules/auth/crypto';
 import { apiMoney } from '../modules/checkout/money';
+import { logEvent } from '../modules/logging';
 import {
   activeRefundTotal,
   createCaseRefund,
@@ -102,6 +103,7 @@ import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
 import { saveBase64Upload, removeUpload, uploadSignature } from '../modules/storage/localStorage';
 import { asyncHandler } from '../utils/asyncHandler';
+import { codeFromName, slugify, variantCode, withUniqueSuffix } from '../utils/slug';
 
 const router = Router();
 router.use(requireAdmin);
@@ -171,7 +173,9 @@ function jsonValue(value: unknown): Prisma.InputJsonValue {
     try {
       return JSON.parse(value) as Prisma.InputJsonValue;
     } catch {
-      throw new ApiError(400, 'VALIDATION_ERROR', 'A JSON field is not valid.');
+      // Plain strings are valid JSON values too. Keep text settings and labels
+      // as strings instead of rejecting them as malformed serialized JSON.
+      return value;
     }
   }
   return (value ?? {}) as Prisma.InputJsonValue;
@@ -187,12 +191,17 @@ function decimalNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function isDecimal(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  return (value as any).constructor?.name === 'Decimal'
+    || (typeof (value as any).toFixed === 'function' && typeof (value as any).toNumber === 'function');
+}
+
 function serialize(value: unknown): any {
   if (value === null || value === undefined) return value;
   if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'object' && value !== null && (value as any).constructor?.name === 'Decimal') {
-    return Number((value as any).toString());
-  }
+  if (typeof value === 'bigint') return Number(value);
+  if (isDecimal(value)) return Number(value.toString());
   if (Array.isArray(value)) return value.map(serialize);
   if (typeof value === 'object') {
     const output: Record<string, unknown> = {};
@@ -202,6 +211,32 @@ function serialize(value: unknown): any {
     return output;
   }
   return value;
+}
+
+async function uniqueProductSlug(desired: string, ignoreId?: string): Promise<string> {
+  const base = slugify(desired, 'product').slice(0, 240);
+  let candidate = base;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const existing = await prisma.product.findUnique({ where: { slug: candidate }, select: { id: true } });
+    if (!existing || existing.id === ignoreId) return candidate;
+    candidate = withUniqueSuffix(base, 240);
+  }
+  return withUniqueSuffix(base, 240, 10);
+}
+
+async function uniqueCategorySlug(desired: string, ignoreId?: string): Promise<string> {
+  const base = slugify(desired, 'category').slice(0, 160);
+  let candidate = base;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const existing = await prisma.category.findUnique({ where: { slug: candidate }, select: { id: true } });
+    if (!existing || existing.id === ignoreId) return candidate;
+    candidate = withUniqueSuffix(base, 160);
+  }
+  return withUniqueSuffix(base, 160, 10);
+}
+
+function generatedSku(name: unknown): string | undefined {
+  return codeFromName(name) || undefined;
 }
 
 function paging(q: Record<string, any>, defaultSize = 20) {
@@ -216,6 +251,18 @@ function contains(value: unknown): Prisma.StringFilter | undefined {
 
 async function audit(actorId: string, action: AuditAction, entity: string, entityId: string, details: Prisma.InputJsonObject = {}) {
   await prisma.auditLog.create({ data: { actorId, action, entity, entityId, details } });
+  logEvent({
+    eventType: `admin.${entity.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}.${String(action).toLowerCase()}`,
+    category: 'audit',
+    severity: 'info',
+    actorId,
+    actorType: 'admin',
+    entityType: entity,
+    entityId,
+    action: String(action).toLowerCase(),
+    status: 'success',
+    metadata: details as Record<string, unknown>,
+  });
 }
 
 async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: string): Promise<void> {
@@ -395,11 +442,11 @@ const productInputSchema = z.object({
   body: z.object({
     id: z.string().uuid().optional(),
     name: z.string().min(1).max(240),
-    slug: z.string().min(1).max(240),
+    slug: z.string().max(240).optional(),
     sku: z.string().max(120).nullable().optional(),
     category_id: z.string().uuid().nullable().optional(),
     seller_id: z.string().uuid().nullable().optional(),
-    price: z.coerce.number().min(0),
+    price: z.coerce.number().positive().max(1_000_000),
     vendor_base_price: z.coerce.number().min(0).optional(),
     commission_percent: z.coerce.number().min(0).max(100).optional(),
     currency: z.string().max(3).optional(),
@@ -568,7 +615,9 @@ router.post(
   '/products',
   validate(productInputSchema),
   asyncHandler(async (req, res) => {
-    const b = body(req);
+    const b = { ...body(req) };
+    b.slug = await uniqueProductSlug(String(b.slug ?? '').trim() || String(b.name));
+    if (!String(b.sku ?? '').trim()) b.sku = generatedSku(b.name) ?? null;
     const product = await prisma.$transaction(async (tx) => {
       const created = await tx.product.create({ data: productData(b) as Prisma.ProductCreateInput });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Product', entityId: created.id, details: { name: created.name } } });
@@ -585,12 +634,15 @@ router.patch(
     const id = idParam(req);
     const existing = await prisma.product.findUnique({ where: { id }, select: { id: true, sellerId: true } });
     if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
-    const submittedSellerId = body(req)?.seller_id;
+    const b = { ...body(req) };
+    const submittedSellerId = b?.seller_id;
     if (submittedSellerId !== undefined && submittedSellerId !== existing.sellerId) {
       throw new ApiError(400, 'VALIDATION_ERROR', 'Product seller ownership cannot be changed here.');
     }
+    if (b.slug !== undefined) b.slug = await uniqueProductSlug(String(b.slug).trim() || String(b.name ?? ''), id);
+    if (b.sku !== undefined && !String(b.sku ?? '').trim() && b.name) b.sku = generatedSku(b.name) ?? null;
     const product = await prisma.$transaction(async (tx) => {
-      const updated = await tx.product.update({ where: { id }, data: productData(body(req)) as Prisma.ProductUpdateInput });
+      const updated = await tx.product.update({ where: { id }, data: productData(b) as Prisma.ProductUpdateInput });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Product', entityId: id, details: { name: updated.name } } });
       return updated;
     });
@@ -657,7 +709,7 @@ const adminVariantWriteSchema = z.object({
     option_label: z.string().min(1).max(80),
     option_value: z.string().min(1).max(120),
     sku: z.string().max(120).nullable().optional(),
-    price_override: z.union([z.number(), z.string()]).nullable().optional(),
+    price_override: z.coerce.number().positive().max(1_000_000),
     attributes: z.record(z.string(), z.unknown()).optional(),
     image_url: z.string().max(512).nullable().optional(),
     is_active: z.boolean().optional(),
@@ -670,9 +722,7 @@ function adminVariantData(item: Record<string, any>) {
     optionLabel: requiredText(item.option_label, 'option_label', 80),
     optionValue: requiredText(item.option_value, 'option_value', 120),
     sku: optionalText(item.sku, 120),
-    priceOverride: item.price_override === '' || item.price_override === null || item.price_override === undefined
-      ? null
-      : num(item.price_override, 0),
+    priceOverride: num(item.price_override, 0),
     attributes: jsonValue(item.attributes ?? {}),
     isActive: item.is_active ?? true,
     sortOrder: num(item.sort_order, 0),
@@ -740,10 +790,12 @@ router.post(
   asyncHandler(async (req, res) => {
     const productId = idParam(req);
     const b = body(req);
-    const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true } });
+    const product = await prisma.product.findUnique({ where: { id: productId }, select: { id: true, name: true, sku: true } });
     if (!product) throw new ApiError(404, 'NOT_FOUND', 'Product not found.');
+    const variantData = adminVariantData(b);
+    if (!variantData.sku) variantData.sku = variantCode(product.sku || codeFromName(product.name), variantData.optionLabel, variantData.optionValue);
     const saved = await prisma.$transaction(async (tx) => {
-      const row = await tx.productVariant.create({ data: { productId, ...adminVariantData(b) } });
+      const row = await tx.productVariant.create({ data: { productId, ...variantData } });
       await tx.auditLog.create({
         data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'ProductVariant', entityId: row.id, details: { product_id: productId } },
       });
@@ -761,13 +813,18 @@ router.patch(
     const b = body(req);
     const productId = String(b.product_id ?? '');
     if (!productId) throw new ApiError(400, 'VALIDATION_ERROR', 'product_id is required.');
-    const existing = await prisma.productVariant.findFirst({ where: { id, productId }, select: { id: true } });
-    if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Variant not found for this product.');
+    const [existing, product] = await Promise.all([
+      prisma.productVariant.findFirst({ where: { id, productId }, select: { id: true } }),
+      prisma.product.findUnique({ where: { id: productId }, select: { name: true, sku: true } }),
+    ]);
+    if (!existing || !product) throw new ApiError(404, 'NOT_FOUND', 'Variant not found for this product.');
     const expected = expectedUpdateDate(b.expected_updated_at);
+    const variantData = adminVariantData(b);
+    if (!variantData.sku) variantData.sku = variantCode(product.sku || codeFromName(product.name), variantData.optionLabel, variantData.optionValue);
     const saved = await prisma.$transaction(async (tx) => {
       const result = await tx.productVariant.updateMany({
         where: { id, productId, ...(expected ? { updatedAt: expected } : {}) },
-        data: adminVariantData(b),
+        data: variantData,
       });
       if (!result.count) {
         const current = await tx.productVariant.findFirst({ where: { id }, select: { productId: true, updatedAt: true } });
@@ -997,7 +1054,7 @@ router.get(
 router.post(
   '/categories',
   validate(z.object({ body: z.object({
-    name: z.string().min(1).max(160), slug: z.string().min(1).max(160),
+    name: z.string().min(1).max(160), slug: z.string().max(160).optional(),
     parent_id: z.string().uuid().nullable().optional(), description: z.string().nullable().optional(),
     eyebrow: z.string().nullable().optional(), image_url: z.string().nullable().optional(),
     is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
@@ -1007,9 +1064,10 @@ router.post(
   asyncHandler(async (req, res) => {
     const b = body(req);
     if (b.parent_id && b.parent_id === b.id) throw new ApiError(400, 'VALIDATION_ERROR', 'A category cannot be its own parent.');
+    const slug = await uniqueCategorySlug(String(b.slug ?? '').trim() || String(b.name));
     const category = await prisma.$transaction(async (tx) => {
       const row = await tx.category.create({ data: {
-        name: b.name, slug: b.slug, parentId: b.parent_id ?? null, description: b.description ?? null,
+        name: b.name, slug, parentId: b.parent_id ?? null, description: b.description ?? null,
         eyebrow: b.eyebrow ?? null, imageUrl: b.image_url ?? null, isActive: b.is_active ?? false,
         sortOrder: num(b.sort_order, 0), seoTitle: b.seo_title ?? null, seoDescription: b.seo_description ?? null,
         isComingSoon: b.is_coming_soon ?? false, isFoodCategory: b.is_food_category ?? false,
@@ -1024,7 +1082,7 @@ router.post(
 router.patch(
   '/categories/:id',
   validate(z.object({ body: z.object({
-    name: z.string().min(1).max(160).optional(), slug: z.string().min(1).max(160).optional(),
+    name: z.string().min(1).max(160).optional(), slug: z.string().max(160).optional(),
     parent_id: z.string().uuid().nullable().optional(), description: z.string().nullable().optional(),
     eyebrow: z.string().nullable().optional(), image_url: z.string().nullable().optional(),
     is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
@@ -1035,9 +1093,10 @@ router.patch(
     const id = idParam(req);
     const b = body(req);
     if (b.parent_id === id) throw new ApiError(400, 'VALIDATION_ERROR', 'A category cannot be its own parent.');
+    const slug = b.slug !== undefined ? await uniqueCategorySlug(String(b.slug).trim() || String(b.name ?? ''), id) : undefined;
     const category = await prisma.$transaction(async (tx) => {
       const row = await tx.category.update({ where: { id }, data: {
-        ...(b.name !== undefined ? { name: b.name } : {}), ...(b.slug !== undefined ? { slug: b.slug } : {}),
+        ...(b.name !== undefined ? { name: b.name } : {}), ...(slug !== undefined ? { slug } : {}),
         ...(b.parent_id !== undefined ? { parentId: b.parent_id } : {}),
         ...(b.description !== undefined ? { description: b.description } : {}),
         ...(b.eyebrow !== undefined ? { eyebrow: b.eyebrow } : {}),
@@ -3527,7 +3586,7 @@ const SETTINGS_KEYS = new Set([
   'store.name', 'store.announcement', 'store.support_email', 'store.support_phone', 'store.support_whatsapp',
   'store.currency', 'store.cod_enabled', 'store.return_window_days',
   'store.delivery_fee', 'store.free_delivery_enabled', 'store.additional_delivery_fee', 'store.delivery_pricing',
-  'store.commission_percent', 'store.food_area', 'store.food_delivery_fee',
+  'store.marketplace_hours', 'store.commission_percent', 'store.food_area', 'store.food_delivery_fee',
 ]);
 
 router.get('/store-settings', asyncHandler(async (_req, res) => {

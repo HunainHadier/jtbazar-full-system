@@ -9,10 +9,12 @@ export function useInfiniteProducts(options: Omit<PublicProductPageOptions, 'pag
   const [revision, setRevision] = useState(0)
   const pageRef = useRef(0)
   const busyRef = useRef(false)
+  const activeKeyRef = useRef('')
   const key = [options.categoryId ?? '', [...(options.categoryIds ?? [])].sort().join(','), options.sellerId ?? '', options.search ?? '', options.maxPrice ?? '', options.sort ?? 'newest', options.enabled !== false, options.pageSize ?? 12].join('|')
 
   useEffect(() => {
     let cancelled = false
+    activeKeyRef.current = key
     pageRef.current = 0
     busyRef.current = true
     setState((old) => ({ ...old, products: [], count: 0, loading: true, loadingMore: false, error: null, hasMore: true }))
@@ -20,25 +22,27 @@ export function useInfiniteProducts(options: Omit<PublicProductPageOptions, 'pag
     loadCachedPublicProductsPage({ ...options, page: 0, pageSize: options.pageSize ?? 12 })
       .then((result) => { if (!cancelled) setState({ products: result.products, count: result.count, loading: false, loadingMore: false, error: null, hasMore: result.hasMore }) })
       .catch(() => { if (!cancelled) setState({ products: [], count: 0, loading: false, loadingMore: false, error: 'Products could not be loaded. Please try again.', hasMore: false }) })
-      .finally(() => { busyRef.current = false })
-    return () => { cancelled = true }
+      .finally(() => { if (!cancelled && activeKeyRef.current === key) busyRef.current = false })
+    return () => { cancelled = true; if (activeKeyRef.current === key) busyRef.current = false }
   }, [key, revision])
 
   const loadMore = useCallback(async () => {
     if (busyRef.current || state.loading || !state.hasMore || options.enabled === false) return
+    const requestKey = key
     busyRef.current = true
     setState((old) => ({ ...old, loadingMore: true }))
     const nextPage = pageRef.current + 1
     try {
       const result = await loadCachedPublicProductsPage({ ...options, page: nextPage, pageSize: options.pageSize ?? 12 })
+      if (activeKeyRef.current !== requestKey) return
       pageRef.current = nextPage
       setState((old) => {
         const seen = new Set(old.products.map((product) => product.id))
         return { ...old, products: [...old.products, ...result.products.filter((product) => !seen.has(product.id))], count: result.count, loadingMore: false, hasMore: result.hasMore, error: null }
       })
     } catch {
-      setState((old) => ({ ...old, loadingMore: false, error: 'More products could not be loaded. Please try again.' }))
-    } finally { busyRef.current = false }
+      if (activeKeyRef.current === requestKey) setState((old) => ({ ...old, loadingMore: false, error: 'More products could not be loaded. Please try again.' }))
+    } finally { if (activeKeyRef.current === requestKey) busyRef.current = false }
   }, [key, state.loading, state.hasMore])
 
   const retry = useCallback(() => { setRevision((value) => value + 1) }, [])

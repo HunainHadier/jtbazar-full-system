@@ -366,12 +366,13 @@ function ShopForm({ profile, onSaved }: { profile: SellerProfile | null; onSaved
 export function VendorEntryPage() {
   const { t } = useI18n()
   const { user, loading: authLoading } = useAuth()
-  const { profile, suspensionReason: accountSuspensionReason, loading } = useFreshSellerAccount(user ?? null)
+  const { profile, suspensionReason: accountSuspensionReason, loading, profileError, refresh } = useFreshSellerAccount(user ?? null)
   usePageMeta(t('Vendor dashboard'), t('Open your JTBazar seller dashboard.'))
 
   if (authLoading) return <LoadingState label="Checking your account…" />
   if (!user) return <SignInForVendor />
   if (loading) return <LoadingState label="Checking your seller account…" />
+  if (profileError) return <section className="page-shell"><div className="placeholder-panel vendor-status" role="alert"><h2>{t('Could not load your seller application')}</h2><p>{t('Please try again. Your application form will stay closed until we can confirm its status.')}</p><button type="button" className="button button--dark" onClick={() => void refresh()}>{t('Try again')}</button></div></section>
   if (accountSuspensionReason) return <VendorGate><AccountSuspensionNotice reason={accountSuspensionReason} /></VendorGate>
   if (profile?.status === 'suspended' || profile?.vendor_locked) return <VendorGate><AccountSuspensionNotice reason={profile.vendor_lock_reason || profile.rejection_reason} /></VendorGate>
   if (profile?.status === 'approved') return <VendorGate><VendorDashboardEntry profile={profile} /></VendorGate>
@@ -381,20 +382,21 @@ export function VendorEntryPage() {
 export function VendorApplicationPage() {
   const { t } = useI18n()
   const { user, loading: authLoading } = useAuth()
-  const { profile, suspensionReason: accountSuspensionReason, loading, refresh } = useFreshSellerAccount(user ?? null)
+  const { profile, suspensionReason: accountSuspensionReason, loading, profileError, refresh } = useFreshSellerAccount(user ?? null)
   const [editing, setEditing] = useState(false)
-  const editInitialized = useRef(false)
+  const editInitializedForUser = useRef<string | null>(null)
   usePageMeta(t('Seller application'), t('Apply to sell on JTBazar.'))
 
   useEffect(() => {
-    if (editInitialized.current || loading) return
-    editInitialized.current = true
+    if (authLoading || !user || loading || profileError || editInitializedForUser.current === user.id) return
+    editInitializedForUser.current = user.id
     setEditing(!profile)
-  }, [profile, loading])
+  }, [authLoading, user?.id, profile, loading, profileError])
 
   if (authLoading) return <LoadingState label="Checking your account…" />
   if (!user) return <SignInForVendor />
   if (loading) return <LoadingState label="Loading seller application…" />
+  if (profileError) return <VendorGate><section className="page-shell"><div className="placeholder-panel vendor-status" role="alert"><h2>{t('Could not load your seller application')}</h2><p>{t('Please try again. Your application form will stay closed until we can confirm its status.')}</p><button type="button" className="button button--dark" onClick={() => void refresh()}>{t('Try again')}</button></div></section></VendorGate>
   if (accountSuspensionReason) return <VendorGate><AccountSuspensionNotice reason={accountSuspensionReason} /></VendorGate>
   if (profile?.status === 'suspended' || profile?.vendor_locked) return <VendorGate><AccountSuspensionNotice reason={profile.vendor_lock_reason || profile.rejection_reason} /></VendorGate>
   if (profile?.status === 'approved') return <Navigate to="/vendor" replace />

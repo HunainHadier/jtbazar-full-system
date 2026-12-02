@@ -9,6 +9,7 @@ import { useToast } from '../contexts/ToastContext'
 import type { Category } from '../types/category'
 import type { Product } from '../types/product'
 import { formatPKR } from '../utils/money'
+import { getVariantPriceRange } from '../utils/productPricing'
 import { usePageMeta } from '../hooks/usePageMeta'
 import { useI18n } from '../i18n/LocaleContext'
 import { useScrollReveal } from '../hooks/useScrollReveal'
@@ -373,15 +374,22 @@ function HomeProductCard({ product, campaign }: { product: Product; campaign?: P
   const alreadyInCart = product.variants.length === 0 && lines.some((line) => line.productId === product.id && !line.variantId)
   const campaignPercent = campaign && ['flash_sale', 'seasonal', 'custom'].includes(campaign.campaign_type) ? Number(campaign.discount_percent) : 0
   const bestPercent = Math.max(Number(product.discountPercent || 0), campaignPercent)
+  const variantRange = getVariantPriceRange(product.variants)
   const displayPrice = bestPercent > Number(product.discountPercent || 0) && product.originalPrice !== undefined
     ? Number((product.originalPrice * (1 - bestPercent / 100)).toFixed(2))
     : product.price
+  const rangeMin = variantRange && campaignPercent > Number(product.discountPercent || 0)
+    ? Number((variantRange.originalMin * (1 - bestPercent / 100)).toFixed(2))
+    : variantRange?.min
+  const rangeMax = variantRange && campaignPercent > Number(product.discountPercent || 0)
+    ? Number((variantRange.originalMax * (1 - bestPercent / 100)).toFixed(2))
+    : variantRange?.max
   const campaignOfferLabel = campaign?.campaign_type === 'bogo' ? `${t('Buy')} ${campaign.buy_quantity}, ${t('Get')} ${campaign.get_quantity}` : campaign?.campaign_type === 'bundle' ? t('Bundle offer') : campaign ? `${campaignPercent || bestPercent}% ${t('OFF')}` : product.discountPercent ? `${Number(product.discountPercent)}% ${t('OFF')}` : null
   const hasVariants = product.variants.length > 0
   const purchasable = product.isPublished && !['out-of-stock', 'unavailable'].includes(product.availabilityStatus)
   const canAdd = purchasable && !hasVariants
   const canChoose = purchasable && hasVariants
-  const oldPrice = bestPercent > 0 && product.originalPrice !== undefined && Number(product.originalPrice) > displayPrice ? Number(product.originalPrice) : null
+  const oldPrice = variantRange ? bestPercent > 0 ? variantRange.originalMin : null : bestPercent > 0 && product.originalPrice !== undefined && Number(product.originalPrice) > displayPrice ? Number(product.originalPrice) : null
   const availability = product.availabilityStatus === 'available' ? t('In stock') : product.availabilityStatus === 'out-of-stock' ? t('Out of stock') : product.availabilityStatus === 'unknown' ? t('Availability not confirmed') : t('Unavailable')
   const wishlistLabel = saved ? `${t('Remove from wishlist')} · ${name}` : `${t('Add to wishlist')} · ${name}`
   async function handleWishlistToggle() {
@@ -418,7 +426,7 @@ function HomeProductCard({ product, campaign }: { product: Product; campaign?: P
         {campaignOfferLabel && <span className="home-product-card__campaign-badge">{campaignOfferLabel}</span>}
       </div>
       <div className="home-product-card__body">
-        <div className="home-product-card__title-row"><Link to={`/products/${product.slug}`} className="home-product-card__name">{name}</Link><span className="home-product-card__price">{formatPKR(displayPrice)}{oldPrice !== null && <s className="home-product-card__old-price">{formatPKR(oldPrice)}</s>}</span></div>
+        <div className="home-product-card__title-row"><Link to={`/products/${product.slug}`} className="home-product-card__name">{name}</Link><span className="home-product-card__price">{product.variants.length > 0 ? rangeMin == null || rangeMax == null ? t('Select a variant') : rangeMin === rangeMax ? formatPKR(rangeMin) : `${formatPKR(rangeMin)} – ${formatPKR(rangeMax)}` : formatPKR(displayPrice)}{oldPrice !== null && <s className="home-product-card__old-price">{variantRange && variantRange.originalMin !== variantRange.originalMax ? `${formatPKR(variantRange.originalMin)} – ${formatPKR(variantRange.originalMax)}` : formatPKR(oldPrice)}</s>}</span></div>
         <p className="home-product-card__description">{t(product.shortDescription)}</p>
         <div className="home-product-card__bottom"><span className="home-product-card__availability">{availability}</span><button type="button" className="home-product-card__add" onClick={handleAdd} disabled={(!canAdd && !canChoose) || adding || alreadyInCart} aria-busy={adding} aria-label={product.variants.length ? `${t('Choose options for')} ${name}` : alreadyInCart ? `${name} ${t('is already in your cart')}` : `${t('Add')} ${name} ${t('to cart')}`}><ShoppingBag size={15} aria-hidden="true" /><span>{t(hasVariants ? 'Choose options' : alreadyInCart ? 'Added to cart' : 'Add to Cart')}</span></button></div>
       </div>

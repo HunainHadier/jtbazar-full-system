@@ -31,6 +31,7 @@ import {
   type DeliveryQuoteResponse,
 } from '../modules/checkout/deliveryQuote';
 import { apiMoney } from '../modules/checkout/money';
+import { logEvent } from '../modules/logging';
 import {
   applyCancellation,
   createCancellationRequest,
@@ -360,6 +361,19 @@ router.post('/', validate(placeOrderSchema), asyncHandler(async (req, res) => {
   }
 
   res.status(201).json(result);
+  const placed = result as { orderId?: string };
+  logEvent({
+    eventType: 'order.created',
+    category: 'analytics',
+    severity: 'info',
+    actorId: userId,
+    actorType: 'customer',
+    entityType: 'order',
+    entityId: placed.orderId ?? null,
+    action: 'place_order',
+    status: 'success',
+    metadata: { channel: 'website' },
+  });
 }));
 
 router.get('/', asyncHandler(async (req, res) => {

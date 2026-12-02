@@ -19,6 +19,7 @@ import {
 import { buildOtpAuthUri, generateTotpSecret, verifyTotp } from './totp';
 import { signAccessToken } from './tokens';
 import { enqueueEmail } from '../notifications/outbox';
+import { logEvent } from '../logging';
 import { resolveGoogleAvatar, safeGoogleAvatarUrl } from '../../utils/avatarUrl';
 
 interface RequestContext {
@@ -204,6 +205,15 @@ async function failChallenge(challengeId: string): Promise<never> {
   await prisma.authChallenge.update({
     where: { id: challengeId },
     data: { attempts: { increment: 1 } },
+  });
+  logEvent({
+    eventType: 'auth.challenge.failed',
+    category: 'auth',
+    severity: 'warn',
+    actorType: 'anonymous',
+    entityType: 'auth_challenge',
+    status: 'failed',
+    metadata: { reason: 'invalid_code' },
   });
   throw new ApiError(400, 'INVALID_CODE', 'The verification code is invalid.');
 }
@@ -421,6 +431,17 @@ export async function requestPasswordRecovery(
   }
 
   await createOtpChallenge(user.id, user.email, ChallengeKind.PASSWORD_RESET, context);
+  logEvent({
+    eventType: 'auth.password.recovery_requested',
+    category: 'auth',
+    severity: 'info',
+    actorId: user.id,
+    actorType: 'user',
+    entityType: 'user_credential',
+    entityId: user.id,
+    action: 'password_recovery',
+    status: 'pending',
+  });
   return {
     sent: true,
     challengeCreated: true,
@@ -524,6 +545,17 @@ export async function resetPassword(input: {
       data: { revokedAt: new Date() },
     }),
   ]);
+  logEvent({
+    eventType: 'auth.password.reset',
+    category: 'auth',
+    severity: 'info',
+    actorId: user.id,
+    actorType: 'user',
+    entityType: 'user_credential',
+    entityId: user.id,
+    action: 'password_reset',
+    status: 'success',
+  });
   return { updated: true };
 }
 
@@ -579,13 +611,44 @@ export async function startPasswordLogin(
   const user = await prisma.user.findUnique({ where: { email } });
 
   if (!user || user.status !== UserStatus.ACTIVE || !user.passwordHash) {
+    logEvent({
+      eventType: 'auth.login.failed',
+      category: 'auth',
+      severity: 'warn',
+      actorType: 'anonymous',
+      entityType: 'auth_session',
+      action: 'password_login',
+      status: 'failed',
+      metadata: { reason: 'invalid_credentials' },
+    });
     throw new ApiError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
   }
 
   const passwordMatches = await bcrypt.compare(input.password, user.passwordHash);
   if (!passwordMatches) {
+    logEvent({
+      eventType: 'auth.login.failed',
+      category: 'auth',
+      severity: 'warn',
+      actorType: 'anonymous',
+      entityType: 'auth_session',
+      action: 'password_login',
+      status: 'failed',
+      metadata: { reason: 'invalid_credentials' },
+    });
     throw new ApiError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
   }
+
+  logEvent({
+    eventType: 'auth.login.otp_requested',
+    category: 'auth',
+    severity: 'info',
+    actorId: user.id,
+    actorType: 'user',
+    entityType: 'auth_session',
+    action: 'password_login',
+    status: 'pending',
+  });
 
   return {
     challengeToken: await createOtpChallenge(user.id, user.email, ChallengeKind.LOGIN_OTP, context),
@@ -609,12 +672,33 @@ export async function verifyOtpChallenge(
   });
 
   if (await hasTotp(challenge.userId)) {
+    logEvent({
+      eventType: 'auth.mfa.challenge_required',
+      category: 'auth',
+      severity: 'info',
+      actorId: challenge.userId,
+      actorType: 'user',
+      entityType: 'auth_session',
+      action: 'login_otp_verified',
+      status: 'pending',
+    });
     return {
       ...(await issueSession(challenge.userId, { aal: 'aal1', mfaVerified: false })),
       mfaRequired: true,
       challengeToken: await createMfaChallenge(challenge.userId, context),
     };
   }
+
+  logEvent({
+    eventType: 'auth.login.succeeded',
+    category: 'auth',
+    severity: 'info',
+    actorId: challenge.userId,
+    actorType: 'user',
+    entityType: 'auth_session',
+    action: 'login_otp_verified',
+    status: 'success',
+  });
 
   return {
     ...(await issueSession(challenge.userId, { aal: 'aal2', mfaVerified: false })),
@@ -642,6 +726,17 @@ export async function verifyMfaChallenge(
   await prisma.authChallenge.update({
     where: { id: challenge.id },
     data: { consumedAt: new Date() },
+  });
+
+  logEvent({
+    eventType: 'auth.mfa.succeeded',
+    category: 'auth',
+    severity: 'info',
+    actorId: challenge.userId,
+    actorType: 'user',
+    entityType: 'auth_session',
+    action: 'mfa_verified',
+    status: 'success',
   });
 
   return issueSession(challenge.userId, { aal: 'aal2', mfaVerified: true });
@@ -882,6 +977,16 @@ export async function logoutSession(refreshToken: string): Promise<void> {
   await prisma.refreshToken.updateMany({
     where: { familyId: stored.familyId, revokedAt: null },
     data: { revokedAt: new Date() },
+  });
+  logEvent({
+    eventType: 'auth.logout',
+    category: 'auth',
+    severity: 'info',
+    actorId: stored.userId,
+    actorType: 'user',
+    entityType: 'auth_session',
+    action: 'logout',
+    status: 'success',
   });
 }
 

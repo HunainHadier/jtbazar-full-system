@@ -348,6 +348,12 @@ async function mapProducts(rows: Array<{
     }
 
     const shop = row.sellerId ? shopsById.get(row.sellerId) : undefined;
+    const pricedVariants = mappedVariants.filter((variant) => Number.isFinite(variant.price) && Number(variant.price) > 0);
+    const variantMinimumPrice = pricedVariants.length
+      ? Math.min(...pricedVariants.map((variant) => Number(variant.price)))
+      : null;
+    const originalVariantPrices = pricedVariants.map((variant) => Number(variant.originalPrice ?? variant.price));
+    const variantMinimumOriginalPrice = originalVariantPrices.length ? Math.min(...originalVariantPrices) : null;
 
     return {
       id: row.id,
@@ -355,8 +361,8 @@ async function mapProducts(rows: Array<{
       name: row.name,
       shortDescription: row.shortDescription,
       description: row.description ?? '',
-      price: Number((originalPrice * (1 - discountPercent / 100)).toFixed(2)),
-      originalPrice,
+      price: variantMinimumPrice ?? (mappedVariants.length ? 0 : Number((originalPrice * (1 - discountPercent / 100)).toFixed(2))),
+      originalPrice: variantMinimumOriginalPrice ?? (mappedVariants.length ? 0 : originalPrice),
       discountPercent,
       foodSellingUnit: row.foodSellingUnit,
       foodUnitPrice:
@@ -409,6 +415,9 @@ export async function listPublicProducts(options: ProductPageOptions = {}): Prom
     where.OR = [
       { name: { contains: term } },
       { shortDescription: { contains: term } },
+      { category: { name: { contains: term } } },
+      { seller: { shopName: { contains: term } } },
+      { seller: { shopLocationLabel: { contains: term } } },
     ];
   }
   if (Number.isFinite(options.maxPrice) && Number(options.maxPrice) > 0) {

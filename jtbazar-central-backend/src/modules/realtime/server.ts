@@ -5,6 +5,7 @@ import { prisma } from '../../config/database';
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { verifyAccessToken } from '../auth/tokens';
+import { logEvent } from '../logging';
 import { createClient } from 'redis';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { RedisAdapterLifecycle } from './redisLifecycle';
@@ -226,13 +227,37 @@ async function dispatchBatch(): Promise<void> {
         WHERE id = ${row.id}
       `);
       logger.error('Realtime event delivery failed', { eventId: row.id, eventName: row.name });
+      logEvent({
+        eventType: 'notification.realtime_delivery_failed',
+        category: 'notification',
+        severity: status === 'DEAD_LETTER' ? 'error' : 'warn',
+        entityType: 'realtime_event',
+        entityId: row.id,
+        action: 'realtime_dispatch',
+        status: status === 'DEAD_LETTER' ? 'dead_letter' : 'retry',
+        metadata: { eventName: row.name, attempt: attempts },
+      });
     }
   }
 }
 
 function startRealtimeDispatcher() {
   if (timer) return;
-  timer = setInterval(() => { void dispatchBatch().catch((error) => logger.error('Realtime dispatcher failed', { error: error instanceof Error ? error.message : 'Unknown error' })); }, 5_000);
+  timer = setInterval(() => {
+    void dispatchBatch().catch((error) => {
+      logger.error('Realtime dispatcher failed', { error: error instanceof Error ? error.message : 'Unknown error' });
+      logEvent({
+        eventType: 'job.realtime_dispatcher.failed',
+        category: 'job',
+        severity: 'error',
+        entityType: 'background_job',
+        entityId: 'realtime_dispatcher',
+        action: 'dispatch_batch',
+        status: 'failed',
+        metadata: { reason: error instanceof Error ? error.name : 'UnknownError' },
+      });
+    });
+  }, 5_000);
 }
 
 export function realtimeRedisStatus() {

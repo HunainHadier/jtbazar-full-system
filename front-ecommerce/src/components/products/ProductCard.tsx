@@ -8,6 +8,7 @@ import { useI18n } from '../../i18n/LocaleContext'
 import { useToast } from '../../contexts/ToastContext'
 import type { Product } from '../../types/product'
 import { formatPKR } from '../../utils/money'
+import { getVariantPriceRange } from '../../utils/productPricing'
 import { AvailabilityBadge } from './AvailabilityBadge'
 import { WishlistButton } from './WishlistButton'
 
@@ -22,8 +23,9 @@ export function ProductCard({ product }: { product: Product }) {
   const { push } = useToast()
   const name = t(product.name)
   const foodCategory = isFoodAvailabilityCategory(product.categoryId, categories)
-  const currentPrice = product.foodUnitPrice ?? product.price
-  const originalPrice = product.originalFoodUnitPrice ?? product.originalPrice ?? product.price
+  const variantRange = getVariantPriceRange(product.variants)
+  const currentPrice = variantRange?.min ?? product.foodUnitPrice ?? product.price
+  const originalPrice = variantRange?.originalMin ?? product.originalFoodUnitPrice ?? product.originalPrice ?? product.price
   const hasDiscount = Boolean(product.discountPercent && originalPrice > currentPrice)
   const canAdd = product.isPublished && product.variants.length === 0 && !['out-of-stock', 'unavailable'].includes(product.availabilityStatus)
   const alreadyInCart = product.variants.length === 0 && lines.some((line) => line.productId === product.id && !line.variantId)
@@ -66,7 +68,7 @@ export function ProductCard({ product }: { product: Product }) {
         <div className="product-card__title-row">
           <Link to={`/products/${product.slug}`} className="product-card__name">{name}</Link>
           <span className="product-card__price">
-            {hasDiscount ? <><strong>{formatPKR(currentPrice)}</strong><small className="product-card__old-price"><s>{formatPKR(originalPrice)}</s> · {product.discountPercent}% off</small></> : formatPKR(currentPrice)}
+            {product.variants.length > 0 && !variantRange ? t('Select a variant') : hasDiscount ? <><strong>{variantRange && variantRange.min !== variantRange.max ? `${formatPKR(variantRange.min)} – ${formatPKR(variantRange.max)}` : formatPKR(currentPrice)}</strong><small className="product-card__old-price"><s>{variantRange && variantRange.originalMin !== variantRange.originalMax ? `${formatPKR(variantRange.originalMin)} – ${formatPKR(variantRange.originalMax)}` : formatPKR(originalPrice)}</s> · {product.discountPercent}% off</small></> : variantRange && variantRange.min !== variantRange.max ? `${formatPKR(variantRange.min)} – ${formatPKR(variantRange.max)}` : formatPKR(currentPrice)}
             {product.foodSellingUnit ? <small> / {product.foodSellingUnit}</small> : null}
           </span>
         </div>

@@ -5,6 +5,7 @@ import { env } from './config/env';
 import { logger } from './config/logger';
 import { startStorageCleanupWorker, stopStorageCleanupWorker } from './modules/storage/cleanup';
 import { createRealtimeServer, stopRealtimeServer } from './modules/realtime/server';
+import { flushLogs, logEvent } from './modules/logging';
 
 const app = createApp();
 
@@ -18,6 +19,16 @@ server.listen(env.PORT, () => {
     r2Enabled: env.R2_ENABLED,
   });
   void startStorageCleanupWorker();
+  logEvent({
+    eventType: 'system.started',
+    category: 'job',
+    severity: 'info',
+    entityType: 'application',
+    entityId: 'central-backend',
+    action: 'startup',
+    status: 'success',
+    metadata: { port: env.PORT, environment: env.NODE_ENV },
+  });
 });
 
 let shuttingDown = false;
@@ -28,6 +39,7 @@ function shutdown(signal: string): void {
   void stopRealtimeServer().then(async () => {
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     stopStorageCleanupWorker();
+    await flushLogs();
     await disconnectDatabase();
     process.exit(0);
   });

@@ -32,6 +32,7 @@ import { requireVendor } from '../middleware/vendor';
 import { ApiError } from '../middleware/errorHandler';
 import { validate } from '../middleware/validate';
 import { currentUser } from '../modules/auth/service';
+import { logEvent } from '../modules/logging';
 import {
   isFoodSuborder,
   markSuborderReady,
@@ -43,6 +44,7 @@ import {
 import { saveBase64Upload, removeUpload, readUpload, uploadSignature } from '../modules/storage/localStorage';
 import { availableQuantity, setPhysicalStock } from '../modules/inventory/inventory.service';
 import { asyncHandler } from '../utils/asyncHandler';
+import { codeFromName, slugify, variantCode, withUniqueSuffix } from '../utils/slug';
 
 const router = Router();
 router.use(requireAuth);
@@ -92,6 +94,17 @@ function foodFlags(items: Array<Record<string, any>>) {
   }));
 }
 
+async function uniqueVendorProductSlug(desired: string, ignoreId?: string): Promise<string> {
+  const base = slugify(desired, 'product').slice(0, 240);
+  let candidate = base;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const existing = await prisma.product.findUnique({ where: { slug: candidate }, select: { id: true } });
+    if (!existing || existing.id === ignoreId) return candidate;
+    candidate = withUniqueSuffix(base, 240);
+  }
+  return withUniqueSuffix(base, 240, 10);
+}
+
 async function vendorProfile(userId: string) {
   const profile = await prisma.sellerProfile.findUnique({ where: { userId } });
   if (!profile || profile.status !== SellerStatus.APPROVED || profile.vendorLocked) {
@@ -102,6 +115,18 @@ async function vendorProfile(userId: string) {
 
 async function audit(actorId: string, action: AuditAction, entity: string, entityId: string, details: Prisma.InputJsonObject = {}) {
   await prisma.auditLog.create({ data: { actorId, action, entity, entityId, details } });
+  logEvent({
+    eventType: `vendor.${entity.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}.${String(action).toLowerCase()}`,
+    category: 'audit',
+    severity: 'info',
+    actorId,
+    actorType: 'vendor',
+    entityType: entity,
+    entityId,
+    action: String(action).toLowerCase(),
+    status: 'success',
+    metadata: details as Record<string, unknown>,
+  });
 }
 
 async function commissionRate(categoryId: string | null): Promise<number> {
@@ -425,7 +450,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
           await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'Product', entityId: existing.id, details: { source: 'vendor_csv' } } });
           return 'updated';
         }
-        const body = { category_id: categoryId, name: input.name, slug: `${input.name.normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 220)}-${randomUUID().slice(0, 8)}`,
+        const body = { category_id: categoryId, name: input.name, slug: withUniqueSuffix(slugify(input.name, 'product'), 240, 8),
           sku: input.sku, short_description: input.short_description ?? '', description: input.description ?? '', price: input.price,
           supplier_cost: null, fulfillment_expense: 0, minimum_profit: 0, discount_percent: 0, weight_grams: input.weight_grams ?? null,
           specifications: [], dimensions: {}, seo_title: null, seo_description: null, track_inventory: true, initial_stock: 0 };
@@ -444,8 +469,8 @@ const productSchema = z.object({
   body: z.object({
     category_id: z.string().max(36).nullable(),
     name: z.string().trim().min(2).max(240),
-    slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Enter a valid URL slug.'),
-    sku: z.string().trim().max(120).nullable(),
+    slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Enter a valid URL slug.').optional(),
+    sku: z.string().trim().max(120).nullable().optional(),
     short_description: z.string().trim().max(500).default(''),
     description: z.string().trim().max(20000).default(''),
     price: z.number().positive().max(1_000_000),
@@ -470,8 +495,8 @@ async function productData(body: z.infer<typeof productSchema>['body']) {
   return {
     categoryId: body.category_id,
     name: body.name,
-    slug: body.slug,
-    sku: body.sku,
+    slug: body.slug ?? '',
+    sku: body.sku?.trim() || codeFromName(body.name) || null,
     shortDescription: body.short_description,
     description: body.description,
     vendorBasePrice: base,
@@ -507,11 +532,10 @@ async function assertVendorProductCategory(sellerId: string, categoryId: string 
 }
 
 router.post('/products', requireVendor, validate(productSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof productSchema>).body;
+  const body = { ...(req.parsed as z.infer<typeof productSchema>).body };
   const seller = await vendorProfile(req.auth!.userId);
   await assertVendorProductCategory(seller.id, body.category_id);
-  const duplicate = await prisma.product.findUnique({ where: { slug: body.slug }, select: { id: true } });
-  if (duplicate) throw new ApiError(409, 'SLUG_IN_USE', 'A product with this URL slug already exists.');
+  body.slug = await uniqueVendorProductSlug(body.slug || body.name);
 
   const row = await prisma.$transaction(async (tx) => {
     const created = await tx.product.create({
@@ -533,18 +557,14 @@ router.post('/products', requireVendor, validate(productSchema), asyncHandler(as
 }));
 
 router.patch('/products/:id', requireVendor, validate(productSchema), asyncHandler(async (req, res) => {
-  const body = (req.parsed as z.infer<typeof productSchema>).body;
+  const body = { ...(req.parsed as z.infer<typeof productSchema>).body };
   await assertVendorProductCategory(req.vendor!.id, body.category_id);
   const existing = await prisma.product.findFirst({
     where: { id: req.params.id, sellerId: req.vendor!.id },
     select: { id: true, slug: true },
   });
   ownershipOr404(Boolean(existing));
-  const duplicate = await prisma.product.findFirst({
-    where: { slug: body.slug, id: { not: existing!.id } },
-    select: { id: true },
-  });
-  if (duplicate) throw new ApiError(409, 'SLUG_IN_USE', 'A product with this URL slug already exists.');
+  body.slug = await uniqueVendorProductSlug(body.slug || existing!.slug, existing!.id);
   const row = await prisma.product.update({
     where: { id: existing!.id },
     data: {
@@ -729,7 +749,7 @@ const vendorVariantWriteSchema = z.object({
     option_label: z.string().trim().min(1).max(80),
     option_value: z.string().trim().min(1).max(120),
     sku: z.string().trim().max(120).nullable().optional(),
-    price_override: z.number().min(0).max(1_000_000).nullable(),
+    price_override: z.number().positive().max(1_000_000),
     attributes: z.record(z.string(), z.unknown()).default({}),
     image_url: z.string().max(512).nullable().optional(),
     quantity: z.number().int().min(0).max(1_000_000),
@@ -790,7 +810,7 @@ async function writeVendorVariantStock(
 async function vendorOwnedProduct(productId: string, vendorId: string) {
   const product = await prisma.product.findFirst({
     where: { id: productId, sellerId: vendorId },
-    select: { id: true, commissionPercent: true },
+    select: { id: true, commissionPercent: true, name: true, sku: true },
   });
   ownershipOr404(Boolean(product));
   return product!;
@@ -800,16 +820,17 @@ router.post('/products/:id/variants', requireVendor, validate(vendorVariantWrite
   const product = await vendorOwnedProduct(req.params.id, req.vendor!.id);
   const b = (req.parsed as z.infer<typeof vendorVariantWriteSchema>).body;
   const multiplier = 1 + Number(product.commissionPercent) / 100;
+  const sku = b.sku?.trim() || variantCode(product.sku || codeFromName(product.name), b.option_label, b.option_value);
   const saved = await prisma.$transaction(async (tx) => {
-    await assertVendorVariantSkuAvailable(tx, b.sku?.trim() || null, product.id);
+    await assertVendorVariantSkuAvailable(tx, sku, product.id);
     const sortOrder = await tx.productVariant.count({ where: { productId: product.id } });
     const row = await tx.productVariant.create({
       data: {
         productId: product.id,
         optionLabel: b.option_label,
         optionValue: b.option_value,
-        sku: b.sku?.trim() || null,
-        priceOverride: b.price_override == null ? null : Number((b.price_override * multiplier).toFixed(2)),
+        sku,
+        priceOverride: Number((b.price_override * multiplier).toFixed(2)),
         attributes: b.attributes as Prisma.InputJsonValue,
         imageUrl: b.image_url?.trim() || null,
         sortOrder,
@@ -839,8 +860,9 @@ router.patch('/products/variants/:id', requireVendor, validate(vendorVariantUpda
   ownershipOr404(Boolean(existing));
   const expected = vendorExpectedDate(b.expected_updated_at);
   const multiplier = 1 + Number(product.commissionPercent) / 100;
+  const sku = b.sku?.trim() || variantCode(product.sku || codeFromName(product.name), b.option_label, b.option_value);
   const saved = await prisma.$transaction(async (tx) => {
-    await assertVendorVariantSkuAvailable(tx, b.sku?.trim() || null, product.id, req.params.id);
+    await assertVendorVariantSkuAvailable(tx, sku, product.id, req.params.id);
     const result = await tx.productVariant.updateMany({
       where: {
         id: req.params.id,
@@ -851,8 +873,8 @@ router.patch('/products/variants/:id', requireVendor, validate(vendorVariantUpda
       data: {
         optionLabel: b.option_label,
         optionValue: b.option_value,
-        sku: b.sku?.trim() || null,
-        priceOverride: b.price_override == null ? null : Number((b.price_override * multiplier).toFixed(2)),
+        sku,
+        priceOverride: Number((b.price_override * multiplier).toFixed(2)),
         attributes: b.attributes as Prisma.InputJsonValue,
         imageUrl: b.image_url?.trim() || null,
       },

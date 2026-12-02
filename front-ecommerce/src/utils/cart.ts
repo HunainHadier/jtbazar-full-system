@@ -24,8 +24,10 @@ export function getFoodQuantityLabel(product: Product, increments: number): stri
 
 export function getCartLineUnitPrice(product: Product | undefined, line: CartLine): number {
   if (!product) return 0
-  const variantPrice = product.variants.find((variant) => variant.id === line.variantId)?.price
-  if (variantPrice !== undefined) return variantPrice
+  if (product.variants.length > 0) {
+    const variant = product.variants.find((item) => item.id === line.variantId)
+    return variant && Number.isFinite(variant.price) && Number(variant.price) > 0 ? Number(variant.price) : 0
+  }
   if (product.foodSellingUnit && product.foodUnitPrice !== null && product.foodUnitPrice !== undefined) {
     return Number((product.foodUnitPrice * (product.foodQuantityIncrement ?? 1) / unitDivisor(product.foodSellingUnit)).toFixed(2))
   }
@@ -36,6 +38,7 @@ export function isCartLineAvailable(product: Product | undefined, line: CartLine
   if (!product?.isPublished) return false
   const variant = product.variants.find((item) => item.id === line.variantId)
   if (product.variants.length > 0 && !variant) return false
+  if (product.variants.length > 0 && (!Number.isFinite(variant?.price) || Number(variant?.price) <= 0)) return false
   const status = variant?.availabilityStatus ?? product.availabilityStatus
   return status !== 'out-of-stock' && status !== 'unavailable'
 }

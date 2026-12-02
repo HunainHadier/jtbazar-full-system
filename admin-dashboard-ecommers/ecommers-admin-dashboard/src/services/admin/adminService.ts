@@ -51,7 +51,7 @@ export type AdminCaseDetail = AdminCase & {
   product_image_url: string | null
   evidence_url: string | null
 }
-export type AdminStoreSettings = Database['public']['Tables']['store_settings']['Row']
+export type AdminStoreSettings = Database['public']['Tables']['store_settings']['Row'] & { marketplace_hours?: Record<string, { enabled: boolean; open: string; close: string; close_day_offset: number }> }
 export type AdminFoodDeliverySettings = { hub_lat: number | null; hub_lng: number | null; radius_km: number; updated_at: string }
 export type AdminCommissionSettings = { default_percent: number; category_rates: Record<string, number>; updated_at: string | null }
 export type AdminNotification = Database['public']['Tables']['notifications']['Row']
@@ -1031,34 +1031,42 @@ export async function setAdminAccountSuspension(userId: string, action: 'suspend
   return data as { ok: boolean; user_id: string; suspended: boolean; email_sent?: boolean }
 }
 
+function mapAdminStoreSettings(rows: Array<{ key: string; value: unknown; updated_at?: string }>): AdminStoreSettings {
+  const values = Object.fromEntries(rows.map((row) => [row.key, row.value]))
+  const optionalSetting = (key: string) => typeof values[key] === 'string' && String(values[key]).trim() ? String(values[key]).trim() : null
+  const updatedAt = rows.map((row) => row.updated_at).filter((value): value is string => Boolean(value)).sort().at(-1) ?? new Date(0).toISOString()
+  return {
+    id: 'default', store_name: String(values['store.name'] ?? 'JTBazar'),
+    support_email: optionalSetting('store.support_email'),
+    support_phone: optionalSetting('store.support_phone'),
+    support_whatsapp: optionalSetting('store.support_whatsapp'),
+    delivery_fee: Number(values['store.delivery_fee'] ?? 0), free_delivery_enabled: values['store.free_delivery_enabled'] === true,
+    additional_delivery_fee: Number(values['store.additional_delivery_fee'] ?? 0), cod_enabled: values['store.cod_enabled'] !== false,
+    return_window_days: Number(values['store.return_window_days'] ?? 7),
+    marketplace_hours: values['store.marketplace_hours'] as AdminStoreSettings['marketplace_hours'], updated_at: updatedAt,
+  }
+}
+
 export async function getAdminStoreSettings(): Promise<AdminStoreSettings> {
-  const { data, error } = await (getAdminClient() as any)
-    .from('store_settings')
-    .select('id, store_name, support_email, support_phone, support_whatsapp, delivery_fee, free_delivery_enabled, additional_delivery_fee, cod_enabled, return_window_days, marketplace_hours, updated_at')
-    .eq('id', 'default')
-    .single()
-  assertError(error)
-  return data as AdminStoreSettings
+  const rows = await apiGet<Array<{ key: string; value: unknown; updated_at?: string }>>('/admin/store-settings')
+  return mapAdminStoreSettings(rows)
 }
 
 export async function updateAdminStoreSettings(input: {
-  store_name: string
-  support_email: string | null
-  support_phone: string | null
-  support_whatsapp: string | null
-  delivery_fee: number
-  free_delivery_enabled: boolean
-  additional_delivery_fee: number
-  cod_enabled: boolean
-  return_window_days: number
+  store_name: string; support_email: string | null; support_phone: string | null; support_whatsapp: string | null;
+  delivery_fee: number; free_delivery_enabled: boolean; additional_delivery_fee: number; cod_enabled: boolean; return_window_days: number;
   marketplace_hours?: Record<string, { enabled: boolean; open: string; close: string; close_day_offset: number }>
 }): Promise<AdminStoreSettings> {
-  const { data, error } = await (getAdminClient() as any).rpc('admin_update_store_settings', { p_settings: input })
-  assertError(error)
-  return data as AdminStoreSettings
+  const values: Record<string, unknown> = {
+    'store.name': input.store_name, 'store.support_email': input.support_email ?? '', 'store.support_phone': input.support_phone ?? '',
+    'store.support_whatsapp': input.support_whatsapp ?? '', 'store.delivery_fee': input.delivery_fee,
+    'store.free_delivery_enabled': input.free_delivery_enabled, 'store.additional_delivery_fee': input.additional_delivery_fee,
+    'store.cod_enabled': input.cod_enabled, 'store.return_window_days': input.return_window_days,
+    ...(input.marketplace_hours ? { 'store.marketplace_hours': input.marketplace_hours } : {}),
+  }
+  const rows = await apiPatch<Array<{ key: string; value: unknown; updated_at?: string }>>('/admin/store-settings', { values })
+  return mapAdminStoreSettings(rows)
 }
-
-
 
 export type AdminDeliveryPricingSettings = { origin_lat: number | null; origin_lng: number | null; origin_address: string | null; slabs: Array<{ max_km: number; fee: number }>; updated_at: string }
 
@@ -1221,11 +1229,10 @@ export async function getVendorDocumentSignedUrl(
   sellerProfileId: string,
   documentType: 'cnic_front' | 'cnic_back' | 'business_document',
 ): Promise<string | null> {
-  const { data, error } = await getAdminClient().functions.invoke('vendor-document-access', {
-    body: { seller_profile_id: sellerProfileId, document_type: documentType },
-  })
-  if (error || !data?.signed_url) return null
-  return data.signed_url as string
+  const query = new URLSearchParams({ document_type: documentType })
+  const response = await apiGet<{ url: string }>(`/admin/sellers/${encodeURIComponent(sellerProfileId)}/document-url?${query.toString()}`)
+  if (!response.url) return null
+  return response.url.startsWith('/') ? API_ORIGIN + response.url : response.url
 }
 
 export async function reviewSellerApplication(id: string, status: Database['public']['Tables']['seller_profiles']['Row']['status'], reason?: string) {
@@ -1439,9 +1446,7 @@ export async function setAdminCustomerReviewStatus(reviewType: 'product' | 'sell
 }
 
 export async function setAdminVendorLock(id: string, locked: boolean, reason?: string) {
-  const { data, error } = await getAdminClient().rpc<AdminSeller>('admin_set_vendor_lock', { p_seller_id: id, p_locked: locked, p_reason: reason ?? null })
-  assertError(error)
-  return data
+  return apiPatch<AdminSeller>(`/admin/sellers/${encodeURIComponent(id)}/lock`, { locked, reason })
 }
 
 export async function setAdminVendorCommissionEnabled(id: string, enabled: boolean): Promise<{ seller_id: string; commission_enabled: boolean; products_updated: number; changed: boolean }> {

@@ -12,9 +12,9 @@ export function createApp() {
 
   applySecurityMiddleware(app);
   app.use(requestContext);
-  // Local development uploads are sent as base64 JSON. 12 MB covers a 5 MB
-  // customer image / 10 MB evidence image plus base64 overhead.
-  app.use(express.json({ limit: '12mb' }));
+  // Local development uploads are sent as base64 JSON. 16 MB covers an 8 MB
+  // category/product image plus base64 overhead.
+  app.use(express.json({ limit: '16mb' }));
   app.use(express.urlencoded({ extended: true }));
 
   app.use('/api/v1', routes);

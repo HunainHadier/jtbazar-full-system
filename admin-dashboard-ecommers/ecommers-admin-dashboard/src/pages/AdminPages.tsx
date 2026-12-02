@@ -93,6 +93,34 @@ function toLocalDateTimeInput(value: string | null | undefined): string {
 
 function formatDate(value: string) { return new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(value)) }
 function statusClass(value: string) { return `admin-status admin-status--${String(value ?? '').toLowerCase().replace(/_/g, '-')}` }
+/** Coordinates can arrive as numbers, numeric strings or serialized decimals; never render "[object Object]". */
+function formatCoordinate(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null
+  if (typeof value === 'string') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? String(parsed) : (value.includes('[object Object]') ? null : value.trim() || null)
+  }
+  if (typeof value === 'object') {
+    const text = (value as { toString?: () => string }).toString?.()
+    if (typeof text === 'string' && text && !text.includes('[object')) return text
+  }
+  return null
+}
+function cleanLocationLabel(value: unknown): string | null {
+  const words = String(value ?? '').trim().replace(/\s+/g, ' ').split(' ').filter(Boolean)
+  if (!words.length) return null
+  if (words.length % 2 === 0) {
+    const half = words.length / 2
+    if (words.slice(0, half).join(' ').toLowerCase() === words.slice(half).join(' ').toLowerCase()) return words.slice(0, half).join(' ')
+  }
+  return words.join(' ')
+}
+function coordinatePair(lat: unknown, lng: unknown): string | null {
+  const latitude = formatCoordinate(lat)
+  const longitude = formatCoordinate(lng)
+  return latitude && longitude ? `${latitude}, ${longitude}` : null
+}
 
 /** Fetch every matching row in pages, instead of silently cutting the report at a fixed limit. */
 async function fetchAllReportRows(build: (from: number, to: number) => any, pageSize = 1000, hardCap = 50000): Promise<{ rows: any[]; truncated: boolean }> {
@@ -878,7 +906,9 @@ function ProductEditor({ product, onSaved, onCancel }: { product?: AdminProduct;
   const current = detail?.product ?? product
   const selectedCategory = categories.find((category) => category.id === selectedCategoryId)
   const isFoodCategory = (() => { let currentCategory = selectedCategory; while (currentCategory) { if (currentCategory.is_food_category) return true; currentCategory = currentCategory.parent_id ? categories.find((category) => category.id === currentCategory?.parent_id) : undefined } return Boolean(current?.food_selling_unit || current?.is_daily_item) })(); const isOptionalFoodStock = ['fast-food', 'homemade-food'].includes(selectedCategory?.slug ?? '')
-  const liveBasePrice = (() => { const entered = Number(productPrice); if (!Number.isFinite(entered)) return 0; const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const divisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; return foodUnit ? entered * Number(foodQuantityIncrement || 0) / divisor : entered })(); const liveDiscount = Math.min(100, Math.max(0, Number(discountValue) || 0)); const liveCustomerPrice = liveBasePrice * (1 - liveDiscount / 100); const liveCost = (Number(supplierCostValue) || 0) + (Number(fulfillmentValue) || 0); const liveProfit = liveCustomerPrice - liveCost; const liveMargin = liveCustomerPrice > 0 ? liveProfit / liveCustomerPrice * 100 : 0;
+  const variantPrices = variantRows.map((row) => Number(row.price_override)).filter((value) => Number.isFinite(value) && value > 0)
+  const enteredBasePrice = variantRows.length ? (variantPrices.length === variantRows.length ? Math.min(...variantPrices) : Number.NaN) : Number(productPrice)
+  const liveBasePrice = (() => { const entered = enteredBasePrice; if (!Number.isFinite(entered)) return 0; const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const divisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; return foodUnit ? entered * Number(foodQuantityIncrement || 0) / divisor : entered })(); const liveDiscount = Math.min(100, Math.max(0, Number(discountValue) || 0)); const liveCustomerPrice = liveBasePrice * (1 - liveDiscount / 100); const liveCost = (Number(supplierCostValue) || 0) + (Number(fulfillmentValue) || 0); const liveProfit = liveCustomerPrice - liveCost; const liveMargin = liveCustomerPrice > 0 ? liveProfit / liveCustomerPrice * 100 : 0;
   const foodUnitOptions = [{ value: 'kg', label: 'Kilogram (kg)' }, { value: 'g', label: 'Gram (g)' }, { value: 'l', label: 'Litre (L)' }, { value: 'ml', label: 'Millilitre (ml)' }, { value: 'piece', label: 'Piece' }, { value: 'dozen', label: 'Dozen' }, { value: 'pack', label: 'Pack' }]
   async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const currentImageCount = detail?.images.filter((image) => Boolean(image.display_url)).length ?? 0; if (currentImageCount + images.length < 1) { push('Upload at least one product image before saving.', 'error'); return } const data = new FormData(event.currentTarget); const name = String(data.get('name') ?? '').trim(); const slug = String(data.get('slug') ?? '').trim(); const enteredPrice = Number(data.get('price')); const foodUnit = isFoodCategory || Boolean(current?.food_selling_unit) ? foodSellingUnit : null; const foodIncrement = Number(foodQuantityIncrement); const foodMinimum = Number(foodMinimumQuantity); const foodDivisor = foodUnit === 'kg' || foodUnit === 'l' ? 1000 : 1; const price = foodUnit ? Number((enteredPrice * foodIncrement / foodDivisor).toFixed(2)) : enteredPrice; const discountPercent = Number(data.get('discount_percent') ?? 0); const supplierCost = data.get('supplier_cost') === '' ? null : Number(data.get('supplier_cost')); const fulfillmentExpense = Number(data.get('fulfillment_expense') ?? 0); const minimumProfit = Number(data.get('minimum_profit') ?? 0); const desiredPublicationStatus = String(data.get('publication_status') ?? 'draft') as Database['public']['Tables']['products']['Row']['publication_status']; const savePublicationStatus = desiredPublicationStatus === 'published' && (!current || current.publication_status !== 'published') ? 'draft' : desiredPublicationStatus; if (!name || !slug || !Number.isFinite(enteredPrice) || enteredPrice < 0 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 || (supplierCost !== null && (!Number.isFinite(supplierCost) || supplierCost < 0)) || !Number.isFinite(fulfillmentExpense) || fulfillmentExpense < 0 || !Number.isFinite(minimumProfit) || minimumProfit < 0 || enteredPrice < (supplierCost ?? 0) + fulfillmentExpense + minimumProfit || (isFoodCategory && (!Number.isInteger(foodIncrement) || foodIncrement < 1 || !Number.isInteger(foodMinimum) || foodMinimum < 1))) { push('Enter a valid name, slug, price, and a discount between 0 and 100%.', 'error'); return } const trackInventory = isOptionalFoodStock ? (stockQuantity.trim() !== '' || (variantRows.length > 0 && variantRows.some((row) => (variantStock[row.id] ?? '').trim() !== ''))) : data.get('track_inventory') === 'on'; const stockValues = variantRows.length ? variantRows.map((row) => Number(variantStock[row.id] ?? '0')) : [Number(stockQuantity)]; if (trackInventory && stockValues.some((value) => !Number.isInteger(value) || value < 0)) { push('Every product and variant stock value must be a whole number of zero or more.', 'error'); return } let specifications: unknown = []; let dimensions: unknown = {}; try { specifications = JSON.parse(String(data.get('specifications') || '[]')); dimensions = JSON.parse(String(data.get('dimensions') || '{}')) } catch { push('Specifications and dimensions must be valid JSON.', 'error'); return } if (!Array.isArray(specifications)) { push('Specifications must be a JSON array, for example: [{"name":"Brand","value":"Example"}]. Use [] if there are no specifications.', 'error'); return } setSaving(true); try { const saved = await saveProduct({ name, slug, price, discount_percent: discountPercent, food_unit_price: foodUnit ? enteredPrice : null, food_selling_unit: foodUnit, food_quantity_increment: foodUnit ? foodIncrement : null, food_minimum_quantity: foodUnit ? foodMinimum : null, is_daily_item: Boolean(foodUnit && foodDailyItem), daily_available_quantity: foodUnit && foodDailyItem && foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0, daily_minimum_quantity: foodUnit && foodDailyItem ? foodMinimum : 1, daily_status: foodUnit && foodDailyItem ? foodDailyStatus : 'available', currency: 'PKR', vendor_base_price: price, supplier_cost: supplierCost, fulfillment_expense: fulfillmentExpense, minimum_profit: minimumProfit, short_description: String(data.get('short_description') ?? ''), description: String(data.get('description') ?? ''), publication_status: savePublicationStatus, is_featured: data.get('is_featured') === 'on', track_inventory: trackInventory, category_id: String(data.get('category_id') || '') || null, specifications: specifications as Database['public']['Tables']['products']['Insert']['specifications'], dimensions: dimensions as Database['public']['Tables']['products']['Insert']['dimensions'], sku: String(data.get('sku') ?? '') || null, weight_grams: data.get('weight_grams') ? Number(data.get('weight_grams')) : null, seo_title: String(data.get('seo_title') ?? '') || null, seo_description: String(data.get('seo_description') ?? '') || null }, current?.id); if (!saved) throw new Error('The product was not returned after saving.'); for (const image of images) await uploadAdditionalProductImage(saved.id, image, saved.publication_status !== 'published'); for (const row of variantRows) { const uploadedVariantImage = variantImageFiles[row.id] ? await uploadPublicMedia(variantImageFiles[row.id], `variant-images/${saved.id}`) : null; const savedVariant = await saveProductVariant({ product_id: saved.id, option_label: row.option_label, option_value: row.option_value, sku: row.sku, price_override: row.price_override, attributes: row.attributes, image_url: uploadedVariantImage ?? row.image_url ?? null, is_active: row.is_active, sort_order: row.sort_order }, row.id.startsWith('new-') ? undefined : row.id, row.updated_at); if (!savedVariant) throw new Error(`Variant ${row.option_label}: ${row.option_value} could not be saved.`); if (data.get('track_inventory') === 'on') await saveAdminProductInventory(saved.id, savedVariant.id, Number(variantStock[row.id] ?? '0')) } const isDailyDish = Boolean(foodUnit && foodDailyItem); if (variantRows.length === 0 && (data.get('track_inventory') === 'on' || isDailyDish)) await saveAdminProductInventory(saved.id, null, isDailyDish ? (foodDailyStatus === 'available' ? Number(foodDailyQuantity || 0) : 0) : Number(stockQuantity)); if (desiredPublicationStatus === 'published' && saved.publication_status !== 'published') await updateProductStatus(saved.id, 'published'); window.localStorage.removeItem(draftKey); push(current ? 'Product changes saved.' : 'Draft product created.'); onSaved() } catch (cause) { push(cause instanceof Error ? cause.message : 'Product could not be saved.', 'error') } finally { setSaving(false) } }
   async function removeCurrentImage(image: NonNullable<typeof detail>['images'][number]) {
@@ -904,11 +934,11 @@ function ProductEditor({ product, onSaved, onCancel }: { product?: AdminProduct;
 
 type ProductCampaignAdminRow = AdminProductCampaign
 
-function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}>{children}</div>
+function Card({ children, className = '', role }: { children: ReactNode; className?: string; role?: 'alert' | 'status' }) {
+  return <div className={"marketing-card " + className} role={role}>{children}</div>
 }
-function Button({ children, onClick, disabled, variant = 'secondary', size }: { children: ReactNode; onClick?: () => void; disabled?: boolean; variant?: 'primary' | 'secondary'; size?: 'sm' }) {
-  return <button onClick={onClick} disabled={disabled} className={`rounded-lg font-semibold disabled:opacity-50 ${size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-3 py-2 text-sm'} ${variant === 'primary' ? 'bg-emerald-700 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}>{children}</button>
+function Button({ children, onClick, disabled, variant = 'secondary', size }: { children: ReactNode; onClick?: () => void; disabled?: boolean; variant?: 'primary' | 'secondary' | 'danger'; size?: 'sm' }) {
+  return <button type="button" onClick={onClick} disabled={disabled} className={"marketing-button " + (variant === "primary" ? "marketing-button--primary" : variant === "danger" ? "marketing-button--danger" : "marketing-button--secondary") + (size === "sm" ? " marketing-button--small" : "")}>{children}</button>
 }
 
 function MarketingManager() {
@@ -916,17 +946,21 @@ function MarketingManager() {
   const tabs = [
     ['overview', 'Overview'], ['heroes', 'Heroes'], ['campaigns', 'Campaigns'], ['banners', 'Banners & Ads'], ['schedule', 'Schedule'],
   ] as const
-  return <div className="space-y-4">
-    <div><p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">Marketing workspace</p><h1 className="mt-1 text-2xl font-bold text-slate-900">Promotions &amp; Marketing</h1><p className="mt-1 text-sm text-slate-500">Heroes, offers, banners and vendor requests managed from the live marketplace records.</p></div>
-    <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{tabs.map(([key, label]) => <button key={key} onClick={() => setTab(key)} className={`rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}>{label}</button>)}</div>
-    {tab === 'overview' ? <MarketingOverview onOpen={setTab} /> : null}
-    {tab === 'heroes' ? <Heroes /> : null}
-    {tab === 'campaigns' ? <HotDeals /> : null}
-    {tab === 'banners' ? <><Promotions /><VendorBannerRequests /></> : null}
-    {tab === 'schedule' ? <MarketingSchedule onOpen={setTab} /> : null}
-  </div>
+  return <section className="marketing-page">
+    <header className="marketing-page__hero">
+      <div><span className="marketing-page__eyebrow"><Megaphone size={14} /> MARKETPLACE GROWTH</span><h1>Promotions &amp; Marketing</h1><p>Plan campaigns, manage storefront placements, and review vendor promotion requests.</p></div>
+      <div className="marketing-page__hero-note"><strong>Live marketplace data</strong><span>Changes here affect storefront content and schedules.</span></div>
+    </header>
+    <nav className="marketing-page__tabs" role="tablist" aria-label="Marketing sections">{tabs.map(([key, label]) => <button type="button" role="tab" aria-selected={tab === key} key={key} onClick={() => setTab(key)}>{label}</button>)}</nav>
+    <div className="marketing-page__content">
+      {tab === 'overview' ? <MarketingOverview onOpen={setTab} /> : null}
+      {tab === 'heroes' ? <Heroes /> : null}
+      {tab === 'campaigns' ? <HotDeals /> : null}
+      {tab === 'banners' ? <><Promotions /><VendorBannerRequests /></> : null}
+      {tab === 'schedule' ? <MarketingSchedule onOpen={setTab} /> : null}
+    </div>
+  </section>
 }
-
 function MarketingOverview({ onOpen }: { onOpen: (tab: 'overview' | 'heroes' | 'campaigns' | 'banners' | 'schedule') => void }) {
   const [stats, setStats] = useState<Array<{ label: string; value: number }>>([])
   const [error, setError] = useState('')
@@ -937,7 +971,16 @@ function MarketingOverview({ onOpen }: { onOpen: (tab: 'overview' | 'heroes' | '
     { label: 'Published banners', value: Number(summary.published_banners) }, { label: 'Scheduled banners', value: Number(summary.scheduled_banners) },
     { label: 'Pending vendor requests', value: Number(summary.pending_vendor_requests) }, { label: 'Returned requests', value: Number(summary.returned_vendor_requests) },
   ])).catch((cause) => setError(cause instanceof Error ? cause.message : 'Live marketing summary could not be loaded.')) }, [])
-  return <div className="space-y-4">{error ? <Card className="p-4 text-sm text-red-700">{error}</Card> : null}<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{stats.map((item) => <Card key={item.label} className="p-4"><p className="text-xs text-slate-500">{item.label}</p><p className="mt-2 text-2xl font-bold text-slate-900">{item.value}</p></Card>)}</div><div className="flex flex-wrap gap-2">{tabsMarketingLinks.map((item) => <Button key={item.key} variant="secondary" onClick={() => onOpen(item.key)}>{item.label}</Button>)}</div><Card className="p-4 text-sm text-slate-600">No impression, click or conversion metrics are shown because this installation does not currently collect those events.</Card></div>
+return <div className="marketing-stack">
+    {error ? <Card className="marketing-card--error" role="alert">{error}</Card> : null}
+    <div className="marketing-stat-grid">
+      {stats.map((item) => <Card key={item.label} className="marketing-stat-card"><p className="marketing-stat-label">{item.label}</p><p className="marketing-stat-value">{item.value}</p></Card>)}
+    </div>
+    <div className="marketing-shortcuts">
+      {tabsMarketingLinks.map((item) => <Button key={item.key} variant="secondary" onClick={() => onOpen(item.key)}>{item.label}</Button>)}
+    </div>
+    <Card className="marketing-note">No impression, click or conversion metrics are shown because this installation does not currently collect those events.</Card>
+  </div>
 }
 
 const tabsMarketingLinks = [{ key: 'heroes' as const, label: 'Manage heroes' }, { key: 'campaigns' as const, label: 'Manage campaigns' }, { key: 'banners' as const, label: 'Manage banners & vendor requests' }, { key: 'schedule' as const, label: 'View schedule' }]
@@ -965,7 +1008,20 @@ function MarketingSchedule({ onOpen }: { onOpen: (tab: 'overview' | 'heroes' | '
       && (!dateFrom || time >= new Date(`${dateFrom}T00:00:00`).getTime())
       && (!dateTo || time <= new Date(`${dateTo}T23:59:59`).getTime())
   })
-  return <Card className="overflow-x-auto p-4">{error ? <p className="text-sm text-red-700">{error}</p> : <><div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"><label className="text-xs text-slate-500">Type<select className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" value={filterType} onChange={(event) => setFilterType(event.target.value)}><option value="all">All types</option><option value="hero">Heroes</option><option value="banner">Banners</option><option value="campaign">Campaigns</option></select></label><label className="text-xs text-slate-500">Status<select className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)}><option value="all">All statuses</option>{[...new Set(rows.map((row) => row.status))].map((status) => <option key={status} value={status}>{status}</option>)}</select></label><label className="text-xs text-slate-500">From<input className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label><label className="text-xs text-slate-500">To<input className="mt-1 block w-full rounded-lg border border-slate-200 p-2 text-sm" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label></div><table className="w-full text-left text-sm"><thead><tr className="text-xs text-slate-500"><th className="p-2">Type</th><th className="p-2">Name</th><th className="p-2">Status</th><th className="p-2">Starts</th><th className="p-2">Ends</th><th className="p-2">Manage</th></tr></thead><tbody>{filtered.map((row, i) => <tr key={`${row.type}-${i}`} className="border-t border-slate-100"><td className="p-2">{row.type}</td><td className="p-2 font-medium">{row.title}</td><td className="p-2">{row.status}</td><td className="p-2">{row.starts ? new Date(row.starts).toLocaleString() : '—'}</td><td className="p-2">{row.ends ? new Date(row.ends).toLocaleString() : '—'}</td><td className="p-2"><button className="text-xs font-semibold text-emerald-800 underline" onClick={() => onOpen(row.type === 'Hero' ? 'heroes' : row.type === 'Campaign' ? 'campaigns' : 'banners')}>Open manager</button></td></tr>)}{!filtered.length ? <tr><td colSpan={6} className="p-6 text-center text-slate-500">No marketing content matches these filters.</td></tr> : null}</tbody></table></>}</Card>
+return <Card className="marketing-schedule-card">
+    {error ? <p className="marketing-error" role="alert">{error}</p> : <>
+      <div className="marketing-filter-grid">
+        <label className="marketing-field">Type<select className="marketing-control" value={filterType} onChange={(event) => setFilterType(event.target.value)}><option value="all">All types</option><option value="hero">Heroes</option><option value="banner">Banners</option><option value="campaign">Campaigns</option></select></label>
+        <label className="marketing-field">Status<select className="marketing-control" value={filterStatus} onChange={(event) => setFilterStatus(event.target.value)}><option value="all">All statuses</option>{[...new Set(rows.map((row) => row.status))].map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+        <label className="marketing-field">From<input className="marketing-control" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
+        <label className="marketing-field">To<input className="marketing-control" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
+      </div>
+      <div className="marketing-table-wrap"><table className="marketing-table"><thead><tr><th>Type</th><th>Name</th><th>Status</th><th>Starts</th><th>Ends</th><th>Manage</th></tr></thead>
+        <tbody>{filtered.map((row, i) => <tr key={row.type + "-" + i}><td>{row.type}</td><td className="marketing-table__name">{row.title}</td><td><span className="marketing-status">{row.status}</span></td><td>{row.starts ? new Date(row.starts).toLocaleString() : "\u2014"}</td><td>{row.ends ? new Date(row.ends).toLocaleString() : "\u2014"}</td><td><button type="button" className="marketing-link" onClick={() => onOpen(row.type === "Hero" ? "heroes" : row.type === "Campaign" ? "campaigns" : "banners")}>Open manager</button></td></tr>)}
+          {!filtered.length ? <tr><td colSpan={6} className="marketing-table__empty">No marketing content matches these filters.</td></tr> : null}</tbody>
+      </table></div>
+    </>}
+  </Card>
 }
 
 function VendorBannerRequests() {
@@ -981,7 +1037,24 @@ function VendorBannerRequests() {
   }
   const backendOrigin = API_BASE_URL.replace(/\/api\/v1$/, '')
   const imageUrl = (value: string) => value.startsWith('/files/') ? `${backendOrigin}${value}` : value
-  return <section className="space-y-3"><div><h2 className="text-lg font-bold">Vendor homepage banner requests</h2><p className="text-sm text-slate-500">Approval converts the reviewed submission into a scheduled Promotion record.</p></div>{error ? <Card className="p-3 text-sm text-red-700">{error}</Card> : null}{rows.map((row) => <Card key={row.id} className="grid gap-4 p-4 lg:grid-cols-[180px_1fr]">{row.desktop_image_url ? <img src={imageUrl(row.desktop_image_url)} alt="Vendor proposed banner" className="h-28 w-full rounded-lg object-cover" /> : null}<div><div className="flex flex-wrap justify-between gap-2"><div><h3 className="font-semibold">{row.title} · {row.seller?.shopName ?? 'Vendor'}</h3><p className="text-xs text-slate-500">{row.status} · {row.placement} · {new Date(row.starts_at).toLocaleString()} – {new Date(row.ends_at).toLocaleString()}</p></div><span className="text-xs text-slate-600">{row.cta_text} → {row.cta_destination}</span></div><p className="mt-2 text-sm">{row.description}</p>{row.admin_feedback ? <p className="mt-2 text-sm text-amber-700">Feedback: {row.admin_feedback}</p> : null}<div className="mt-3 flex flex-wrap gap-2">{row.status === 'submitted' ? <Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'under_review')}>Start review</Button> : null}{['submitted', 'under_review'].includes(row.status) ? <><Button size="sm" variant="primary" disabled={busy === row.id} onClick={() => void decide(row, 'approved')}>Approve &amp; schedule</Button><Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'changes_requested')}>Request changes</Button><Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, 'rejected')}>Reject</Button></> : null}</div><details className="mt-2 text-xs"><summary className="cursor-pointer">Submission history</summary><ul className="mt-2 space-y-1">{(row.history ?? []).map((event: any, i: number) => <li key={i}>{event.action} · {event.created_at} {event.reason ? `· ${event.reason}` : ''}</li>)}</ul></details></div></Card>)}{!rows.length && !error ? <Card className="p-6 text-center text-sm text-slate-500">No vendor homepage banner requests.</Card> : null}</section>
+return <section className="marketing-stack">
+    <header className="marketing-section-heading"><div><h2>Vendor homepage banner requests</h2><p>Review submissions and schedule approved banners.</p></div></header>
+    {error ? <Card className="marketing-card--error" role="alert">{error}</Card> : null}
+    {rows.map((row) => <Card key={row.id} className="marketing-request-card">
+      {row.desktop_image_url ? <img src={imageUrl(row.desktop_image_url)} alt="Vendor proposed banner" className="marketing-request-image" /> : <div className="marketing-request-image marketing-request-image--empty">No banner preview</div>}
+      <div className="marketing-request-body">
+        <div className="marketing-request-heading"><div><h3>{row.title} <span>&middot; {row.seller?.shopName ?? "Vendor"}</span></h3><p>{row.status} &middot; {row.placement} &middot; {new Date(row.starts_at).toLocaleString()} &ndash; {new Date(row.ends_at).toLocaleString()}</p></div><span className="marketing-request-cta">{row.cta_text} &rarr; {row.cta_destination}</span></div>
+        <p className="marketing-request-description">{row.description}</p>
+        {row.admin_feedback ? <p className="marketing-request-feedback">Feedback: {row.admin_feedback}</p> : null}
+        <div className="marketing-request-actions">
+          {row.status === "submitted" ? <Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, "under_review")}>Start review</Button> : null}
+          {["submitted", "under_review"].includes(row.status) ? <><Button size="sm" variant="primary" disabled={busy === row.id} onClick={() => void decide(row, "approved")}>Approve &amp; schedule</Button><Button size="sm" variant="secondary" disabled={busy === row.id} onClick={() => void decide(row, "changes_requested")}>Request changes</Button><Button size="sm" variant="danger" disabled={busy === row.id} onClick={() => void decide(row, "rejected")}>Reject</Button></> : null}
+        </div>
+        <details className="marketing-request-history"><summary>Submission history</summary><ul>{(row.history ?? []).map((event: any, i: number) => <li key={i}>{event.action} &middot; {event.created_at} {event.reason ? "\u00b7 " + event.reason : ""}</li>)}</ul></details>
+      </div>
+    </Card>)}
+    {!rows.length && !error ? <Card className="marketing-empty">No vendor homepage banner requests.</Card> : null}
+  </section>
 }
 
 function HotDeals() {
@@ -1184,7 +1257,7 @@ function Categories() {
   return <section className="admin-content">
     <div className="admin-page-heading"><div><p className="admin-kicker">Product catalogue &amp; merchandising</p><h2>Categories</h2><p className="admin-copy">Organize product groups and parent-child hierarchy for the storefront.</p></div><div className="admin-heading-actions"><button type="button" className="admin-button admin-button--outline admin-help-trigger" onClick={() => setHelpOpen(true)} aria-label="Categories module guide" title="Categories module guide"><Info size={16}/> Madad</button><button className="admin-button" onClick={() => { setEditing(null); setImage(null); setShowForm(true) }}><Plus size={16} /> New category</button></div></div>
     {showForm && <form key={editing?.id ?? 'new-category'} className="admin-form admin-panel" onSubmit={(event) => void submit(event)}><div className="admin-form-grid">
-      <label>Name<input name="name" required defaultValue={editing?.name ?? ''} /></label><label>Slug<input name="slug" required defaultValue={editing?.slug ?? ''} /></label><label>Parent category<select name="parent_id" defaultValue={editing?.parent_id ?? ''}><option value="">No parent — top-level category</option>{parentOptions.filter((category) => category.id !== editing?.id).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select><small>Use a parent only when this category belongs inside another one.</small></label><label>Sort order<input name="sort_order" type="number" min="0" defaultValue={editing?.sort_order ?? 0} /></label><label className="admin-check"><input name="is_active" type="checkbox" defaultChecked={editing?.is_active ?? false} /> Active / visible on storefront</label><label className="admin-check"><input name="is_coming_soon" type="checkbox" defaultChecked={editing?.is_coming_soon ?? false} /> Coming soon (category is visible but disabled)</label><label className="admin-check"><input name="is_food_category" type="checkbox" defaultChecked={editing?.is_food_category ?? false} /> Food Category (enables food units and daily dishes)</label><label className="admin-form-span"><span>Description</span><textarea name="description" rows={3} defaultValue={editing?.description ?? ''} /></label>
+      <label>Name<input name="name" required defaultValue={editing?.name ?? ''} onChange={(event) => { const slugField = event.currentTarget.form?.elements.namedItem('slug'); if (slugField instanceof HTMLInputElement && slugField.dataset.manual !== 'true') slugField.value = productSlugFromName(event.target.value) }} /></label><label>Slug<input name="slug" defaultValue={editing?.slug ?? ''} onChange={(event) => { event.currentTarget.dataset.manual = 'true'; event.currentTarget.value = productSlugFromName(event.target.value) }} /><small>Created automatically from the category name. You can edit it if needed.</small></label><label>Parent category<select name="parent_id" defaultValue={editing?.parent_id ?? ''}><option value="">No parent — top-level category</option>{parentOptions.filter((category) => category.id !== editing?.id).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select><small>Use a parent only when this category belongs inside another one.</small></label><label>Sort order<input name="sort_order" type="number" min="0" defaultValue={editing?.sort_order ?? 0} /></label><label className="admin-check"><input name="is_active" type="checkbox" defaultChecked={editing?.is_active ?? false} /> Active / visible on storefront</label><label className="admin-check"><input name="is_coming_soon" type="checkbox" defaultChecked={editing?.is_coming_soon ?? false} /> Coming soon (category is visible but disabled)</label><label className="admin-check"><input name="is_food_category" type="checkbox" defaultChecked={editing?.is_food_category ?? false} /> Food Category (enables food units and daily dishes)</label><label className="admin-form-span"><span>Description</span><textarea name="description" rows={3} defaultValue={editing?.description ?? ''} /></label>
       <label className="admin-form-span"><span>Category image (JPG, PNG, WebP or AVIF; max 8 MB)</span><input type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (file && (file.size > 8 * 1024 * 1024 || !['image/jpeg','image/png','image/webp','image/avif'].includes(file.type))) { push('Choose a JPG, PNG, WebP or AVIF image up to 8 MB.', 'error'); event.target.value = ''; setImage(null); return } setImage(file) }} /></label>
       {(imagePreview || editing?.image_url) && <img src={imagePreview ?? editing?.image_url ?? ''} alt="Category image preview" style={{ maxWidth: 220, maxHeight: 140, objectFit: 'cover', borderRadius: 8 }} />}
     </div><div className="admin-form-actions"><button type="button" className="admin-button admin-button--outline" onClick={() => { setShowForm(false); setEditing(null); setImage(null) }}>Cancel</button><button className="admin-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save category' : 'Create category'}</button></div></form>}
@@ -2695,8 +2768,11 @@ function Sellers() {
     }
     setSavingVendorLockId(item.id)
     try {
-      await setAdminVendorLock(item.id, nextLocked)
-      push(item.vendor_locked ? 'Vendor unlocked. Seller editing is enabled again.' : 'Vendor locked. Database writes from this seller are blocked.', 'success')
+      const saved = await setAdminVendorLock(item.id, nextLocked)
+      const locked = saved?.vendor_locked ?? nextLocked
+      setItems((current) => current.map((row) => row.id === item.id ? { ...row, vendor_locked: locked } : row))
+      setDetailsTarget((current) => current?.id === item.id ? { ...current, vendor_locked: locked } : current)
+      push(locked ? 'Vendor locked. Seller editing and database writes are blocked.' : 'Vendor unlocked. Seller editing is enabled again.', 'success')
       load()
     } catch (cause) {
       push(cause instanceof Error ? cause.message : 'Vendor lock could not be changed.', 'error')
@@ -2794,7 +2870,7 @@ function Sellers() {
           <tr>
             <td className="admin-seller-shop-cell"><strong>{item.shop_name}</strong><small>{item.slug}</small></td>
             <td>{statusLabel(item.business_type ?? 'individual_seller')}</td>
-            <td>{item.contact_email ?? '-'}{item.phone && <small>{item.phone}</small>}<SellerDocumentLink path={item.document_path} sellerProfileId={item.id} documentType="business_document" /></td>
+            <td>{item.contact_email ?? '-'}{item.phone && <small>{item.phone}</small>}</td>
             <td><em className={statusClass(item.status)}>{statusLabel(item.status)}</em>{item.vendor_locked && <small className="admin-status admin-status--suspended">Locked</small>}{item.rejection_reason && <small>Review note: {item.rejection_reason}</small>}</td>
             <td>{item.allow_product_publishing_without_review ? <em className="admin-status admin-status--approved">Enabled</em> : <em className="admin-status">Approval required</em>}</td>
             <td><button type="button" className={item.commission_enabled === false ? 'admin-small-button' : 'admin-small-button admin-small-button--danger'} disabled={savingCommissionId === item.id} aria-pressed={item.commission_enabled !== false} aria-label={`Commission ${item.commission_enabled === false ? 'off' : 'on'} for ${item.shop_name}`} title={item.commission_enabled === false ? 'Enable commission for this vendor' : 'Disable commission for this vendor'} onClick={() => void toggleVendorCommission(item)}>{savingCommissionId === item.id ? <><LoaderCircle size={14} className="admin-inline-spinner" /> Saving...</> : item.commission_enabled === false ? 'Commission OFF' : 'Commission ON'}</button></td>
@@ -2826,11 +2902,11 @@ function Sellers() {
           <section className="admin-seller-details__wide"><h4>Shop description</h4><p>{detailsTarget.description || 'No description provided.'}</p></section>
           <section><h4>Contact information</h4><p><strong>Email:</strong> {detailsTarget.contact_email || 'Not provided'}</p><p><strong>Phone:</strong> {detailsTarget.phone || 'Not provided'}</p></section>
           <section><h4>Identity and business details</h4><p><strong>Business category:</strong> {statusLabel(detailsTarget.business_type ?? 'individual_seller')}</p><p><strong>Legal business structure:</strong> {detailsTarget.vendor_type ? statusLabel(detailsTarget.vendor_type) : 'Not provided'}</p><p><strong>Trusted product publishing:</strong> {detailsTarget.allow_product_publishing_without_review ? 'Enabled' : 'Admin approval required'}</p><p><strong>Vendor commission:</strong> {detailsTarget.commission_enabled === false ? 'OFF — 0% on existing and future products' : 'ON — applicable global/category rate'}</p><p><strong>Owner full legal name:</strong> {detailsTarget.owner_full_name || 'Not provided'}</p><p><strong>CNIC number:</strong> {detailsTarget.cnic_number ? `•••••••••${detailsTarget.cnic_number.slice(-4)}` : 'Not provided'}</p><p><strong>Shop location details:</strong> {detailsTarget.shop_location_text || 'Not provided'}</p></section>
-          <section><h4>Application status</h4><p><strong>Status:</strong> <em className={statusClass(detailsTarget.status)}>{statusLabel(detailsTarget.status)}</em></p><p><strong>Submitted:</strong> {formatDate(detailsTarget.created_at)}</p>{detailsTarget.vendor_locked && <p>Vendor account is locked.</p>}{detailsTarget.rejection_reason && <p><strong>Review note:</strong> {detailsTarget.rejection_reason}</p>}</section>
+          <section><h4>Application status</h4><p><strong>Status:</strong> <em className={statusClass(detailsTarget.status)}>{statusLabel(detailsTarget.status)}</em></p><p><strong>Submitted:</strong> {formatDate(detailsTarget.created_at)}</p>{detailsTarget.vendor_locked && <p>Vendor account is locked. The seller cannot change shop details, products or inventory.</p>}{detailsTarget.rejection_reason && <p><strong>Review note:</strong> {detailsTarget.rejection_reason}</p>}<button type="button" className={detailsTarget.vendor_locked ? 'admin-small-button' : 'admin-small-button admin-small-button--danger'} disabled={savingVendorLockId === detailsTarget.id} onClick={() => void toggleVendorLock(detailsTarget)}>{savingVendorLockId === detailsTarget.id ? 'Updating lock…' : detailsTarget.vendor_locked ? 'Unlock vendor' : 'Lock vendor'}</button></section>
         </div>}{detailsTab === 'location' && <div className="admin-seller-details">
           <section><h4>Current address</h4><p>{detailsTarget.current_address || 'Not provided'}</p></section>
           <section><h4>Complete address</h4><p>{detailsTarget.complete_address || 'Not provided'}</p></section>
-          <section><h4>Shop location</h4><p><strong>Area / map label:</strong> {detailsTarget.shop_location_label || 'Not provided'}</p><p><strong>Coordinates:</strong> {detailsTarget.shop_lat != null && detailsTarget.shop_lng != null ? `${detailsTarget.shop_lat}, ${detailsTarget.shop_lng}` : 'Not captured'}</p>{detailsTarget.shop_lat != null && detailsTarget.shop_lng != null && <a href={`https://www.google.com/maps?q=${detailsTarget.shop_lat},${detailsTarget.shop_lng}`} target="_blank" rel="noreferrer">Open shop location in Google Maps</a>}</section>
+          <section><h4>Shop location</h4><p><strong>Area / map label:</strong> {cleanLocationLabel(detailsTarget.shop_location_label) || 'Not provided'}</p><p><strong>Coordinates:</strong> {coordinatePair(detailsTarget.shop_lat, detailsTarget.shop_lng) ?? 'Not captured'}</p>{coordinatePair(detailsTarget.shop_lat, detailsTarget.shop_lng) && <a href={`https://www.google.com/maps?q=${encodeURIComponent(coordinatePair(detailsTarget.shop_lat, detailsTarget.shop_lng) ?? '')}`} target="_blank" rel="noreferrer">Open shop location in Google Maps</a>}</section>
         </div>}{detailsTab === 'documents' && <div className="admin-seller-details">
           <section><h4>CNIC front image</h4>{detailsTarget.cnic_front_path ? <><p>Private CNIC front image is available.</p><SellerDocumentLink path={detailsTarget.cnic_front_path} sellerProfileId={detailsTarget.id} documentType="cnic_front" label="View CNIC front" /></> : <p>No CNIC front image uploaded.</p>}</section>
           <section><h4>CNIC back image</h4>{detailsTarget.cnic_back_path ? <><p>Private CNIC back image is available.</p><SellerDocumentLink path={detailsTarget.cnic_back_path} sellerProfileId={detailsTarget.id} documentType="cnic_back" label="View CNIC back" /></> : <p>No CNIC back image uploaded.</p>}</section>
@@ -3124,12 +3200,16 @@ function SellerDocumentLink({ path, sellerProfileId, documentType, label = 'View
   const [opening, setOpening] = useState(false)
   async function open() {
     if (!path || opening) return
+    const documentTab = window.open('about:blank', '_blank')
+    if (!documentTab) { push('Allow pop-ups for this admin site to open private seller documents.', 'error'); return }
     setOpening(true)
     try {
       const url = await getVendorDocumentSignedUrl(sellerProfileId, documentType)
       if (!url) throw new Error('A signed document link could not be created or its access could not be logged.')
-      window.open(url, '_blank', 'noopener,noreferrer')
+      documentTab.opener = null
+      documentTab.location.replace(url)
     } catch (cause) {
+      documentTab.close()
       push(cause instanceof Error ? cause.message : 'The verification document could not be opened.', 'error')
     } finally { setOpening(false) }
   }

@@ -4,6 +4,10 @@ declare module '@customer-api-client' {
   export function refreshSession(): Promise<any>;
   export function onStoredAccessTokenChanged(listener: (accessToken: string | null) => void): () => void;
 }
+declare module '@customer-catalog-service' {
+  export function loadPublicCatalogMetadata(): Promise<{ categories: any[]; shops: any[] }>;
+  export function loadPublicProductsPage(options?: { search?: string }): Promise<{ products: any[] }>;
+}
 declare module '@vendor-api-client' {
   export function storeSession(session: any): void;
   export function clearSession(): void;

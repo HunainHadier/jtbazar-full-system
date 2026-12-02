@@ -175,6 +175,8 @@ export function CheckoutPage() {
 
   const [form, setForm] = useState<CheckoutFormValues>(emptyForm)
   const [addresses, setAddresses] = useState<SavedAddress[]>([])
+  const [addressesLoading, setAddressesLoading] = useState(false)
+  const [addressesError, setAddressesError] = useState<string | null>(null)
   const [selectedAddressId, setSelectedAddressId] = useState('')
   const [saveAddress, setSaveAddress] = useState(false)
   const [coords, setCoords] = useState<LocationCoordinates | null>(null)
@@ -304,9 +306,14 @@ export function CheckoutPage() {
   }, [user, displayName, profile?.phone])
 
   useEffect(() => {
-    if (!user) { setAddresses([]); return }
+    let active = true
+    if (!user) { setAddresses([]); setSelectedAddressId(''); setAddressesError(null); return }
+    setAddressesLoading(true)
+    setAddressesError(null)
     void listMyAddresses().then((rows) => {
+      if (!active) return
       setAddresses(rows)
+      setSelectedAddressId((current) => current && rows.some((row) => row.id === current) ? current : '')
       const preferred = rows.find((row) => row.is_default) ?? rows[0]
       if (preferred) {
         if (!formEditedRef.current) {
@@ -330,8 +337,25 @@ export function CheckoutPage() {
           setLocationLabel(preferred.location_label || 'Home')
         }
       }
-    }).catch(() => undefined)
+    }).catch(() => {
+      if (!active) return
+      setAddresses([])
+      setSelectedAddressId('')
+      setAddressesError(t('Saved addresses could not be loaded. You can retry or enter the delivery address manually.'))
+    }).finally(() => { if (active) setAddressesLoading(false) })
+    return () => { active = false }
   }, [user?.id])
+
+  function reloadAddresses() {
+    if (!user) return
+    setAddressesLoading(true)
+    setAddressesError(null)
+    void listMyAddresses().then((rows) => {
+      setAddresses(rows)
+      setSelectedAddressId((current) => current && rows.some((row) => row.id === current) ? current : '')
+    }).catch(() => setAddressesError(t('Saved addresses could not be loaded. You can retry or enter the delivery address manually.')))
+      .finally(() => setAddressesLoading(false))
+  }
 
   useEffect(() => {
     let active = true
@@ -603,6 +627,8 @@ export function CheckoutPage() {
 
     <div className="checkout-layout">
       <form className="checkout-form" onSubmit={submitOrder} noValidate>
+        {addressesError && <p className="field-error" role="alert"><AlertCircle size={15} /> {addressesError} <button type="button" className="text-button" onClick={reloadAddresses} disabled={addressesLoading}>{t(addressesLoading ? 'Loading…' : 'Retry')}</button></p>}
+        {user && addressesLoading && addresses.length === 0 && <p className="form-help" role="status">{t('Loading saved addresses…')}</p>}
         {addresses.length > 0 && <div className="checkout-saved-address form-field">
           <label htmlFor="saved-address">{t('Use a saved address')}</label>
           <select id="saved-address" value={selectedAddressId} onChange={(event) => applyAddress(event.target.value)}>

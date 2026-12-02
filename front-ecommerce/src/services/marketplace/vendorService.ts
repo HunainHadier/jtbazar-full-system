@@ -114,12 +114,8 @@ export async function getOwnSellerProfile(userId?: string): Promise<SellerProfil
   if (ownProfileCache?.userId === resolvedUserId && Date.now() - ownProfileCache.at < OWN_PROFILE_TTL_MS) return ownProfileCache.value
   if (ownProfilePending?.userId === resolvedUserId) return ownProfilePending.promise
   const promise = (async () => {
-    try {
-      const response = await apiGet<{ profile: SellerProfile | null }>('/customer/seller-profile')
-      return response.profile
-    } catch {
-      return null
-    }
+    const response = await apiGet<{ profile: SellerProfile | null }>('/customer/seller-profile')
+    return response.profile
   })()
   ownProfilePending = { userId: resolvedUserId, promise }
   try {

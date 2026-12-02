@@ -1,6 +1,7 @@
 import { OutboxChannel, OutboxStatus, type NotificationOutbox } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
+import { logEvent } from '../logging';
 import { isEmailDeliveryConfigured, sendEmail } from './mailer';
 import { renderEmail } from './templates';
 
@@ -57,6 +58,18 @@ async function deliver(row: NotificationOutbox): Promise<'sent' | 'retry' | 'dea
       where: { id: row.id },
       data: { status: OutboxStatus.SENT, sentAt: new Date(), lastError: null },
     });
+    logEvent({
+      eventType: 'email.delivered',
+      category: 'email',
+      severity: 'info',
+      actorId: row.recipientUserId,
+      actorType: 'user',
+      entityType: 'notification_outbox',
+      entityId: row.id,
+      action: 'deliver_email',
+      status: 'success',
+      metadata: { attempt: row.attempts + 1 },
+    });
     return 'sent';
   } catch (error) {
     const attempts = row.attempts + 1;
@@ -69,6 +82,18 @@ async function deliver(row: NotificationOutbox): Promise<'sent' | 'retry' | 'dea
         nextAttemptAt: new Date(Date.now() + nextDelay(attempts)),
         lastError: safeError(error),
       },
+    });
+    logEvent({
+      eventType: 'email.delivery_failed',
+      category: 'email',
+      severity: terminal ? 'error' : 'warn',
+      actorId: row.recipientUserId,
+      actorType: 'user',
+      entityType: 'notification_outbox',
+      entityId: row.id,
+      action: 'deliver_email',
+      status: terminal ? 'dead_letter' : 'retry',
+      metadata: { attempt: attempts, terminal },
     });
     return terminal ? 'dead' : 'retry';
   }
@@ -96,6 +121,16 @@ export async function startOutboxWorker(): Promise<boolean> {
   timer = setInterval(() => {
     void tick().catch((error) => {
       console.error('[outbox] batch failed', safeError(error));
+      logEvent({
+        eventType: 'job.email_outbox.failed',
+        category: 'job',
+        severity: 'error',
+        entityType: 'background_job',
+        entityId: 'email_outbox',
+        action: 'outbox_tick',
+        status: 'failed',
+        metadata: { reason: safeError(error) },
+      });
     });
   }, env.OUTBOX_POLL_INTERVAL_MS);
   console.info('[outbox] worker started', { intervalMs: env.OUTBOX_POLL_INTERVAL_MS, batchSize: env.OUTBOX_BATCH_SIZE });

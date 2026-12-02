@@ -306,7 +306,6 @@ export async function priceLines(
   options: { validateStock?: boolean; couponPercent?: Prisma.Decimal; couponSellerId?: string | null; couponPlatformWide?: boolean } = {},
 ): Promise<PricedLine[]> {
   const productIds = [...new Set(items.map((item) => item.product_id))];
-  const variantIds = [...new Set(items.map((item) => item.variant_id).filter((id): id is string => Boolean(id)))];
   const now = new Date();
   const today = new Date(now.toISOString().slice(0, 10));
 
@@ -315,9 +314,7 @@ export async function priceLines(
       where: { id: { in: productIds } },
       include: { seller: { select: { id: true, status: true, vendorLocked: true, shopIsOpen: true, shopName: true } } },
     }),
-    variantIds.length
-      ? client.productVariant.findMany({ where: { id: { in: variantIds } } })
-      : Promise.resolve([]),
+    client.productVariant.findMany({ where: { productId: { in: productIds }, isActive: true } }),
     client.inventory.findMany({
       where: {
         OR: [
@@ -400,6 +397,19 @@ export async function priceLines(
         reason: 'invalid_variant',
       });
     }
+    if (!item.variant_id && variants.some((row) => row.productId === product.id && row.isActive)) {
+      throw new ApiError(400, 'VARIANT_REQUIRED', 'Choose a priced product option before placing the order.', {
+        product_id: product.id,
+        reason: 'variant_required',
+      });
+    }
+    if (variant && (variant.priceOverride === null || !Number.isFinite(num(variant.priceOverride)) || num(variant.priceOverride) <= 0)) {
+      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'The selected product option does not have a valid price.', {
+        product_id: product.id,
+        variant_id: variant.id,
+        reason: 'variant_price_missing',
+      });
+    }
 
     const dailyUnavailable = product.isDailyItem && (
       product.dailyStatus !== DailyStatus.AVAILABLE ||
@@ -438,11 +448,17 @@ export async function priceLines(
     }
 
     const foodUnitPrice = product.foodUnitPrice === null ? null : money(product.foodUnitPrice);
-    const baseUnit = variant?.priceOverride != null
-      ? money(variant.priceOverride)
+    const baseUnit = variant
+      ? money(variant.priceOverride!)
       : product.foodSellingUnit && foodUnitPrice !== null && product.foodQuantityIncrement
         ? money(foodUnitPrice.mul(product.foodQuantityIncrement))
         : money(product.price);
+    if (!baseUnit.greaterThan(0)) {
+      throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'The product does not have a valid price.', {
+        product_id: product.id,
+        reason: 'invalid_product_price',
+      });
+    }
     const grossLineTotal = baseUnit.mul(item.quantity);
     const productDiscount = percent(product.discountPercent);
     const discountedLine = (rate: Money) => money(

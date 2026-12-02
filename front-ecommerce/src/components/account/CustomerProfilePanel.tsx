@@ -43,6 +43,9 @@ export function CustomerProfilePanel() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordSaving, setPasswordSaving] = useState(false)
+  const profileChanged = fullName.trim() !== (profile?.full_name ?? displayName ?? '').trim() ||
+    phone.trim() !== (profile?.phone ?? '').trim() ||
+    photo !== null
   useEffect(() => { setFullName(profile?.full_name ?? displayName ?? ''); setPhone(profile?.phone ?? '') }, [profile?.full_name, profile?.phone, displayName])
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
   function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
@@ -103,7 +106,7 @@ export function CustomerProfilePanel() {
         <div className="form-field"><label htmlFor="customer-profile-email">{t('Email address')}</label><input id="customer-profile-email" value={user?.email ?? ''} readOnly disabled /><p className="form-help">{t('Email changes are managed through account security.')}</p></div>
         <div className="form-field"><label htmlFor="customer-profile-phone">{t('Phone number')}</label><input id="customer-profile-phone" type="tel" autoComplete="tel" maxLength={13} pattern="(03[0-9]{9}|\\+923[0-9]{9})" placeholder="03001234567 or +923001234567" value={phone} onChange={event => setPhone(event.target.value)} /></div>
       </div>
-      <div className="customer-profile-form__footer"><p>{t('Your profile and personal details are visible only to your signed-in account.')}</p><button className="button button--dark" type="submit" disabled={saving}>{saving ? t('Saving…') : t('Save changes')}</button></div>
+      <div className="customer-profile-form__footer"><p>{t('Your profile and personal details are visible only to your signed-in account.')}</p><button className="button button--dark" type="submit" disabled={saving || !profileChanged}>{saving ? t('Saving…') : t('Save changes')}</button></div>
     </form>
     <section className="customer-password-panel" aria-labelledby="customer-password-title">
       <div className="account-panel__heading"><div><h3 id="customer-password-title"><LockKeyhole size={17} /> {t('Change password')}</h3><p>{t('Choose a new password for your JTBazar account.')}</p></div></div>

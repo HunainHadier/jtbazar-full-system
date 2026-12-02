@@ -12,7 +12,9 @@ type AuthUser = { id: string; banned_until?: string | null }
 export function useFreshSellerAccount(user: AuthUser | null) {
   const [profile, setProfile] = useState<SellerProfile | null>(null)
   const [suspensionReason, setSuspensionReason] = useState<string | null>(null)
+  const [profileError, setProfileError] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null)
   const inFlight = useRef(false)
   const lastFocusRefresh = useRef(0)
 
@@ -20,11 +22,15 @@ export function useFreshSellerAccount(user: AuthUser | null) {
     if (!user) {
       setProfile(null)
       setSuspensionReason(null)
+      setProfileError(false)
       setLoading(false)
+      setLoadedUserId(null)
       return
     }
     if (inFlight.current) return
     inFlight.current = true
+    setLoading(true)
+    setProfileError(false)
     if (fresh) clearOwnSellerProfileCache()
     try {
       const [profileResult, suspensionResult] = await Promise.allSettled([
@@ -32,10 +38,12 @@ export function useFreshSellerAccount(user: AuthUser | null) {
         getMyAccountSuspensionReason(user),
       ])
       setProfile(profileResult.status === 'fulfilled' ? profileResult.value : null)
+      setProfileError(profileResult.status === 'rejected')
       setSuspensionReason(suspensionResult.status === 'fulfilled' ? suspensionResult.value : null)
     } finally {
       inFlight.current = false
       setLoading(false)
+      setLoadedUserId(user.id)
     }
   }, [user?.id, user?.banned_until])
 
@@ -60,5 +68,5 @@ export function useFreshSellerAccount(user: AuthUser | null) {
     }
   }, [load])
 
-  return { profile, suspensionReason, loading, refresh: () => load(true) }
+  return { profile, suspensionReason, loading: loading || loadedUserId !== (user?.id ?? null), profileError, refresh: () => load(true) }
 }

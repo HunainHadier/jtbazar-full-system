@@ -339,6 +339,79 @@ async function mapRowsForTable(table: string, rows: AnyRow[]): Promise<AnyRow[]>
   }
 }
 
+/** The central API stores settings as key/value JSON rows; the admin UI needs one flat record. */
+function storeSettingsFromRows(rawRows: unknown[]): AnyRow {
+  const values = new Map<string, unknown>()
+  let updatedAt: string | null = null
+  for (const raw of rawRows) {
+    const row = normalize(raw) as AnyRow
+    const key = String(row.key ?? '').trim()
+    if (key) values.set(key, row.value)
+    const rowUpdated = row.updated_at ?? row.updatedAt
+    if (typeof rowUpdated === 'string' && (!updatedAt || rowUpdated > updatedAt)) updatedAt = rowUpdated
+  }
+  const text = (key: string, fallback: string) => {
+    const value = values.get(key)
+    return typeof value === 'string' ? value : fallback
+  }
+  const bool = (key: string, fallback: boolean) => {
+    const value = values.get(key)
+    return typeof value === 'boolean' ? value : fallback
+  }
+  const number = (key: string, fallback: number) => {
+    const parsed = Number(values.get(key))
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+  const marketplaceHours = values.get('store.marketplace_hours')
+  return {
+    id: 'default',
+    store_name: text('store.name', 'JTBazar'),
+    support_email: text('store.support_email', '') || null,
+    support_phone: text('store.support_phone', '') || null,
+    support_whatsapp: text('store.support_whatsapp', '') || null,
+    delivery_fee: number('store.delivery_fee', 250),
+    free_delivery_enabled: bool('store.free_delivery_enabled', false),
+    additional_delivery_fee: number('store.additional_delivery_fee', 0),
+    cod_enabled: bool('store.cod_enabled', true),
+    return_window_days: number('store.return_window_days', 7),
+    marketplace_hours: marketplaceHours && typeof marketplaceHours === 'object' ? marketplaceHours : null,
+    updated_at: updatedAt ?? new Date().toISOString(),
+  }
+}
+
+const STORE_SETTING_KEYS: Record<string, string> = {
+  store_name: 'store.name',
+  announcement: 'store.announcement',
+  support_email: 'store.support_email',
+  support_phone: 'store.support_phone',
+  support_whatsapp: 'store.support_whatsapp',
+  currency: 'store.currency',
+  delivery_fee: 'store.delivery_fee',
+  free_delivery_enabled: 'store.free_delivery_enabled',
+  additional_delivery_fee: 'store.additional_delivery_fee',
+  delivery_pricing: 'store.delivery_pricing',
+  marketplace_hours: 'store.marketplace_hours',
+  cod_enabled: 'store.cod_enabled',
+  return_window_days: 'store.return_window_days',
+  commission_percent: 'store.commission_percent',
+  food_area: 'store.food_area',
+  food_delivery_fee: 'store.food_delivery_fee',
+}
+
+/** Convert the flat record used by the admin UI back into AppSetting key/value pairs. */
+function storeSettingValues(input: AnyRow | undefined): Record<string, unknown> {
+  const source = input ?? {}
+  const values: Record<string, unknown> = {}
+  for (const [field, key] of Object.entries(STORE_SETTING_KEYS)) {
+    if (Object.prototype.hasOwnProperty.call(source, field)) values[key] = source[field]
+  }
+  // Accept already-mapped keys (store.*) as well so both shapes work.
+  for (const [key, value] of Object.entries(source)) {
+    if (key.startsWith('store.')) values[key] = value
+  }
+  return values
+}
+
 async function fetchTableRows(table: string, params: Record<string, unknown> = {}): Promise<{ items: AnyRow[]; count: number }> {
   if (table === 'product_images') {
     const { items: products } = await fetchPaged('/admin/products', { ...params, page_size: 100 }, 5000)
@@ -361,8 +434,7 @@ async function fetchTableRows(table: string, params: Record<string, unknown> = {
   }
 
   if (table === 'store_settings') {
-    const rows = asArray(await apiGet('/admin/store-settings')).map((row) => ({ ...row, id: row.id ?? 'default' }))
-    return { items: rows, count: rows.length }
+    return { items: [storeSettingsFromRows(asArray(await apiGet('/admin/store-settings')))], count: 1 }
   }
 
   if (table === 'profiles') {
@@ -751,7 +823,8 @@ async function writeRow(table: string, method: 'insert' | 'update' | 'delete' | 
   }
 
   if (table === 'store_settings') {
-    return asArray(await apiPatch('/admin/store-settings', body))
+    const values = storeSettingValues(body)
+    return normalize(await apiPatch('/admin/store-settings', { values })) as AnyRow[]
   }
 
   if (table === 'seller_profiles' || table === 'sellers') {
@@ -1175,7 +1248,7 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
         contact_email: row.user?.email ?? row.contact_email ?? null,
         phone: row.phone ?? row.user?.phone ?? null,
         seller_status: String(row.status ?? '').toLowerCase(),
-        vendor_locked: Boolean(row.locked),
+        vendor_locked: Boolean(row.vendor_locked ?? row.locked),
         total_products: Number(row.total_products ?? 0),
         pending_products: Number(row.pending_products ?? 0),
         approved_products: Number(row.approved_products ?? 0),
@@ -1415,8 +1488,11 @@ async function callRpc(name: string, args: AnyRow = {}): Promise<any> {
         idempotencyKey: p('idempotency_key') ?? null,
       })]
 
-    case 'admin_update_store_settings':
-      return normalize(await apiPatch('/admin/store-settings', p('settings')))
+    case 'admin_update_store_settings': {
+      const values = storeSettingValues(p('settings') as AnyRow)
+      const rows = await apiPatch('/admin/store-settings', { values })
+      return storeSettingsFromRows(Array.isArray(rows) ? rows : [])
+    }
 
     case 'admin_list_customer_reviews':
       return (await fetchPaged('/admin/reviews', {}, 5000)).items.map(mapReview)

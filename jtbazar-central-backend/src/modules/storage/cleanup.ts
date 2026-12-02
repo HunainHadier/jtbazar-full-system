@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { CleanupStatus, Prisma, StorageStatus, type StorageCleanupJob, type StorageObject } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
+import { logEvent } from '../logging';
 import { deleteUpload } from './localStorage';
 
 export type StorageCleanupFile = {
@@ -148,10 +149,30 @@ export async function startStorageCleanupWorker(): Promise<void> {
   if (timer) return;
   await processCleanupJobs().catch((error) => {
     console.error('[storage-cleanup] initial batch failed', safeError(error));
+    logEvent({
+      eventType: 'job.storage_cleanup.failed',
+      category: 'job',
+      severity: 'error',
+      entityType: 'background_job',
+      entityId: 'storage_cleanup',
+      action: 'cleanup_batch',
+      status: 'failed',
+      metadata: { reason: safeError(error) },
+    });
   });
   timer = setInterval(() => {
     void processCleanupJobs().catch((error) => {
       console.error('[storage-cleanup] batch failed', safeError(error));
+      logEvent({
+        eventType: 'job.storage_cleanup.failed',
+        category: 'job',
+        severity: 'error',
+        entityType: 'background_job',
+        entityId: 'storage_cleanup',
+        action: 'cleanup_batch',
+        status: 'failed',
+        metadata: { reason: safeError(error) },
+      });
     });
   }, env.STORAGE_CLEANUP_POLL_INTERVAL_MS);
   console.info('[storage-cleanup] worker started', {

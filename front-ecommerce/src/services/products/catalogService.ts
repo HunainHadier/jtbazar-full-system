@@ -2,9 +2,31 @@ import { apiGet } from '../../lib/apiClient'
 import type { Category } from '../../types/category'
 import type { Product } from '../../types/product'
 import type { PublicShop } from '../../types/shop'
+import { publicFileUrl } from '../../lib/upload'
+
+function withPublicImageUrls<T extends { image?: string | null }>(value: T): T {
+  const image = publicFileUrl(value.image)
+  return { ...value, ...(image ? { image } : {}) }
+}
+
+function withProductImageUrls(product: Product): Product {
+  return {
+    ...product,
+    images: product.images.map((image) => publicFileUrl(image)).filter((image): image is string => Boolean(image)),
+    variants: product.variants.map((variant) => ({
+      ...variant,
+      ...(variant.imageUrl ? { imageUrl: publicFileUrl(variant.imageUrl) ?? undefined } : {}),
+    })),
+  }
+}
+
+function withShopImageUrl(shop: PublicShop): PublicShop {
+  return { ...shop, shopImageUrl: publicFileUrl(shop.shopImageUrl) }
+}
 
 export async function loadPublicCatalogMetadata(): Promise<{ categories: Category[]; shops: PublicShop[] }> {
-  return apiGet<{ categories: Category[]; shops: PublicShop[] }>('/catalog/metadata', { auth: false })
+  const result = await apiGet<{ categories: Category[]; shops: PublicShop[] }>('/catalog/metadata', { auth: false })
+  return { categories: result.categories.map(withPublicImageUrls), shops: result.shops.map(withShopImageUrl) }
 }
 
 export const catalogService = {
@@ -68,7 +90,8 @@ export async function loadPublicProductsPage(options: PublicProductPageOptions =
   if (options.search?.trim()) params.set('search', options.search.trim().slice(0, 80))
   if (Number.isFinite(options.maxPrice) && Number(options.maxPrice) > 0) params.set('maxPrice', String(options.maxPrice))
   if (options.sort) params.set('sort', options.sort)
-  return apiGet<PublicProductPage>(`/catalog/products?${params.toString()}`, { auth: false })
+  const result = await apiGet<PublicProductPage>(`/catalog/products?${params.toString()}`, { auth: false })
+  return { ...result, products: result.products.map(withProductImageUrls) }
 }
 
 /** Resolve one public product by its stable URL slug. */
@@ -77,7 +100,7 @@ export async function loadPublicProductBySlug(slug: string): Promise<Product | n
   if (!normalized) return null
   try {
     const response = await apiGet<{ product: Product }>(`/catalog/products/slug/${encodeURIComponent(normalized)}`, { auth: false })
-    return response.product
+    return withProductImageUrls(response.product)
   } catch {
     return null
   }
@@ -88,5 +111,5 @@ export async function loadPublicProductsByIds(productIds: string[]): Promise<Pro
   const ids = [...new Set(productIds.filter(Boolean))].slice(0, 60)
   if (!ids.length) return []
   const response = await apiGet<{ products: Product[] }>(`/catalog/products/by-ids?ids=${ids.map(encodeURIComponent).join(',')}`, { auth: false })
-  return response.products
+  return response.products.map(withProductImageUrls)
 }

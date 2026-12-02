@@ -8,6 +8,7 @@ export default defineConfig({
     alias: {
       '@frontend-api-client': resolve(process.cwd(), '../front-ecommerce/src/lib/apiClient.ts'),
       '@customer-api-client': resolve(process.cwd(), '../front-ecommerce/src/lib/apiClient.ts'),
+      '@customer-catalog-service': resolve(process.cwd(), '../front-ecommerce/src/services/products/catalogService.ts'),
       '@vendor-api-client': resolve(process.cwd(), '../jt-vendor-dashboard/src/lib/apiClient.ts'),
       '@admin-api-client': resolve(process.cwd(), '../admin-dashboard-ecommers/ecommers-admin-dashboard/src/lib/apiClient.ts'),
       '@customer-realtime-client': resolve(process.cwd(), '../front-ecommerce/src/lib/realtime.ts'),

@@ -342,7 +342,7 @@
 .jtb-home-page .home-campaign-section .home-product-card__price{font-size:17px!important}
 .jtb-home-page .home-campaign-section .home-product-card__availability{font-size:12.5px!important}
 .jtb-home-page .home-campaign-section .home-product-card__add{min-height:42px!important;font-size:14px!important}
-.jtb-home-page .jtb-home-categories__grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(max(110px,calc((100% - 98px)/8)),1fr));gap:14px}
+.jtb-home-page .jtb-home-categories__grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:14px}
 .jtb-home-page .jtb-home-category-card{display:flex;min-width:0;flex-direction:column;gap:9px;padding:8px;border:1px solid #e5e9f0;border-radius:15px;background:#fff}
 .jtb-home-page .jtb-home-category-card__image{display:grid;width:100%;aspect-ratio:1;overflow:hidden;place-items:center;border-radius:10px;background:#f3f5f8}
 .jtb-home-page .jtb-home-category-card__image img{width:100%;height:100%;object-fit:cover}

@@ -18,6 +18,7 @@ import { SITE_URL } from '../config/store'
 import { useStoreSettings } from '../hooks/useStoreSettings'
 import { useI18n } from '../i18n/LocaleContext'
 import { formatPKR } from '../utils/money'
+import { getVariantPriceRange } from '../utils/productPricing'
 import { supportDestination, productInquiryMessage } from '../utils/support'
 import { getFoodQuantityLabel } from '../utils/cart'
 import { isFoodAvailabilityCategory } from '../utils/foodAvailability'
@@ -115,6 +116,8 @@ export function ProductPage() {
   const isSearchIndexableProduct = Boolean(product &&
     !['kinza-test-27deb9', 'testinf-prodict'].includes(product.slug) &&
     (product.shortDescription?.trim() || product.description?.trim()))
+  const schemaVariant = product?.variants.find((variant) => variant.id === variantId)
+  const schemaPriceRange = product ? getVariantPriceRange(product.variants) : null
   const productSchema = product ? {
     '@context': 'https://schema.org',
     '@type': 'Product',
@@ -123,11 +126,18 @@ export function ProductPage() {
     image: product.images,
     sku: product.variants.find((variant) => variant.id === variantId)?.sku,
     brand: { '@type': 'Brand', name: 'JTBazar' },
-    offers: {
+    offers: product.variants.length > 0 && !schemaVariant ? {
+      '@type': 'AggregateOffer',
+      url: `${SITE_URL}/products/${product.slug}`,
+      priceCurrency: product.currency || 'PKR',
+      ...(schemaPriceRange ? { lowPrice: schemaPriceRange.min, highPrice: schemaPriceRange.max } : {}),
+      offerCount: product.variants.length,
+      availability: product.availabilityStatus === 'available' ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+    } : {
       '@type': 'Offer',
       url: `${SITE_URL}/products/${product.slug}`,
       priceCurrency: product.currency || 'PKR',
-      price: product.variants.find((variant) => variant.id === variantId)?.price ?? product.price,
+      price: schemaVariant?.price ?? product.price,
       availability: product.availabilityStatus === 'available' ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
       itemCondition: 'https://schema.org/NewCondition',
     },
@@ -155,24 +165,27 @@ export function ProductPage() {
     : product.images
   const activeImage = images[imageIndex]
   const alreadyInCart = lines.some((line) => line.productId === currentProduct.id && line.variantId === (variantId || undefined))
-  const price = selectedVariant?.price ?? product.price
-  const originalPrice = selectedVariant?.originalPrice ?? product.originalPrice ?? price
+  const price = product.variants.length > 0 ? selectedVariant?.price : product.foodUnitPrice ?? product.price
+  const originalPrice = product.variants.length > 0
+    ? selectedVariant?.originalPrice ?? selectedVariant?.price
+    : product.foodUnitPrice ? product.originalFoodUnitPrice ?? product.originalPrice ?? price : product.originalPrice ?? price
   const productDiscountPercent = product.discountPercent ?? 0
   const campaignDiscountPercent = productCampaign && ['flash_sale', 'seasonal', 'custom'].includes(productCampaign.campaign_type) ? Number(productCampaign.discount_percent || 0) : 0
   const useCampaignDiscount = campaignDiscountPercent > productDiscountPercent
   const discountPercent = useCampaignDiscount ? campaignDiscountPercent : productDiscountPercent
-  const displayPrice = useCampaignDiscount ? Number((price * (1 - campaignDiscountPercent / 100)).toFixed(2)) : price
+  const displayPrice = price === undefined ? undefined : useCampaignDiscount ? Number((price * (1 - campaignDiscountPercent / 100)).toFixed(2)) : price
   const displayOriginalPrice = useCampaignDiscount ? price : originalPrice
   const support = supportDestination(productInquiryMessage(productName, product.slug), settings.supportWhatsapp)
   const availability = selectedVariant?.availabilityStatus ?? product.availabilityStatus
   const canAdd = product.isPublished && availability !== 'out-of-stock' && availability !== 'unavailable'
+    && (product.variants.length === 0 || (selectedVariant !== undefined && Number.isFinite(selectedVariant.price) && Number(selectedVariant.price) > 0))
   const previousImage = () => { setImageFailed(false); setImageIndex((current) => (current - 1 + images.length) % images.length) }
   const nextImage = () => { setImageFailed(false); setImageIndex((current) => (current + 1) % images.length) }
   const relatedProducts = relatedCatalog.products.filter((candidate) => candidate.id !== currentProduct.id).slice(0, 4)
 
   async function shareProduct() {
     const url = `${SITE_URL}/products/${currentProduct.slug}`
-    const shareText = `${productName} · ${formatPKR(price)}\n${currentProduct.shortDescription || productName}\n${url}`
+    const shareText = `${productName}${price === undefined ? '' : ` · ${formatPKR(price)}`}\n${currentProduct.shortDescription || productName}\n${url}`
     try {
       if (navigator.share) {
         // Attach the actual first product photo where the receiving app supports file sharing.
@@ -249,13 +262,13 @@ export function ProductPage() {
           {productCampaign.campaign_type === "bundle" && productCampaign.bundle_price !== null && <strong>{t("Bundle price")}: {formatPKR(productCampaign.bundle_price)}</strong>}
         </section>}
         <div className="product-price-row">
-          {discountPercent > 0 ? <span className="product-discount-price"><strong>{formatPKR(product.foodUnitPrice ?? displayPrice)}</strong><s>{formatPKR(product.foodUnitPrice ? (product.originalFoodUnitPrice ?? originalPrice) : displayOriginalPrice)}</s><small>{discountPercent}% OFF</small></span> : <strong>{formatPKR(product.foodUnitPrice ?? price)}</strong>}
+          {product.variants.length > 0 && !selectedVariant ? <strong>{t('Select a variant')}</strong> : product.variants.length > 0 && price === undefined ? <strong>{t('Price unavailable')}</strong> : discountPercent > 0 && displayPrice !== undefined ? <span className="product-discount-price"><strong>{formatPKR(product.variants.length > 0 ? displayPrice : product.foodUnitPrice ?? displayPrice)}</strong><s>{formatPKR(product.variants.length > 0 ? displayOriginalPrice ?? price ?? 0 : product.foodUnitPrice ? (product.originalFoodUnitPrice ?? originalPrice ?? 0) : displayOriginalPrice ?? 0)}</s><small>{discountPercent}% OFF</small></span> : <strong>{formatPKR(product.variants.length > 0 ? price ?? 0 : product.foodUnitPrice ?? price ?? 0)}</strong>}
           <AvailabilityBadge status={availability} foodCategory={foodCategory} />
         </div>
         <p className="product-price-caption">{product.foodSellingUnit ? `${t('Price per')} ${product.foodSellingUnit}` : t('Published catalog price')} · {t('Availability is checked again when you place your order.')}</p>
         {product.isDailyItem && <p className="product-price-caption"><strong>{t(product.dailyStatus === 'coming_soon' ? 'Coming soon' : product.dailyStatus === 'not_today' ? 'Not for today' : 'Available today')}</strong>{product.dailyStatus === 'available' && product.dailyAvailableQuantity !== undefined ? ` · ${product.dailyAvailableQuantity} ${t('available')}` : ''}</p>}
         {product.foodSellingUnit && product.sellerId && <p className="product-price-caption">{t('Nearby food delivery only · within 5 km of the shop')}</p>}
-        {product.variants.length > 0 && <fieldset className="variant-picker"><legend>{t(product.variants[0].label)}</legend><div className="variant-options">{product.variants.map((variant) => { const variantUnavailable = variant.availabilityStatus === 'out-of-stock'; return <button type="button" key={variant.id} className={`variant-option${variantId === variant.id ? ' is-selected' : ''}`} aria-pressed={variantId === variant.id} aria-disabled={variantUnavailable} onClick={() => { setVariantId(variant.id); setVariantImageActivated(true); setImageIndex(0); setImageFailed(false); setQuantity(Math.max(1, Math.min(quantity, getCartLineMaxQuantity(product, { productId: product.id, variantId: variant.id, quantity })))) }}><span>{t(variant.value)}{variant.price !== undefined && variant.price !== product.price ? ` · ${formatPKR(variant.price)}` : ''}</span>{variantId === variant.id && <Check size={14} />}{variantUnavailable && <small>{t(foodCategory ? 'Currently Unavailable' : 'Out of stock')}</small>}</button> })}</div></fieldset>}
+        {product.variants.length > 0 && <fieldset className="variant-picker"><legend>{t(product.variants[0].label)}</legend><div className="variant-options">{product.variants.map((variant) => { const variantUnavailable = variant.availabilityStatus === 'out-of-stock'; return <button type="button" key={variant.id} className={`variant-option${variantId === variant.id ? ' is-selected' : ''}`} aria-pressed={variantId === variant.id} aria-disabled={variantUnavailable} onClick={() => { setVariantId(variant.id); setVariantImageActivated(true); setImageIndex(0); setImageFailed(false); setQuantity(Math.max(1, Math.min(quantity, getCartLineMaxQuantity(product, { productId: product.id, variantId: variant.id, quantity })))) }}><span>{t(variant.value)}{variant.price !== undefined ? ` · ${formatPKR(variant.price)}` : ` · ${t('Price unavailable')}`}</span>{variantId === variant.id && <Check size={14} />}{variantUnavailable && <small>{t(foodCategory ? 'Currently Unavailable' : 'Out of stock')}</small>}</button> })}</div></fieldset>}
         <div className="detail-purchase-row"><span className="eyebrow">{t('Quantity')}</span><QuantitySelector value={quantity} min={product.foodMinimumQuantity ?? 1} displayValue={product.foodSellingUnit ? getFoodQuantityLabel(product, quantity) : undefined} max={getCartLineMaxQuantity(product, { productId: product.id, quantity, variantId: variantId || undefined })} onChange={setQuantity} disabled={alreadyInCart} label={`${t('Quantity for')} ${productName}`} /></div>
         {product.foodSellingUnit && <p className="product-price-caption">{t('Estimated price for selected quantity')}: <strong>{formatPKR(Number(((product.foodUnitPrice ?? 0) * (product.foodQuantityIncrement ?? 1) * quantity / (product.foodSellingUnit === 'kg' || product.foodSellingUnit === 'l' ? 1000 : 1)).toFixed(2)))}</strong></p>}
         <button type="button" className="button button--dark button--full" disabled={!canAdd || alreadyInCart} onClick={handleAdd}>{alreadyInCart ? <><Check size={17} /> {t('Added to cart')}</> : <>{t('Add to cart')} <ArrowRight size={17} /></>}</button>

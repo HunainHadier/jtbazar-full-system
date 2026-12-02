@@ -32,7 +32,11 @@ export async function enableWebPush(_accessToken?: string) {
   const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
   if (permission !== 'granted') throw new Error('Notification permission was not granted.')
   if (!await window.firebase?.messaging?.isSupported?.()) throw new Error('Push notifications are not supported in this browser.')
-  const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js')
+  await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' })
+  // register() may return while the worker is still installing. Firebase calls
+  // PushManager.subscribe() immediately, so wait until a root-scope worker is active.
+  const registration = await navigator.serviceWorker.ready
+  if (!registration.active) throw new Error('The notification service worker is not active yet. Refresh and try again.')
   const activeMessaging = getMessaging()
   if (!foregroundListenerReady) {
     activeMessaging.onMessage((payload: any) => {

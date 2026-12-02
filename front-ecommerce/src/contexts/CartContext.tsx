@@ -186,6 +186,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setMessage(message)
       return { ok: false, message }
     }
+    if (currentProduct.variants.length > 0 && (!Number.isFinite(selectedVariant?.price) || Number(selectedVariant?.price) <= 0)) {
+      const message = `The selected option for ${product.name} does not have a valid price.`
+      setMessage(message)
+      return { ok: false, message }
+    }
     const stockLine: CartLine = { productId: product.id, quantity: 1, ...(variantId ? { variantId } : {}), ...(variantLabel ? { variantLabel } : {}) }
     const maxStock = getCartLineMaxQuantity(currentProduct, stockLine)
     if (maxStock < 1) { const message = 'This option is out of stock.'; setMessage(message); return { ok: false, message } }

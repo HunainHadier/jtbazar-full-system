@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { UserRound } from 'lucide-react'
 import { isSafeAvatarUrl } from '../../utils/avatarUrl'
 
@@ -11,6 +11,7 @@ interface UserAvatarProps {
 
 export function UserAvatar({ avatarUrl, name, size = 19, className = '' }: UserAvatarProps) {
   const [hasError, setHasError] = useState(false)
+  useEffect(() => { setHasError(false) }, [avatarUrl])
 
   if (isSafeAvatarUrl(avatarUrl) && !hasError) {
     return (

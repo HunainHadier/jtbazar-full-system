@@ -9,16 +9,26 @@ const TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 function previousPath(url: string | null, userId: string): string | null {
   if (!url) return null
-  const marker = `/files/${BUCKET}/${userId}/`
-  if (url.startsWith(marker)) return url.slice(marker.length)
-  try {
-    const path = new URL(url).pathname
-    const index = path.indexOf(marker)
-    if (index < 0) return null
-    return decodeURIComponent(path.slice(index + marker.length))
-  } catch {
-    return null
+  const marker = `/files/${BUCKET}/`
+  let key: string | null = null
+  if (url.startsWith(marker)) {
+    key = url.slice(marker.length)
+  } else {
+    try {
+      const path = new URL(url).pathname
+      const index = path.indexOf(marker)
+      if (index >= 0) key = decodeURIComponent(path.slice(index + marker.length))
+    } catch {
+      return null
+    }
   }
+  if (!key) return null
+  // Storage keys are `<userId>/<filename>`. Never let cleanup target another
+  // account or a nested path.
+  if (!key.startsWith(`${userId}/`)) return null
+  const rest = key.slice(userId.length + 1)
+  if (!rest || rest.includes('/') || rest.includes('..') || rest.includes('\\')) return null
+  return key
 }
 
 export async function saveMyProfile(input: { fullName: string; phone: string; avatarFile?: File | null }) {
@@ -47,7 +57,11 @@ export async function saveMyProfile(input: { fullName: string; phone: string; av
       ...(avatarUrl ? { avatarUrl } : {}),
     })
     const oldPath = previousPath(current.profile.avatar_url, user.id)
-    if (uploadedKey && oldPath && oldPath !== uploadedKey) await removeUpload(BUCKET, oldPath)
+    // Old-avatar cleanup is best-effort. A storage hiccup must never turn a
+    // successful profile save into an error or delete the new upload in catch.
+    if (uploadedKey && oldPath && oldPath !== uploadedKey) {
+      await removeUpload(BUCKET, oldPath).catch(() => undefined)
+    }
   } catch (cause) {
     if (uploadedKey) await removeUpload(BUCKET, uploadedKey).catch(() => undefined)
     throw cause
