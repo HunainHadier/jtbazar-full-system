@@ -396,7 +396,7 @@ router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) 
       include: {
         category: { select: { name: true, isFoodCategory: true } },
         inventories: { select: { quantity: true, reservedQuantity: true, lowStockThreshold: true } },
-        variants: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, include: { inventories: { select: { quantity: true, reservedQuantity: true } } } },
+        variants: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
       } }));
   }
   res.json({ products: rows.map(p => ({ name: p.name, sku: p.sku, category: p.category?.name ?? '', category_id: p.categoryId, is_food_category: p.category?.isFoodCategory ?? false, moderation_status: String(p.moderationStatus).toLowerCase(), vendor_hidden: p.vendorHidden, description: p.description ?? '',
