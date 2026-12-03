@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { prisma } from '../../config/database';
 import { ApiError } from '../../middleware/errorHandler';
 import { availableQuantity } from '../inventory/inventory.service';
+import { foodScheduleAllowsOrdering } from './foodSchedule';
 
 export interface CartLineInput {
   productId: string;
@@ -154,8 +155,8 @@ function isPublic(product: ProductRow): boolean {
 
 function dailyUnavailable(product: ProductRow): boolean {
   return (
-    product.isDailyItem &&
-    (product.dailyStatus !== DailyStatus.AVAILABLE || product.dailyAvailableQuantity <= 0)
+    (product.isDailyItem && (product.dailyStatus !== DailyStatus.AVAILABLE || product.dailyAvailableQuantity <= 0)) ||
+    foodScheduleAllowsOrdering(product.foodMetadata) === false
   );
 }
 
