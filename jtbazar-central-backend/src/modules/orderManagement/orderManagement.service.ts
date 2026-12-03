@@ -2141,7 +2141,7 @@ export async function markSuborderReady(
     reason: 'Vendor marked items ready for JTBazar collection',
     note: input.note,
     idempotencyKey: input.idempotencyKey,
-    allowedVendorTargets: [VendorFulfillmentStatus.PENDING, VendorFulfillmentStatus.ACCEPTED, VendorFulfillmentStatus.PROCESSING],
+    allowedVendorTargets: [VendorFulfillmentStatus.READY_FOR_DISPATCH],
   });
   await tx.vendorPickup.upsert({
     where: { orderId_sellerId: { orderId: suborder.orderId, sellerId: suborder.sellerId ?? '' } },
