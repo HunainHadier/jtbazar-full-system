@@ -602,7 +602,7 @@ export async function transitionVendorSuborder(
   if (!suborderId) throw new Error('Suborder could not be identified.')
   return apiPost<VendorSuborderActionResponse>(
     `/vendor/suborders/${encodeURIComponent(suborderId)}/transition`,
-    { ...suborderActionPayload(input), target: input.target },
+    { ...suborderActionPayload(input), target: input.target, allowedVendorTargets: [input.target] },
   )
 }
 

@@ -1790,27 +1790,127 @@ router.post('/vendor-pickups/:id/collected', asyncHandler(async (req, res) => {
 // Orders, delivery batches, drivers and manual orders
 // ---------------------------------------------------------------------------
 
+/**
+ * Each dashboard workflow segment is a single Prisma predicate. The same
+ * helper scopes both the summary counts and the order list, so a card and the
+ * list it links to can never disagree about what belongs to a segment.
+ */
+function orderWorkflowWhere(workflow?: string | null): Record<string, any> {
+  const key = String(workflow ?? '').toLowerCase();
+  switch (key) {
+    case 'pending':
+    case 'pending_review':
+      return { orderStatus: { in: [OrderStatus.PENDING, OrderStatus.PENDING_CONFIRMATION] } };
+    case 'awaiting_vendor_acceptance':
+      return {
+        orderStatus: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED, OrderStatus.FAILED] },
+        suborders: { some: { ownerType: 'VENDOR', acceptanceStatus: FulfillmentAcceptanceStatus.PENDING } },
+      };
+    case 'vendor_accepted':
+      return {
+        suborders: {
+          some: {
+            ownerType: 'VENDOR',
+            acceptanceStatus: FulfillmentAcceptanceStatus.ACCEPTED,
+            fulfillmentStatus: VendorFulfillmentStatus.ACCEPTED,
+          },
+        },
+      };
+    case 'rejected':
+      return { suborders: { some: { acceptanceStatus: FulfillmentAcceptanceStatus.DECLINED } } };
+    case 'processing':
+      return {
+        OR: [
+          { orderStatus: OrderStatus.PROCESSING },
+          { suborders: { some: { fulfillmentStatus: VendorFulfillmentStatus.PROCESSING } } },
+        ],
+      };
+    case 'ready_for_pickup':
+      return { suborders: { some: { fulfillmentStatus: VendorFulfillmentStatus.READY_FOR_DISPATCH } } };
+    case 'pickup_delivery_assignment':
+      return {
+        orderStatus: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.READY_FOR_DISPATCH] },
+        assignments: { none: { status: { not: DriverAssignmentStatus.CANCELLED } } },
+      };
+    case 'picked_up':
+      return { orderStatus: OrderStatus.SHIPPED };
+    case 'out_for_delivery':
+      return { orderStatus: OrderStatus.OUT_FOR_DELIVERY };
+    case 'delivered':
+      return { orderStatus: OrderStatus.DELIVERED };
+    case 'cancelled':
+      return { orderStatus: { in: [OrderStatus.CANCELLED, OrderStatus.PARTIALLY_CANCELLED] } };
+    case 'refunds_returns':
+      return { OR: [{ orderStatus: OrderStatus.RETURNED }, { refunds: { some: {} } }] };
+    case 'cod_reconciliation':
+      return {
+        paymentMethod: { in: [PaymentMethod.COD, PaymentMethod.CASH] },
+        paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.UNPAID, PaymentStatus.PARTIALLY_PAID] },
+      };
+    case 'waiting_vendor':
+      return { items: { some: { sellerId: { not: null }, vendorFulfillmentStatus: VendorFulfillmentStatus.PENDING } } };
+    case 'ready_for_delivery':
+      return { items: { some: { deliveryStatus: DeliveryStatus.READY } } };
+    case 'shipped':
+      return {
+        orderStatus: {
+          in: [OrderStatus.SHIPPED, OrderStatus.READY_FOR_DISPATCH, OrderStatus.OUT_FOR_DELIVERY],
+        },
+      };
+    case 'partially_delivered':
+      return { orderStatus: OrderStatus.PARTIALLY_DELIVERED };
+    default:
+      return {};
+  }
+}
+
 function orderWhere(q: Record<string, any>): Record<string, any> {
   const search = contains(q.search);
-  return {
-    ...(search ? { OR: [{ orderNumber: search }, { customerName: search }, { customerPhone: search }] } : {}),
-    ...(q.status && q.status !== 'all' ? { orderStatus: upper(q.status) as OrderStatus } : {}),
-    ...(q.vendor_id && q.vendor_id !== 'all' ? { items: { some: { sellerId: q.vendor_id } } } : {}),
-  };
+  const and: Record<string, any>[] = [];
+  if (search) and.push({ OR: [{ orderNumber: search }, { customerName: search }, { customerPhone: search }] });
+  if (q.status && q.status !== 'all') and.push({ orderStatus: upper(q.status) as OrderStatus });
+  if (q.vendor_id && q.vendor_id !== 'all') and.push({ items: { some: { sellerId: q.vendor_id } } });
+  const workflow = orderWorkflowWhere(q.workflow);
+  if (Object.keys(workflow).length) and.push(workflow);
+  return and.length ? { AND: and } : {};
 }
+
+const ORDER_WORKFLOW_KEYS = [
+  'pending',
+  'pending_review',
+  'awaiting_vendor_acceptance',
+  'vendor_accepted',
+  'rejected',
+  'processing',
+  'ready_for_pickup',
+  'pickup_delivery_assignment',
+  'picked_up',
+  'out_for_delivery',
+  'delivered',
+  'cancelled',
+  'refunds_returns',
+  'cod_reconciliation',
+  'waiting_vendor',
+  'ready_for_delivery',
+  'shipped',
+  'partially_delivered',
+] as const;
 
 router.get('/orders/workflow-counts', asyncHandler(async (req, res) => {
   const q = query(req);
-  const where = orderWhere(q);
-  const [all, pending, waitingVendor, ready, shipped, partial] = await Promise.all([
-    prisma.order.count({ where }),
-    prisma.order.count({ where: { ...where, orderStatus: { in: [OrderStatus.PENDING, OrderStatus.PENDING_CONFIRMATION] } } }),
-    prisma.order.count({ where: { ...where, items: { some: { sellerId: { not: null }, vendorFulfillmentStatus: VendorFulfillmentStatus.PENDING } } } }),
-    prisma.order.count({ where: { ...where, items: { some: { deliveryStatus: DeliveryStatus.READY } } } }),
-    prisma.order.count({ where: { ...where, orderStatus: { in: [OrderStatus.SHIPPED, OrderStatus.READY_FOR_DISPATCH, OrderStatus.OUT_FOR_DELIVERY] } } }),
-    prisma.order.count({ where: { ...where, orderStatus: OrderStatus.PARTIALLY_DELIVERED } }),
-  ]);
-  res.json({ all, pending, waiting_vendor: waitingVendor, ready_for_delivery: ready, shipped, partially_delivered: partial });
+  // Counts describe every segment at once, so a previously selected workflow
+  // must never narrow them (that would make the cards show zero elsewhere).
+  const countQuery = { ...q };
+  delete countQuery.workflow;
+  const where = orderWhere(countQuery);
+  const counts = await Promise.all(
+    ORDER_WORKFLOW_KEYS.map((key) => prisma.order.count({ where: { AND: [where, orderWorkflowWhere(key)] } })),
+  );
+  const result: Record<string, number> = { all: await prisma.order.count({ where }) };
+  ORDER_WORKFLOW_KEYS.forEach((key, index) => {
+    result[key] = counts[index] ?? 0;
+  });
+  res.json(result);
 }));
 
 router.get('/orders/vendors', asyncHandler(async (_req, res) => {

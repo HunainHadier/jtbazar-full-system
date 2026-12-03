@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { CalendarDays, LoaderCircle, Plus, RefreshCw, Send } from 'lucide-react'
+import { LoaderCircle, Plus, RefreshCw, Send } from 'lucide-react'
 import { Badge, Button, Card, EmptyState, Field, inputClass, Modal } from '../components/ui'
 import { createVendorBannerRequest, listVendorBannerRequests, listVendorProducts, reviseVendorBannerRequest, uploadVendorPromotionImage, type VendorBannerRequest, type VendorProduct } from '../services/marketplaceApi'
+import { publicFileUrl } from '../lib/upload'
 import { useApp } from '../store'
 
 const initial = { title: '', description: '', ctaText: 'Shop now', ctaDestination: '', placement: 'hero_banner', startsAt: '', endsAt: '', notes: '' }
@@ -112,11 +113,11 @@ export function VendorBannerRequests() {
         <table className="w-full min-w-[760px] border-collapse text-left text-xs">
           <thead className="bg-cream-100 text-[10px] uppercase tracking-wide text-muted"><tr><th className="p-3">Banner</th><th className="p-3">Placement</th><th className="p-3">Schedule</th><th className="p-3">Status</th><th className="p-3">Action</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.id} className="border-t border-line align-middle">
-            <td className="p-3"><div className="flex items-center gap-3"><img className="h-12 w-20 shrink-0 rounded-md object-cover" src={row.desktop_image_url} alt="" /><span className="min-w-0"><strong className="block truncate">{row.title}</strong><small className="block max-w-sm truncate text-muted">{row.description || 'No campaign message'}</small></span></div></td>
+            <td className="p-3"><div className="flex items-center gap-3"><img className="h-12 w-20 shrink-0 rounded-md object-cover" src={publicFileUrl(row.desktop_image_url) ?? undefined} alt="" /><span className="min-w-0"><strong className="block truncate">{row.title}</strong><small className="block max-w-sm truncate text-muted">{row.description || 'No campaign message'}</small></span></div></td>
             <td className="p-3">{String(row.placement).replaceAll('_', ' ')}</td>
             <td className="p-3"><span className="block">{new Date(row.starts_at).toLocaleString()}</span><span className="text-muted">to {new Date(row.ends_at).toLocaleString()}</span></td>
             <td className="p-3"><Badge tone={requestStatusTone(row.status)}>{row.status.replaceAll('_', ' ')}</Badge></td>
-            <td className="p-3">{['rejected', 'changes_requested', 'draft'].includes(row.status) ? <Button size="sm" variant="secondary" onClick={() => edit(row)}>Revise request</Button> : <span className="text-muted">{row.status === 'approved' ? 'Live when scheduled' : 'With Admin for review'}</span>}</td>
+            <td className="p-3">{['rejected', 'changes_requested', 'draft', 'submitted'].includes(row.status) ? <Button size="sm" variant="secondary" onClick={() => edit(row)}>{row.status === 'submitted' ? 'Edit submission' : 'Revise request'}</Button> : <span className="text-muted">{row.status === 'approved' ? 'Live when scheduled' : row.status === 'under_review' ? 'Currently under review' : 'With Admin for review'}</span>}</td>
           </tr>)}
           {!loading && rows.length === 0 ? <tr><td colSpan={5} className="p-8"><EmptyState title="No homepage requests" description="Choose Request banner to start a submission for Admin review." /></td></tr> : null}
           {loading && rows.length === 0 ? <tr><td colSpan={5} className="p-8 text-center"><LoaderCircle className="mx-auto animate-spin" /></td></tr> : null}
@@ -130,7 +131,7 @@ export function VendorBannerRequests() {
         <Field label="Request title"><input className={inputClass} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} maxLength={240} /></Field>
         <Field label="Requested placement"><select className={inputClass} value={form.placement} onChange={e => setForm({ ...form, placement: e.target.value })}><option value="hero_banner">Homepage hero banner</option><option value="top_promo">Top promotion strip</option></select></Field>
         <Field label="Campaign message" className="sm:col-span-2"><textarea className={`${inputClass} h-auto py-2`} rows={2} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} maxLength={5000} /></Field>
-        <Field label="Desktop artwork (max 5 MB)"><input className={inputClass} type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={e => setDesktopFile(e.target.files?.[0] ?? null)} /></Field>
+        <Field label="Desktop artwork (max 5 MB)"><input className={inputClass} type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={e => setDesktopFile(e.target.files?.[0] ?? null)} />{editing && !desktopFile ? <img className="mt-2 h-20 w-36 rounded-md object-cover" src={publicFileUrl(editing.desktop_image_url) ?? undefined} alt="Current desktop banner" /> : null}</Field>
         <Field label="Mobile artwork (optional)"><input className={inputClass} type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={e => setMobileFile(e.target.files?.[0] ?? null)} /></Field>
         <Field label="Button label"><input className={inputClass} value={form.ctaText} onChange={e => setForm({ ...form, ctaText: e.target.value })} maxLength={120} /></Field>
         <Field label="JTBazar page path"><input className={inputClass} placeholder="/shop/product-name" value={form.ctaDestination} onChange={e => setForm({ ...form, ctaDestination: e.target.value })} maxLength={512} /></Field>

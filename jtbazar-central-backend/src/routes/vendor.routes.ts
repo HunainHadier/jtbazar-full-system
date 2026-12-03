@@ -1718,15 +1718,16 @@ const VENDOR_TARGETS: Record<string, VendorFulfillmentStatus> = {
   ready_for_dispatch: VendorFulfillmentStatus.READY_FOR_DISPATCH,
 };
 
-async function transitionVendorSuborder(req: Request, target: VendorFulfillmentStatus, note?: string | null) {
+async function transitionVendorSuborder(req: Request, allowedTargets: VendorFulfillmentStatus[], note?: string | null) {
   const owned = await ownedVendorSuborder(req);
   const updated = await prisma.$transaction((tx) => transitionSuborder(tx, {
     suborderId: owned.id,
-    target,
+    target: allowedTargets[0],
     actor: vendorActor(req),
-    reason: `Vendor moved Suborder ${owned.suborderNumber} to ${target.toLowerCase()}`,
+    reason: `Vendor moved Suborder ${owned.suborderNumber} to ${allowedTargets[0].toLowerCase()}`,
     note: note ?? null,
     idempotencyKey: requestKey(req),
+    allowedVendorTargets: allowedTargets,
   }));
   return updated;
 }
@@ -1747,7 +1748,7 @@ router.post('/suborders/:id/transition', requireVendor, validate(suborderTransit
   const b = (req.parsed as z.infer<typeof suborderTransitionSchema>).body;
   const updated = b.target === 'accepted'
     ? await acceptVendorSuborder(req, b.note ?? null)
-    : await transitionVendorSuborder(req, VENDOR_TARGETS[b.target]!, b.note ?? null);
+    : await transitionVendorSuborder(req, [VENDOR_TARGETS[b.target]!], b.note ?? null);
   res.json({
     suborder_id: updated.id,
     status: lower(updated.fulfillmentStatus),
@@ -2168,7 +2169,7 @@ router.patch('/banner-requests/:id', requireVendor, validate(bannerRequestSchema
   const id = req.params.id;
   const existing = await prisma.vendorBannerRequest.findFirst({ where: { id, sellerId: req.vendor!.id } });
   ownershipOr404(Boolean(existing));
-  if (!['DRAFT', 'REJECTED', 'CHANGES_REQUESTED'].includes(existing!.status)) throw new ApiError(409, 'INVALID_STATE', 'Only draft or returned requests can be revised.');
+  if (!['DRAFT', 'SUBMITTED', 'REJECTED', 'CHANGES_REQUESTED'].includes(existing!.status)) throw new ApiError(409, 'INVALID_STATE', 'Only draft, submitted, or returned requests can be revised.');
   const data = bannerRequestPayload(body);
   await assertOwnedBannerAsset(data.desktopImageUrl, req.auth!.userId);
   await assertOwnedBannerAsset(data.mobileImageUrl, req.auth!.userId);

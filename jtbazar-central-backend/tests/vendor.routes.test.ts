@@ -731,6 +731,73 @@ describe('Vendor API contracts', () => {
     expect(db.storageObject.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ownerUserId: userId, bucket: 'shop-images' }) }));
   });
 
+  it('allows a vendor to edit and resubmit a pending homepage request', async () => {
+    const requestId = '77777777-7777-4777-8777-777777777777';
+    const existing = {
+      id: requestId,
+      sellerId,
+      title: 'Old banner',
+      description: 'Old description',
+      desktopImageUrl: `/files/shop-images/${userId}/banner.webp`,
+      mobileImageUrl: null,
+      ctaText: 'Shop now',
+      ctaDestination: '/shop',
+      placement: 'HERO_BANNER',
+      startsAt: new Date('2026-12-10T00:00:00.000Z'),
+      endsAt: new Date('2026-12-15T00:00:00.000Z'),
+      campaignId: null,
+      productIds: [],
+      vendorNotes: null,
+      status: 'SUBMITTED',
+      adminFeedback: null,
+      reviewedAt: null,
+      createdAt: new Date(),
+      events: [],
+      resultingPromotion: null,
+    };
+    db.vendorBannerRequest.findFirst.mockResolvedValue(existing);
+    db.vendorBannerRequest.update.mockResolvedValue({
+      ...existing,
+      title: 'Updated banner',
+      status: 'SUBMITTED',
+    });
+    db.storageObject.findFirst.mockResolvedValue({ id: 'storage-1', mimeType: 'image/png' });
+    storage.readUpload.mockResolvedValue({
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      mimeType: 'image/png',
+    });
+
+    const response = await request(app)
+      .patch(`/api/v1/vendor/banner-requests/${requestId}`)
+      .set('Authorization', accessToken())
+      .send({
+        title: 'Updated banner',
+        description: 'Updated campaign message',
+        desktop_image_url: `/files/shop-images/${userId}/banner.webp`,
+        mobile_image_url: null,
+        cta_text: 'Shop now',
+        cta_destination: '/shop',
+        placement: 'hero_banner',
+        starts_at: '2026-12-10T00:00:00.000Z',
+        ends_at: '2026-12-15T00:00:00.000Z',
+        product_ids: [],
+      });
+
+    expect(response.status).toBe(200);
+    expect(db.vendorBannerRequest.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: requestId },
+      data: expect.objectContaining({ title: 'Updated banner', status: 'SUBMITTED' }),
+    }));
+    expect(db.vendorBannerRequestEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        requestId,
+        action: 'RESUBMITTED',
+        fromStatus: 'SUBMITTED',
+        toStatus: 'SUBMITTED',
+      }),
+    }));
+  });
+
   it('rejects external CTAs for vendor homepage banner requests', async () => {
     const response = await request(app).post('/api/v1/vendor/banner-requests')
       .set('Authorization', accessToken())

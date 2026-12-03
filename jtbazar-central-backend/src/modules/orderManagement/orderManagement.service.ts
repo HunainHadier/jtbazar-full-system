@@ -65,8 +65,19 @@ const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 const SUBORDER_TRANSITIONS: Record<VendorFulfillmentStatus, VendorFulfillmentStatus[]> = {
-  PENDING: [VendorFulfillmentStatus.ACCEPTED, VendorFulfillmentStatus.PROCESSING, VendorFulfillmentStatus.CANCELLED],
-  ACCEPTED: [VendorFulfillmentStatus.PROCESSING, VendorFulfillmentStatus.CANCELLED],
+  PENDING: [
+    VendorFulfillmentStatus.ACCEPTED,
+    VendorFulfillmentStatus.PROCESSING,
+    // Vendors may hand a parcel over without an explicit processing step.
+    // The acceptance + customer-confirmation guards are still enforced below.
+    VendorFulfillmentStatus.READY_FOR_DISPATCH,
+    VendorFulfillmentStatus.CANCELLED,
+  ],
+  ACCEPTED: [
+    VendorFulfillmentStatus.PROCESSING,
+    VendorFulfillmentStatus.READY_FOR_DISPATCH,
+    VendorFulfillmentStatus.CANCELLED,
+  ],
   PROCESSING: [VendorFulfillmentStatus.READY_FOR_DISPATCH, VendorFulfillmentStatus.CANCELLED, VendorFulfillmentStatus.FAILED],
   READY_FOR_DISPATCH: [
     VendorFulfillmentStatus.SHIPPED,
@@ -519,7 +530,9 @@ export async function transitionSuborder(
     if (existing) return suborder;
   }
   if (input.actor.role === 'VENDOR') {
-    const allowed = input.allowedVendorTargets ?? [...VENDOR_TARGETS];
+    const allowed = input.allowedVendorTargets
+      ? (Array.isArray(input.allowedVendorTargets) ? input.allowedVendorTargets : [input.allowedVendorTargets])
+      : [...VENDOR_TARGETS];
     if (!allowed.includes(input.target)) {
       fail(403, 'FORBIDDEN', 'This vendor fulfilment action is not permitted.');
     }
@@ -2141,7 +2154,10 @@ export async function markSuborderReady(
     reason: 'Vendor marked items ready for JTBazar collection',
     note: input.note,
     idempotencyKey: input.idempotencyKey,
-    allowedVendorTargets: [VendorFulfillmentStatus.PENDING, VendorFulfillmentStatus.ACCEPTED, VendorFulfillmentStatus.PROCESSING],
+    // The guard authorizes the *target* of the transition. Source status is
+    // validated separately by SUBORDER_TRANSITIONS, so only the legitimate
+    // vendor handover target belongs here.
+    allowedVendorTargets: [VendorFulfillmentStatus.READY_FOR_DISPATCH],
   });
   await tx.vendorPickup.upsert({
     where: { orderId_sellerId: { orderId: suborder.orderId, sellerId: suborder.sellerId ?? '' } },
