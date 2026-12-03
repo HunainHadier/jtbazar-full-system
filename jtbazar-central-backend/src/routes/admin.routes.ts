@@ -3040,7 +3040,7 @@ router.patch('/drivers/applications/:id/review', validate(z.object({ body: z.obj
     }
     const row = await tx.driverApplication.update({
       where: { id },
-      data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date() },
+      data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date(), ...(status === DriverApplicationStatus.APPROVED ? {} : { isAvailable: false }) },
     });
     const driverRole = await tx.userRole.findUnique({
       where: { userId_role: { userId: row.userId, role: 'DRIVER' } },
