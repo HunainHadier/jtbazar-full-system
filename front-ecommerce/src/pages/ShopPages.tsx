@@ -28,7 +28,7 @@ function CatalogSearch({ t }: { t: Translator }) {
 function CatalogFilters({ selected, onToggle, onClear, sort, onSort, count, categories, t }: { selected: string[]; onToggle: (id: string) => void; onClear: () => void; sort: PriceSort; onSort: (sort: PriceSort) => void; count: number; categories: Category[]; t: Translator }) {
   const [expanded, setExpanded] = useState<string[]>([])
   const parents = categories.filter((item) => !item.parentId && item.isActive !== false && !item.isComingSoon && !item.isFoodCategory && !isFoodAvailabilityCategory(item.id, categories))
-  const childrenFor = (parentId: string) => categories.filter((item) => item.parentId === parentId && item.isActive !== false && !item.isComingSoon)
+  const childrenFor = (parentId: string) => categories.filter((item) => item.parentId === parentId && item.isActive !== false && !item.isComingSoon && !item.isFoodCategory && !isFoodAvailabilityCategory(item.id, categories))
   const selectedNames = categories.filter((item) => selected.includes(item.id))
   return <section className="catalog-filter-panel" aria-label={t('Product filters')}>
     <div className="catalog-filter-toolbar">
