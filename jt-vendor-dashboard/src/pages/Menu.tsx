@@ -512,7 +512,7 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
         if (cells.length !== headers.length) errors.push(`Row ${index + 2}: column count does not match the header row.`)
         const value = (key: string) => cells[headers.indexOf(key)]?.trim() ?? ''
         const row = index + 2; const name = value('name'); const priceText = value('price'); let price = Number(priceText); const sku = value('sku'); const weightText = value('weight_grams'); const stockText=value('stock_quantity'); const foodMetadataText=value('food_metadata_json'); const variantsText=value('variants_json')
-        if (name.length < 2 || !Number.isFinite(price) || price <= 0 || (!sku && !foodMode)) errors.push(`Row ${row}: name, SKU and positive price are required.`)
+        if (name.length < 2 || !Number.isFinite(price) || price <= 0 || !sku) errors.push(`Row ${row}: name, SKU and positive price are required.`)
         if (sku && seen.has(sku.toLowerCase())) errors.push(`Row ${row}: duplicate SKU in this file.`); if (sku) seen.add(sku.toLowerCase())
         if (weightText && (!/^\d+$/.test(weightText) || Number(weightText) > 100000)) errors.push(`Row ${row}: weight_grams must be a whole number from 0 to 100000.`)
         if (stockText && (!/^\d+$/.test(stockText) || Number(stockText) > 1000000)) errors.push(`Row ${row}: stock_quantity must be a whole number from 0 to 1000000.`)
