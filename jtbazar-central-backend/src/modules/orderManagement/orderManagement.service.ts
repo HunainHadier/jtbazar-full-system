@@ -1038,6 +1038,8 @@ async function completePlatformTakeoverTransfer(
         grossLineTotal: apiMoney(gross),
         discountAmount: 0,
         lineTotal: apiMoney(gross),
+        commissionPercentSnapshot: 0,
+        commissionAmountSnapshot: 0,
         replacesOrderItemId: item.id,
         vendorFulfillmentStatus: platform.fulfillmentStatus,
         vendorNote: `PLATFORM takeover: ${input.reason}`.slice(0, 1000),
@@ -2019,6 +2021,10 @@ export async function decideOutOfStock(
     });
     const unitPrice = money(replacement.unit_price);
     const gross = money(unitPrice.mul(quantity));
+    const commissionPercentSnapshot = item.sellerId ? item.commissionPercentSnapshot : 0;
+    const commissionAmountSnapshot = item.sellerId && commissionPercentSnapshot != null
+      ? apiMoney(gross.mul(decimal(commissionPercentSnapshot).div(100)))
+      : item.sellerId ? null : 0;
     await tx.orderItem.create({
       data: {
         orderId: report.orderId,
@@ -2035,6 +2041,9 @@ export async function decideOutOfStock(
         grossLineTotal: apiMoney(gross),
         discountAmount: 0,
         lineTotal: apiMoney(gross),
+        vendorBasePriceSnapshot: item.sellerId ? apiMoney(unitPrice) : null,
+        commissionPercentSnapshot,
+        commissionAmountSnapshot,
         replacesOrderItemId: item.id,
         vendorFulfillmentStatus: VendorFulfillmentStatus.PENDING,
       },

@@ -299,6 +299,23 @@ describe('settlement calculations and writes', () => {
     expect(String(amounts.payout)).toBe('756');
   });
 
+  it('rejects missing commission snapshots instead of silently treating them as zero', () => {
+    expect(() => itemAmounts({
+      ...payableItem,
+      commissionPercentSnapshot: null,
+      commissionAmountSnapshot: null,
+    }, [])).toThrow('missing commission snapshots');
+  });
+
+  it('accepts an explicit zero-percent commission snapshot', () => {
+    const amounts = itemAmounts({
+      ...payableItem,
+      commissionPercentSnapshot: 0,
+      commissionAmountSnapshot: null,
+    }, []);
+    expect(String(amounts.commission)).toBe('0');
+  });
+
   it('returns authoritative vendor balances with refunds, settlements and platform exclusion', async () => {
     db.orderItem.findMany.mockResolvedValue([
       { ...payableItem, refunds: [{ amount: 300, status: 'COMPLETED' }], settlements: [{ payoutAmount: 200 }] },

@@ -62,6 +62,13 @@ export function itemAmounts(item: {
 
   const unitBase = money(item.vendorBasePriceSnapshot ?? item.grossLineTotal ?? item.lineTotal);
   const gross = money(unitBase.mul(payableQuantity));
+  if (item.commissionAmountSnapshot == null && item.commissionPercentSnapshot == null) {
+    throw new ApiError(
+      409,
+      'COMMISSION_SNAPSHOT_MISSING',
+      'A vendor order item is missing commission snapshots and cannot be settled until reconciled.',
+    );
+  }
   const rate = decimal(item.commissionPercentSnapshot ?? 0);
   const ratio = new Prisma.Decimal(payableQuantity).div(quantity);
   const commission = item.commissionAmountSnapshot != null

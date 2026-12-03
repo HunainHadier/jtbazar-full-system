@@ -1724,8 +1724,7 @@ router.patch('/sellers/:id/commission', validate(z.object({ body: z.object({ ena
   const enabled = body(req).enabled === true;
   const result = await prisma.$transaction(async (tx) => {
     const seller = await tx.sellerProfile.update({ where: { id }, data: { commissionEnabled: enabled } });
-    const products = await tx.product.updateMany({ where: { sellerId: id }, data: { commissionPercent: enabled ? 0 : 0 } });
-    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SellerCommission', entityId: id, details: { enabled, products_updated: products.count } } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'SellerCommission', entityId: id, details: { enabled } } });
     return seller;
   });
   res.json(serialize(result));

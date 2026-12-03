@@ -664,6 +664,100 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     expect(Number(settlementItem.payoutAmount)).toBe(Number(item.lineTotal) - 100);
   });
 
+  it('FIX: commission toggle controls new order snapshots without changing product pricing', async () => {
+    const seller = await prisma.sellerProfile.findUniqueOrThrow({
+      where: { userId: vendorId },
+      select: { id: true, commissionEnabled: true },
+    });
+    const category = await prisma.category.findUniqueOrThrow({
+      where: { slug: 'audit-seed-category' },
+      select: { id: true },
+    });
+    const settingKey = `store.category_commission.${category.id}`;
+    const previousSetting = await prisma.appSetting.findUnique({ where: { key: settingKey } });
+    const product = await createFixtureProduct({
+      label: `commission-toggle-${randomUUID()}`,
+      price: 1000,
+      stock: 10,
+      sellerId: seller.id,
+      commissionPercent: 10,
+    });
+    await prisma.product.update({ where: { id: product.id }, data: { categoryId: category.id } });
+
+    try {
+      await prisma.appSetting.upsert({
+        where: { key: settingKey },
+        create: { key: settingKey, value: 7.5 },
+        update: { value: 7.5 },
+      });
+      const originalProduct = await prisma.product.findUniqueOrThrow({
+        where: { id: product.id },
+        select: { price: true, vendorBasePrice: true, commissionPercent: true, commissionAmount: true },
+      });
+      const adminAuthorization = await bearer(adminId, ['ADMIN']);
+
+      const disabled = await request(app)
+        .patch(`/api/v1/admin/sellers/${seller.id}/commission`)
+        .set('Authorization', adminAuthorization)
+        .send({ enabled: false });
+      expect(disabled.status).toBe(200);
+      expect(disabled.body.commission_enabled).toBe(false);
+      const offOrder = await placeOrder({ items: [{ product_id: product.id, quantity: 1 }] });
+      const offItem = await prisma.orderItem.findFirstOrThrow({ where: { orderId: offOrder.orderId } });
+      expect(Number(offItem.commissionPercentSnapshot)).toBe(0);
+      expect(Number(offItem.commissionAmountSnapshot)).toBe(0);
+
+      const enabled = await request(app)
+        .patch(`/api/v1/admin/sellers/${seller.id}/commission`)
+        .set('Authorization', adminAuthorization)
+        .send({ enabled: true });
+      expect(enabled.status).toBe(200);
+      expect(enabled.body.commission_enabled).toBe(true);
+      const onOrder = await placeOrder({ items: [{ product_id: product.id, quantity: 1 }] });
+      const onItem = await prisma.orderItem.findFirstOrThrow({ where: { orderId: onOrder.orderId } });
+      expect(Number(onItem.commissionPercentSnapshot)).toBe(7.5);
+      expect(Number(onItem.commissionAmountSnapshot)).toBe(75);
+
+      const unchangedProduct = await prisma.product.findUniqueOrThrow({
+        where: { id: product.id },
+        select: { price: true, vendorBasePrice: true, commissionPercent: true, commissionAmount: true },
+      });
+      expect(Number(unchangedProduct.price)).toBe(Number(originalProduct.price));
+      expect(Number(unchangedProduct.vendorBasePrice)).toBe(Number(originalProduct.vendorBasePrice));
+      expect(Number(unchangedProduct.commissionPercent)).toBe(Number(originalProduct.commissionPercent));
+      expect(Number(unchangedProduct.commissionAmount)).toBe(Number(originalProduct.commissionAmount));
+      const unchangedOffItem = await prisma.orderItem.findUniqueOrThrow({ where: { id: offItem.id } });
+      expect(Number(unchangedOffItem.commissionPercentSnapshot)).toBe(0);
+      expect(Number(unchangedOffItem.commissionAmountSnapshot)).toBe(0);
+    } finally {
+      await prisma.sellerProfile.update({
+        where: { id: seller.id },
+        data: { commissionEnabled: seller.commissionEnabled },
+      });
+      if (previousSetting) {
+        await prisma.appSetting.upsert({
+          where: { key: settingKey },
+          create: { key: settingKey, value: previousSetting.value as Prisma.InputJsonValue },
+          update: { value: previousSetting.value as Prisma.InputJsonValue },
+        });
+      } else {
+        await prisma.appSetting.deleteMany({ where: { key: settingKey } });
+      }
+    }
+  });
+
+  it('FIX: platform-owned checkout items snapshot zero commission', async () => {
+    const product = await createFixtureProduct({
+      label: `platform-commission-${randomUUID()}`,
+      price: 1000,
+      stock: 2,
+    });
+    const placed = await placeOrder({ items: [{ product_id: product.id, quantity: 1 }] });
+    const item = await prisma.orderItem.findFirstOrThrow({ where: { orderId: placed.orderId } });
+    expect(Number(item.commissionPercentSnapshot)).toBe(0);
+    expect(Number(item.commissionAmountSnapshot)).toBe(0);
+  });
+
   it('FIX: campaign discount remains server-calculated and unknown coupons are rejected', async () => {
     const product = await createFixtureProduct({
       label: `coupon-${randomUUID()}`,
@@ -1157,6 +1251,8 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     });
     expect(replacementItem.productId).toBe(replacement.id);
     expect(replacementItem.quantity).toBe(1);
+    expect(Number(replacementItem.commissionPercentSnapshot)).toBe(10);
+    expect(Number(replacementItem.commissionAmountSnapshot)).toBe(50);
     const afterReplacement = await prisma.inventory.findFirstOrThrow({ where: { productId: replacement.id, variantId: null } });
     expect(afterReplacement.quantity).toBe(3);
     const parent = await prisma.order.findUniqueOrThrow({ where: { id: placed.orderId } });
@@ -2020,6 +2116,8 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
       expect(stored.suborders[0]!.acceptanceStatus).toBe('PENDING');
       expect(stored.items[0]!.productSnapshot).toBeTruthy();
       expect(stored.items[0]!.variantSnapshot).toBeTruthy();
+      expect(Number(stored.items[0]!.commissionPercentSnapshot)).toBe(10);
+      expect(Number(stored.items[0]!.commissionAmountSnapshot)).toBe(80);
       expect(await prisma.inventory.findFirstOrThrow({ where: { productId: product.id } })).toMatchObject({ quantity: 4 });
       expect(await prisma.inventoryMovement.count({ where: { referenceId: orderId } })).toBe(0);
       expect(await prisma.orderEvent.count({ where: { orderId, action: 'MANUAL_ORDER_CREATED' } })).toBe(1);

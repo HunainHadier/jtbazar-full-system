@@ -342,10 +342,10 @@ export async function priceLines(
   const now = new Date();
   const today = new Date(now.toISOString().slice(0, 10));
 
-  const [products, variants, inventories, campaigns, ownSeller, commissionSetting] = await Promise.all([
+  const [products, variants, inventories, campaigns, ownSeller, commissionSettings] = await Promise.all([
     client.product.findMany({
       where: { id: { in: productIds } },
-      include: { seller: { select: { id: true, status: true, vendorLocked: true, shopIsOpen: true, shopHours: true, shopName: true, minimumOrderValue: true, businessType: true } } },
+      include: { seller: { select: { id: true, status: true, commissionEnabled: true, vendorLocked: true, shopIsOpen: true, shopHours: true, shopName: true, minimumOrderValue: true, businessType: true } } },
     }),
     client.productVariant.findMany({ where: { productId: { in: productIds }, isActive: true } }),
     client.inventory.findMany({
@@ -368,7 +368,15 @@ export async function priceLines(
       include: { items: true },
     }),
     client.sellerProfile.findUnique({ where: { userId }, select: { id: true } }),
-    client.appSetting.findUnique({ where: { key: 'store.commission_percent' } }),
+    client.appSetting.findMany({
+      where: {
+        OR: [
+          { key: 'store.commission_percent' },
+          { key: { startsWith: 'store.category_commission.' } },
+        ],
+      },
+      select: { key: true, value: true },
+    }),
   ]);
 
   const productById = new Map(products.map((row) => [row.id, row]));
@@ -380,7 +388,9 @@ export async function priceLines(
     demandByKey.set(key, (demandByKey.get(key) ?? 0) + item.quantity);
   }
   const expectedByKey = new Map((expectedLines ?? []).map((line) => [`${line.product_id}|${line.variant_id ?? ''}|${foodConfigurationKey(line.food_configuration)}`, line]));
-  const globalCommission = percent(commissionSetting?.value ?? 10);
+  const commissionRates = new Map<string, unknown>();
+  for (const { key, value } of commissionSettings) commissionRates.set(key, value);
+  const globalCommission = commissionRates.get('store.commission_percent') ?? 10;
   const changes: Array<Record<string, unknown>> = [];
   const sellerAmounts = new Map<string, { amount: Money; minimum: Money; foodBusiness: boolean }>();
 
@@ -534,11 +544,12 @@ export async function priceLines(
     }
     const unitPrice = money(bestLineTotal.div(item.quantity));
     const ownerKey = product.sellerId ?? 'PLATFORM';
-    const commissionPercent = product.sellerId === null
+    const categoryCommission = product.categoryId
+      ? commissionRates.get(`store.category_commission.${product.categoryId}`)
+      : undefined;
+    const commissionPercent = product.sellerId === null || product.seller?.commissionEnabled !== true
       ? new Prisma.Decimal(0)
-      : decimal(product.commissionPercent).greaterThan(0)
-        ? percent(product.commissionPercent)
-        : globalCommission;
+      : percent(categoryCommission ?? globalCommission);
     // Preserve the vendor base price as the agreed line price and snapshot
     // commission as a deduction from that payable gross.
     const vendorBaseUnitPrice = product.sellerId
@@ -946,8 +957,8 @@ export async function executeCheckout(
         discountAmount: apiMoney(line.discount),
         lineTotal: apiMoney(line.lineTotal),
         vendorBasePriceSnapshot: line.sellerId ? apiMoney(line.vendorBaseUnitPrice) : null,
-        commissionPercentSnapshot: line.sellerId ? apiMoney(line.commissionPercent) : null,
-        commissionAmountSnapshot: line.sellerId ? apiMoney(line.commissionAmount) : null,
+        commissionPercentSnapshot: apiMoney(line.commissionPercent),
+        commissionAmountSnapshot: apiMoney(line.commissionAmount),
       },
     });
   }

@@ -389,6 +389,36 @@ describe('Admin seller, customer and case controls', () => {
     expect(assertNotProtected).toHaveBeenCalledWith(sellerUserId);
   });
 
+  it('toggles seller commission without rewriting product commission settings', async () => {
+    db.sellerProfile.update.mockResolvedValue({
+      id: sellerId,
+      userId: sellerUserId,
+      commissionEnabled: false,
+    });
+    const response = await request(app)
+      .patch(`/api/v1/admin/sellers/${sellerId}/commission`)
+      .set('Authorization', token())
+      .send({ enabled: false });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ id: sellerId, commission_enabled: false });
+    expect(db.$transaction).toHaveBeenCalled();
+    expect(db.sellerProfile.update).toHaveBeenCalledWith({
+      where: { id: sellerId },
+      data: { commissionEnabled: false },
+    });
+    expect(db.product.updateMany).not.toHaveBeenCalled();
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actorId: adminId,
+        action: 'UPDATE',
+        entity: 'SellerCommission',
+        entityId: sellerId,
+        details: { enabled: false },
+      }),
+    });
+  });
+
   it('calls the protected-account guard before suspending a customer', async () => {
     const response = await request(app)
       .patch(`/api/v1/admin/customers/${protectedCustomerId}/suspension`)
