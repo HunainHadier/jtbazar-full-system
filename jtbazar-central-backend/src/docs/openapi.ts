@@ -94,7 +94,7 @@ const vendorApiPaths = {
     post: { tags: ['Driver'], summary: 'Upload private delivery proof for an owned assignment', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Proof uploaded' }, '409': { description: 'Proof already uploaded or assignment closed' } } },
   },
   '/driver/assignments/{id}/delivered': {
-    post: { tags: ['Driver'], summary: 'Complete an owned delivery after successful OTP verification', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' }, '403': { description: 'Delivery OTP required' }, '409': { description: 'Invalid status' } } },
+    post: { tags: ['Driver'], summary: 'Complete an owned delivery after delivery proof upload and successful OTP verification', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' }, '403': { description: 'Delivery OTP required' }, '409': { description: 'Invalid status' } } },
   },
   '/driver/assignments/{id}/failed': {
     post: { tags: ['Driver'], summary: 'Record a failed delivery with a mandatory failure reason', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Failure recorded' } } },
@@ -270,6 +270,8 @@ const adminApiPaths = {
   '/admin/inventory': { get: adminRead('Cross-product inventory') },
   '/admin/inventory/adjust': { post: adminWrite('Adjust one inventory record') },
   '/admin/inventory/bulk': { post: adminWrite('Adjust up to 200 inventory records') },
+  '/admin/drivers': { get: adminRead('Approved drivers with availability and last known GPS location') },
+  '/admin/drivers/{id}/availability': { patch: adminWrite('Set an approved driver available or unavailable') },
   '/admin/drivers/customers': { get: adminRead('Driver-access customers') },
   '/admin/drivers/customers/{id}/access': { patch: adminWrite('Toggle driver access') },
   '/admin/drivers/applications': { get: adminRead('Driver applications') },
