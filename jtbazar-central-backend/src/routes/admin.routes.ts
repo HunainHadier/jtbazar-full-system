@@ -27,6 +27,7 @@ import {
   PaymentMethod,
   PaymentStatus,
   PlatformTakeoverStatus,
+  PromotionPosition,
   PromotionStatus,
   PublicationStatus,
   RefundMethod,
