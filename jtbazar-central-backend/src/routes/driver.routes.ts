@@ -13,6 +13,9 @@ import { deleteUpload, saveBase64Upload } from '../modules/storage/localStorage'
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
+const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : null);
+const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : null);
+
 router.use(requireAuth, requireRole('DRIVER'));
 router.use(asyncHandler(async (req, _res, next) => {
   const eligible = await prisma.driverApplication.findFirst({
@@ -86,9 +89,6 @@ router.patch('/location', validate(z.object({
     updated_at: iso(application.lastLocationAt),
   });
 }));
-
-const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : null);
-const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : null);
 
 function requestKey(req: Request): string | undefined {
   const fromBody = req.body?.idempotency_key;
