@@ -177,7 +177,7 @@ export function HomePage() {
             <div className="home-shop-showcase__group">
               {shops.slice(0, 8).map((shop) => <Link className="jtb-shop-card" to={`/shops/${shop.slug}`} key={shop.id}>
                 <span className="jtb-shop-card__logo">{shop.shopImageUrl ? <img src={shop.shopImageUrl} alt="" loading="lazy" /> : <Store size={26} aria-hidden="true" />}</span>
-                <span className="jtb-shop-card__info"><span className="jtb-shop-card__verified"><Check size={13} aria-hidden="true" /> {t('Verified shop')}</span><strong>{t(shop.shopName)}</strong><small>{shop.shopLocationLabel || t('Online shop')}</small><small>{shop.productCount} {t('products')}</small></span>
+                <span className="jtb-shop-card__info"><span className="jtb-shop-card__verified"><Check size={13} aria-hidden="true" /> {t('Verified shop')}</span><strong>{t(shop.shopName)}</strong><small>{shop.productCount} {t('products')}</small></span>
               </Link>)}
             </div>
           </div>
