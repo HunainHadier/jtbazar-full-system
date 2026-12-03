@@ -10,6 +10,9 @@ import {
   InventoryMovementType,
   MfaFactorType,
   ModerationStatus,
+  NotificationAudience,
+  NotificationKind,
+  Role,
   OutboxChannel,
   PromotionPosition,
   PromotionStatus,
@@ -712,15 +715,40 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
 
 router.post('/products/:id/finalize', requireVendor, asyncHandler(async (req, res) => {
   const seller = await vendorProfile(req.auth!.userId);
-  const existing = await prisma.product.findFirst({ where: { id: req.params.id, sellerId: seller.id }, select: { id: true } });
+  const existing = await prisma.product.findFirst({
+    where: { id: req.params.id, sellerId: seller.id },
+    select: { id: true, name: true, moderationStatus: true },
+  });
   ownershipOr404(Boolean(existing));
+  const nextModerationStatus = seller.allowPublishingWithoutReview
+    ? ModerationStatus.APPROVED
+    : ModerationStatus.PENDING_REVIEW;
   const row = await prisma.product.update({
     where: { id: existing!.id },
     data: {
       publicationStatus: PublicationStatus.PUBLISHED,
-      moderationStatus: seller.allowPublishingWithoutReview ? ModerationStatus.APPROVED : ModerationStatus.PENDING_REVIEW,
+      moderationStatus: nextModerationStatus,
     },
   });
+  if (nextModerationStatus === ModerationStatus.PENDING_REVIEW &&
+      existing!.moderationStatus !== ModerationStatus.PENDING_REVIEW) {
+    const admins = await prisma.user.findMany({
+      where: { status: UserStatus.ACTIVE, roles: { some: { role: Role.ADMIN } } },
+      select: { id: true },
+    });
+    if (admins.length) {
+      await prisma.notification.createMany({
+        data: admins.map((admin) => ({
+          userId: admin.id,
+          kind: NotificationKind.SYSTEM,
+          audience: NotificationAudience.ADMIN,
+          title: 'Vendor product submitted for review',
+          body: `${existing!.name} has been submitted by a vendor and is waiting for approval.`,
+          linkUrl: `/products/${existing!.id}`,
+        })),
+      });
+    }
+  }
   res.json({ product: mapProduct(row as unknown as Record<string, any>) });
 }));
 
