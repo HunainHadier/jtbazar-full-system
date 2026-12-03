@@ -3421,3 +3421,12 @@ button { font-family: var(--font-body); }
 .checkout-policy-note strong{color:var(--ink)}
 @media(max-width:900px){.product-detail{grid-template-columns:minmax(0,1fr);gap:26px}.product-gallery__main{max-width:680px;margin-inline:auto}.product-detail__content{padding-top:0}.checkout-layout{grid-template-columns:minmax(0,1fr)}.checkout-sidebar{position:static}.checkout-order-card{order:2}}
 @media(max-width:640px){.sellers-directory{width:calc(100% - 24px);padding-top:18px;padding-bottom:48px}.sellers-directory__hero{gap:11px;margin-bottom:22px;padding:24px 18px;border-radius:16px}.sellers-directory__hero:after{right:-210px;top:-180px}.sellers-directory__hero>p{font-size:13px}.sellers-directory__search{min-height:48px}.sellers-directory__search input{height:46px;font-size:13px}.sellers-directory__meta{align-items:flex-start;flex-direction:column;gap:2px;margin-bottom:13px}.sellers-directory__grid{grid-template-columns:minmax(0,1fr);gap:12px}.seller-directory-card{grid-template-columns:88px minmax(0,1fr);gap:12px;padding:11px;border-radius:13px}.seller-directory-card__image,.seller-directory-card__image img{min-height:106px}.seller-directory-card__body>strong{font-size:15px}.food-customization-group{padding:13px;margin:14px 0}.food-customization-group .variant-options{grid-template-columns:minmax(0,1fr)}.food-customization-group .variant-option{min-height:44px}.checkout-page{width:calc(100% - 24px);padding-top:17px}.checkout-layout{gap:16px}.checkout-form{padding:16px;border-radius:13px}.checkout-form .form-section{padding:17px 0}.checkout-form .form-grid{grid-template-columns:minmax(0,1fr)}.checkout-order-card{padding:15px;border-radius:13px}.checkout-map-preview iframe{height:220px}}
+
+
+/* Interactive delivery map, matching the live checkout experience. */
+.checkout-map-interactive{display:grid;gap:8px;margin-top:14px}
+.checkout-map-interactive__canvas{width:100%;height:280px;border:1px solid #dbe3dd;border-radius:12px;overflow:hidden;background:#eef2ef;z-index:0}
+.checkout-map-interactive__hint{margin:0;color:#64748b;font-size:12px;line-height:1.5}
+.checkout-map-interactive__warning{display:grid;gap:6px;padding:12px;border:1px solid #f0c36d;border-radius:10px;background:#fff8e8;color:#713f12;font-size:12px;line-height:1.6}
+.checkout-map-interactive__warning span[lang="ur"]{font-size:14px}
+@media(max-width:600px){.checkout-map-interactive__canvas{height:220px}.checkout-map-interactive__warning{font-size:11px}}
