@@ -65,6 +65,16 @@ const vendorApiPaths = {
   '/vendor/inventory/movements': {
     get: { tags: ['Vendor'], summary: 'List own inventory movements', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Movements' } } },
   },
+
+  '/driver/me': {
+    get: { tags: ['Driver'], summary: 'Read the authenticated approved driver profile and availability', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Driver profile' }, '403': { description: 'Approved driver required' } } },
+  },
+  '/driver/availability': {
+    patch: { tags: ['Driver'], summary: 'Set the authenticated driver available or unavailable for new assignments', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['available'], properties: { available: { type: 'boolean' } } } } } }, responses: { '200': { description: 'Availability updated' } } },
+  },
+  '/driver/location': {
+    patch: { tags: ['Driver'], summary: 'Update the authenticated driver last known GPS coordinates', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['latitude', 'longitude'], properties: { latitude: { type: 'number', minimum: -90, maximum: 90 }, longitude: { type: 'number', minimum: -180, maximum: 180 } } } } } }, responses: { '200': { description: 'Location updated' } } },
+  },
   '/driver/assignments': {
     get: { tags: ['Driver'], summary: 'List delivery assignments owned by the authenticated driver', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Assignments' }, '403': { description: 'Driver role required' } } },
   },
