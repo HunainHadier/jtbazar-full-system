@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/LocaleContext'
 import { useInfiniteProducts } from '../hooks/useInfiniteProducts'
 import type { Category } from '../types/category'
 import type { PriceSort } from '../components/products/FilterControls'
+import { isFoodAvailabilityCategory } from '../utils/foodAvailability'
 
 type Translator = (english: string) => string
 
@@ -26,7 +27,7 @@ function CatalogSearch({ t }: { t: Translator }) {
 
 function CatalogFilters({ selected, onToggle, onClear, sort, onSort, count, categories, t }: { selected: string[]; onToggle: (id: string) => void; onClear: () => void; sort: PriceSort; onSort: (sort: PriceSort) => void; count: number; categories: Category[]; t: Translator }) {
   const [expanded, setExpanded] = useState<string[]>([])
-  const parents = categories.filter((item) => !item.parentId && item.isActive !== false && !item.isComingSoon)
+  const parents = categories.filter((item) => !item.parentId && item.isActive !== false && !item.isComingSoon && !item.isFoodCategory && !isFoodAvailabilityCategory(item.id, categories))
   const childrenFor = (parentId: string) => categories.filter((item) => item.parentId === parentId && item.isActive !== false && !item.isComingSoon)
   const selectedNames = categories.filter((item) => selected.includes(item.id))
   return <section className="catalog-filter-panel" aria-label={t('Product filters')}>
@@ -97,8 +98,23 @@ export function ShopPage() {
     return [...ids].sort()
   }, [selectedCategories, categories])
   const page = useInfiniteProducts({ categoryIds, sort })
+  const shopProducts = page.products.filter((product) => !categories.find((category) => category.id === product.categoryId)?.isFoodCategory && !isFoodAvailabilityCategory(product.categoryId, categories))
   usePageMeta(t('Shop the collection'), t('Explore the currently published JTBazar catalog.'))
-  return <div className="page-shell shop-catalog-page"><div className="page-heading page-heading--with-search shop-catalog-heading"><div><span className="eyebrow">{t('Shop JTBazar')}</span><h1>{t('Shop all products')}</h1><p>{t('Find everyday essentials, popular picks and new arrivals from trusted JTBazar sellers.')}</p></div><CatalogSearch t={t} /></div><CatalogFilters selected={selectedCategories} onToggle={toggleCategory} onClear={() => setSelectedCategories([])} sort={sort} onSort={setSort} count={page.count} categories={categories} t={t} />{page.loading ? <LoadingState label="Loading the live catalogâ€¦" /> : page.error && page.products.length === 0 ? <ErrorState message={page.error} /> : <><ProductGrid products={page.products} emptyTitle={t('No products are published yet')} emptyDescription={t('New listings will appear after sellers add products and they pass moderation.')} /><ProductLoadMore loading={page.loadingMore} hasMore={page.hasMore} onLoad={page.loadMore} />{page.error && <ErrorState message={page.error} />}</>}</div>
+  return <div className="page-shell shop-catalog-page"><div className="page-heading page-heading--with-search shop-catalog-heading"><div><span className="eyebrow">{t('Shop JTBazar')}</span><h1>{t('Shop all products')}</h1><p>{t('Find everyday essentials, popular picks and new arrivals from trusted JTBazar sellers.')}</p></div><CatalogSearch t={t} /></div><CatalogFilters selected={selectedCategories} onToggle={toggleCategory} onClear={() => setSelectedCategories([])} sort={sort} onSort={setSort} count={shopProducts.length} categories={categories} t={t} />{page.loading ? <LoadingState label="Loading the live catalogâ€¦" /> : page.error && page.products.length === 0 ? <ErrorState message={page.error} /> : <><ProductGrid products={shopProducts} emptyTitle={t('No products are published yet')} emptyDescription={t('New listings will appear after sellers add products and they pass moderation.')} /><ProductLoadMore loading={page.loadingMore} hasMore={page.hasMore} onLoad={page.loadMore} />{page.error && <ErrorState message={page.error} />}</>}</div>
+}
+
+export function FoodPage() {
+  const { t } = useI18n()
+  const { categories, status, error } = useCatalog()
+  const foodCategoryIds = useMemo(() => {
+    const foodRoots = categories.filter((category) => category.isFoodCategory || isFoodAvailabilityCategory(category.id, categories)).map((category) => category.id)
+    const ids = new Set(foodRoots)
+    categories.forEach((category) => { if (category.parentId && ids.has(category.parentId)) ids.add(category.id) })
+    return [...ids]
+  }, [categories])
+  const page = useInfiniteProducts({ categoryIds: foodCategoryIds, enabled: foodCategoryIds.length > 0 })
+  usePageMeta(t('Food & Restaurants'), t('Explore food, meals and freshly prepared favourites from JTBazar food vendors.'))
+  return <div className="page-shell shop-catalog-page food-catalog-page"><div className="food-catalog-hero"><span className="eyebrow">{t('JTBazar Food')}</span><h1>{t('Good food, delivered fresh.')}</h1><p>{t('Explore meals, snacks, bakery treats and more from food vendors near you.')}</p></div>{status === 'loading' ? <LoadingState label={t('Loading food listings…')} /> : status === 'error' ? <ErrorState message={error || t('Food listings could not be loaded.')} /> : <><ProductGrid products={page.products} emptyTitle={t('No food listings yet')} emptyDescription={t('Food vendors will appear here as their menus are approved.')} /><ProductLoadMore loading={page.loadingMore} hasMore={page.hasMore} onLoad={page.loadMore} /></>}</div>
 }
 
 export function CategoriesPage() {
