@@ -617,6 +617,22 @@ describe('runtime integration probes against guarded jtbazar_dev', () => {
     expect(response.status).toBe(404);
   });
 
+  it('FIX: admin driver listings work with the migrated driver-presence fields', async () => {
+    const authorization = await bearer(adminId, ['ADMIN']);
+    const paths = [
+      '/api/v1/admin/orders/drivers',
+      '/api/v1/admin/drivers?page=0&page_size=25',
+      '/api/v1/admin/drivers/customers?page=0&page_size=25',
+      '/api/v1/admin/drivers/cash',
+    ];
+    const responses = await Promise.all(paths.map((path) =>
+      request(app).get(path).set('Authorization', authorization)));
+
+    for (const [index, response] of responses.entries()) {
+      expect(response.status, `${paths[index]}: ${JSON.stringify(response.body)}`).toBe(200);
+    }
+  });
+
   it('FIX: checkout snapshots commission and settlement deducts it', async () => {
     const product = await prisma.product.findUniqueOrThrow({
       where: { slug: 'audit-seed-product' },
