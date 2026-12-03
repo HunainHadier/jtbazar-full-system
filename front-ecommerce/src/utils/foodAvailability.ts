@@ -10,7 +10,7 @@ export function isFoodAvailabilityCategory(categoryId: string, categories: Categ
     visited.add(current.id)
     const slug = current.slug.toLowerCase().replace(/[^a-z0-9]/g, '')
     const name = current.name.toLowerCase().replace(/[^a-z0-9]/g, '')
-    if (FOOD_AVAILABILITY_SLUGS.has(slug) || FOOD_AVAILABILITY_SLUGS.has(name)) return true
+    if (current.isFoodCategory || FOOD_AVAILABILITY_SLUGS.has(slug) || FOOD_AVAILABILITY_SLUGS.has(name)) return true
     current = current.parentId ? byId.get(current.parentId) : undefined
   }
   return false
