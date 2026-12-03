@@ -18,7 +18,8 @@ import { getCartLineUnitPrice, isCartLineAvailable } from '../utils/cart'
 import type { CartLine } from '../types/cart'
 import { isValidEmail, isValidPakistaniMobile, normalizePakistaniMobile } from '../utils/contactValidation'
 import { toUserErrorMessage } from '../utils/errorMessage'
-import { reverseGeocodeCoordinates } from '../services/account/reverseGeocodeService'
+import { geocodePostalAddress, reverseGeocodeCoordinates } from '../services/account/reverseGeocodeService'
+import { CheckoutLocationMap } from '../components/checkout/CheckoutLocationMap'
 import { apiGet, ApiRequestError } from '../lib/apiClient'
 
 interface LocationCoordinates {
@@ -183,6 +184,7 @@ export function CheckoutPage() {
   const [coords, setCoords] = useState<LocationCoordinates | null>(null)
   const [locationLabel, setLocationLabel] = useState('Home')
   const [geoLoading, setGeoLoading] = useState(false)
+  const [addressLookupLoading, setAddressLookupLoading] = useState(false)
   const [geoError, setGeoError] = useState<string | null>(null)
   const [locationServiceOff, setLocationServiceOff] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -465,10 +467,78 @@ export function CheckoutPage() {
     }
   }
 
+  async function findAddressOnMap(showValidationError = true) {
+    const street = form.address.trim()
+    if (!form.city.trim() || street.length < 3 || street.toLowerCase() === form.city.trim().toLowerCase()) {
+      if (showValidationError) setGeoError(t('Enter a street name and city before finding the address on the map. A house number is optional.'))
+      return
+    }
+    const requestId = ++locationRequestRef.current
+    setAddressLookupLoading(true)
+    setGeoError(null)
+    try {
+      const city = /\bkarachi\s+division\b/i.test(form.city.trim()) ? 'Karachi' : form.city.trim()
+      // Area may contain the complete address too; de-duplicate components before lookup.
+      const queryParts = [street, form.area.trim(), city, 'Pakistan'].filter(Boolean)
+      const uniqueParts = queryParts.filter((part, index) => queryParts.findIndex((candidate) => candidate.trim().toLowerCase() === part.trim().toLowerCase()) === index)
+      const query = uniqueParts.join(', ')
+      const found = await geocodePostalAddress(query)
+      if (requestId !== locationRequestRef.current) return
+      if (!found || !isPakistanCoordinate(found.latitude, found.longitude)) {
+        setCoords(null)
+        setDeliveryQuote(null)
+        localStorage.removeItem('jtbazar-delivery-location')
+        setGeoError(t('We could not confidently find this street. Check the spelling, add the area, or use your current location. A house number is optional.'))
+        return
+      }
+      const selected: LocationCoordinates = { lat: Number(found.latitude.toFixed(7)), lng: Number(found.longitude.toFixed(7)), name: query, capturedAt: null }
+      setCoords(selected)
+      setDeliveryQuote(null)
+      setLocationServiceOff(false)
+      localStorage.setItem('jtbazar-delivery-location', JSON.stringify({ lat: selected.lat, lng: selected.lng, capturedAt: null }))
+      window.dispatchEvent(new Event('jtbazar-location-updated'))
+      setGeoError(null)
+      push(t('Address found. Check the map pin and correct the address if needed.'), 'success')
+    } catch {
+      if (requestId === locationRequestRef.current) setGeoError(t('Address lookup is temporarily unavailable. You can retry or use your current location.'))
+    } finally {
+      if (requestId === locationRequestRef.current) setAddressLookupLoading(false)
+    }
+  }
+
   function resolvedLocation(): LocationCoordinates | null {
     return coords
   }
 
+  async function handleMapPinChange(point: { lat: number; lng: number }) {
+    if (!isPakistanCoordinate(point.lat, point.lng)) { setGeoError(t('Please select a delivery location inside Pakistan.')); return }
+    const requestId = ++locationRequestRef.current
+    const selected: LocationCoordinates = { lat: Number(point.lat.toFixed(7)), lng: Number(point.lng.toFixed(7)), name: 'Customer adjusted delivery pin', capturedAt: new Date().toISOString() }
+    setCoords(selected)
+    setDeliveryQuote(null)
+    setGeoError(null)
+    localStorage.setItem('jtbazar-delivery-location', JSON.stringify({ lat: selected.lat, lng: selected.lng, capturedAt: selected.capturedAt }))
+    window.dispatchEvent(new Event('jtbazar-location-updated'))
+    setAddressLookupLoading(true)
+    try {
+      const address = await reverseGeocodeCoordinates(selected.lat, selected.lng)
+      if (requestId !== locationRequestRef.current) return
+      if (!address) { setGeoError(t('Pin updated. Please check the map location and enter the street name manually if needed.')); return }
+      setCoords((current) => current && current.lat === selected.lat && current.lng === selected.lng ? { ...current, name: address.displayName || selected.name } : current)
+      const currentAddress = form.address.trim()
+      const wasAutoFilled = Boolean(currentAddress && currentAddress === autoAddressRef.current)
+      const hasRealStreet = Boolean(address.hasStreet && address.street.trim())
+      const nextStreet = hasRealStreet ? address.street.trim() : ''
+      if (nextStreet) autoAddressRef.current = nextStreet
+      else if (wasAutoFilled) autoAddressRef.current = ''
+      setForm((current) => ({ ...current, city: address.city || current.city, area: address.area || current.area, address: hasRealStreet ? nextStreet : wasAutoFilled ? '' : current.address }))
+      setGeoError(hasRealStreet ? null : t('Pin updated. Please verify the location and enter the street name manually if it is missing.'))
+    } catch {
+      if (requestId === locationRequestRef.current) setGeoError(t('Pin updated, but the street lookup failed. Please verify the location and enter the street name manually if needed.'))
+    } finally {
+      if (requestId === locationRequestRef.current) setAddressLookupLoading(false)
+    }
+  }
   function mapEmbedUrl(location?: LocationCoordinates) {
     const center = location ?? DEFAULT_MAP_CENTER
     const latDelta = 0.006
@@ -660,7 +730,7 @@ export function CheckoutPage() {
 
           <div className="location-pin-box shine-surface">
             <div className="location-pin-header">
-              <div><h3><MapPin size={18} /> {t('Delivery location')} <span>{t('Required')}</span></h3></div>
+              <div><h3><MapPin size={18} /> {t('Delivery location')} <span>{t('Optional — helps estimate delivery fee')}</span></h3></div>
               <button type="button" className="button button--outline" onClick={() => { formEditedRef.current = true; captureLocation(true) }} disabled={geoLoading}><Navigation size={16} className={geoLoading ? 'spin' : ''} />{t(geoLoading ? 'Finding location…' : coords ? 'Update my location' : 'Use my current location')}</button>
             </div>
             <div className="form-field" style={{marginTop:12}}><label htmlFor="location-label">{t('Save location as')}</label><input id="location-label" value={locationLabel} onChange={(event) => setLocationLabel(event.target.value)} maxLength={60} placeholder={t('Home, Office…')} /></div>
@@ -673,12 +743,11 @@ export function CheckoutPage() {
             {coords
               ? <div className="coords-confirmed-badge"><CheckCircle2 size={18} /><div><strong>{t('Delivery pin confirmed')}</strong><span>{t('Coordinates saved securely for delivery')}</span><button type="button" className="text-button" onClick={() => { setCoords(null); setDeliveryQuote(null); localStorage.removeItem('jtbazar-delivery-location') }}>{t('Change pin')}</button></div></div>
               : !geoError ? <p className="location-pin-note">{t(geoLoading ? 'Finding your location…' : 'Tap Use my current location. Your browser will ask for location permission if it has not been granted yet. If device Location is switched off, turn it on in system settings and retry.')}</p> : null}
-            <div className="checkout-map-preview">
-              <iframe title={t('Map preview of selected delivery location')} src={mapEmbedUrl(coords ?? undefined)} loading="lazy" referrerPolicy="no-referrer-when-downgrade" />
-              <div className="checkout-map-preview__caption"><span>{coords ? t('Your delivery area') : t('Delivery area')}</span><a href={`https://www.openstreetmap.org/?mlat=${coords?.lat ?? DEFAULT_MAP_CENTER.lat}&mlon=${coords?.lng ?? DEFAULT_MAP_CENTER.lng}#map=16/${coords?.lat ?? DEFAULT_MAP_CENTER.lat}/${coords?.lng ?? DEFAULT_MAP_CENTER.lng}`} target="_blank" rel="noreferrer">{t('Open map')}</a></div>
-              <small>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> {t('contributors')}</small>
-              <small>{t('Address lookup by OpenStreetMap contributors. Results can be approximate; verify the street and house number.')}</small>
-            </div>
+            <CheckoutLocationMap
+              position={coords ? { lat: coords.lat, lng: coords.lng } : DEFAULT_MAP_CENTER}
+              onPositionChange={handleMapPinChange}
+              showWarning={Boolean(coords)}
+            />
           </div>
         </section>
 
