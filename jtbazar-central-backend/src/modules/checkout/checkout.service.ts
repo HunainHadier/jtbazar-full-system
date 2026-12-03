@@ -346,7 +346,7 @@ export async function priceLines(
   const [products, variants, inventories, campaigns, ownSeller, commissionSettings] = await Promise.all([
     client.product.findMany({
       where: { id: { in: productIds } },
-      include: { seller: { select: { id: true, status: true, commissionEnabled: true, vendorLocked: true, shopIsOpen: true, shopHours: true, shopName: true, minimumOrderValue: true, businessType: true } } },
+      include: { seller: { select: { id: true, status: true, commissionEnabled: true, vendorLocked: true, shopIsOpen: true, shopHours: true, shopName: true, minimumOrderValue: true, businessType: true } }, media: { where: { isPrimary: true }, take: 1, select: { url: true } } },
     }),
     client.productVariant.findMany({ where: { productId: { in: productIds }, isActive: true } }),
     client.inventory.findMany({
@@ -590,6 +590,7 @@ export async function priceLines(
         price: apiMoney(baseUnit),
         discountPercent: apiMoney(productDiscount),
         sellerName: product.seller?.shopName ?? null,
+        imageUrl: product.media?.[0]?.url ?? null,
         food_configuration: {
           selections: foodConfig.configuration.selections.map((selection) => {
             const metadata = product.foodMetadata && typeof product.foodMetadata === 'object' && !Array.isArray(product.foodMetadata) ? product.foodMetadata as Record<string, any> : {};
