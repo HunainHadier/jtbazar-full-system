@@ -27,6 +27,7 @@ import {
   PaymentMethod,
   PaymentStatus,
   PlatformTakeoverStatus,
+  PromotionPosition,
   PromotionStatus,
   PublicationStatus,
   RefundMethod,
@@ -1418,6 +1419,7 @@ router.get('/marketing/overview', asyncHandler(async (_req, res) => {
 
 router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.object({
   status: z.enum(['under_review', 'approved', 'rejected', 'changes_requested']),
+  placement: z.enum(['top_promo', 'hero_banner', 'category_feature', 'product_strip', 'offer_section', 'seller_banner']).optional(),
   reason: z.string().trim().max(2000).optional(),
 }) }).passthrough()), asyncHandler(async (req, res) => {
   const id = idParam(req);
@@ -1427,6 +1429,8 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
   if (!current) throw new ApiError(404, 'NOT_FOUND', 'Vendor banner request not found.');
   if (['APPROVED', 'ARCHIVED'].includes(current.status)) throw new ApiError(409, 'INVALID_STATE', 'This request has already been completed.');
   const reason = b.reason?.trim() || null;
+  const selectedPlacement = b.placement ? upper(b.placement) as PromotionPosition : current.placement;
+  if (b.status === 'approved' && !b.placement) throw new ApiError(400, 'VALIDATION_ERROR', 'Choose a homepage placement before approving this banner.');
   if (['rejected', 'changes_requested'].includes(b.status) && !reason) throw new ApiError(400, 'VALIDATION_ERROR', 'A reason is required.');
   if (b.status === 'approved' && (!current.desktopImageUrl.startsWith('/files/shop-images/') || !current.ctaDestination.startsWith('/') || current.ctaDestination.startsWith('//') || current.endsAt <= current.startsAt)) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Request artwork, destination, or schedule is invalid.');
@@ -1442,6 +1446,7 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
   const row = await prisma.$transaction(async (tx) => {
     const claimed = await tx.vendorBannerRequest.updateMany({ where: { id, status: current.status }, data: {
       status: nextStatus, adminFeedback: reason, reviewedById: actor(req), reviewedAt: new Date(),
+      ...(b.status === 'approved' ? { placement: selectedPlacement } : {}),
     } });
     if (claimed.count !== 1) throw new ApiError(409, 'INVALID_STATE', 'This request was updated by another reviewer. Refresh and try again.');
     if (b.status === 'approved') {
@@ -1452,7 +1457,7 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
         bannerImages: [current.desktopImageUrl],
         ctaText: current.ctaText, ctaDestination: current.ctaDestination,
         isPlatformWide: false, sellerId: current.sellerId, status: PromotionStatus.APPROVED,
-        displayPosition: current.placement, priority: 0, startDate: current.startsAt, endDate: current.endsAt,
+        displayPosition: selectedPlacement, priority: 0, startDate: current.startsAt, endDate: current.endsAt,
         startsAt: current.startsAt, endsAt: current.endsAt, linkedCampaignId: current.campaignId,
         targetPlatform: TargetPlatform.WEBSITE,
       } });
@@ -1466,6 +1471,39 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
     return tx.vendorBannerRequest.findUnique({ where: { id }, include: { resultingPromotion: true } });
   });
   res.json({ request: serialize(row) });
+}));
+
+router.patch('/vendor-banner-requests/:id/manage', validate(z.object({ body: z.object({
+  status: z.enum(['approved', 'hidden']),
+  placement: z.enum(['top_promo', 'hero_banner', 'category_feature', 'product_strip', 'offer_section', 'seller_banner']),
+  starts_at: z.string().datetime(),
+  ends_at: z.string().datetime(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const startsAt = new Date(b.starts_at);
+  const endsAt = new Date(b.ends_at);
+  if (endsAt <= startsAt) throw new ApiError(400, 'VALIDATION_ERROR', 'End date must be after start date.');
+  const current = await prisma.vendorBannerRequest.findUnique({ where: { id }, include: { resultingPromotion: true } });
+  if (!current || current.status !== 'APPROVED' || !current.resultingPromotion) throw new ApiError(409, 'INVALID_STATE', 'Only an approved banner with a published promotion can be managed.');
+  if (current.campaignId) {
+    const campaign = await prisma.productCampaign.findUnique({ where: { id: current.campaignId } });
+    if (!campaign || campaign.status !== CampaignStatus.ACTIVE
+      || (campaign.startsAt && startsAt < campaign.startsAt)
+      || (campaign.endsAt && endsAt > campaign.endsAt)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The linked campaign must be active and cover the entire banner schedule.');
+    }
+  }
+  const placement = upper(b.placement) as PromotionPosition;
+  const promotionStatus = b.status === 'hidden' ? PromotionStatus.HIDDEN : PromotionStatus.APPROVED;
+  await prisma.$transaction(async (tx) => {
+    await tx.vendorBannerRequest.update({ where: { id }, data: { placement, startsAt, endsAt } });
+    await tx.promotion.update({ where: { id: current.resultingPromotionId! }, data: {
+      status: promotionStatus, displayPosition: placement, startsAt, endsAt, startDate: startsAt, endDate: endsAt,
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'VendorBannerManagement', entityId: id, details: { status: b.status, placement: b.placement, starts_at: b.starts_at, ends_at: b.ends_at } } });
+  });
+  res.json({ updated: true });
 }));
 
 router.delete('/promotions/:id', asyncHandler(async (req, res) => {
@@ -2228,7 +2266,7 @@ router.get('/orders/:id/management', asyncHandler(async (req, res) => {
     where: { id: idParam(req) },
     include: {
       suborders: { include: { items: true }, orderBy: { createdAt: 'asc' } },
-      items: { include: { suborder: true }, orderBy: { createdAt: 'asc' } },
+      items: { include: { suborder: true, seller: { select: { shopName: true } }, product: { select: { id: true, name: true, media: { where: { isPrimary: true }, take: 1, select: { url: true, altText: true } } } } }, orderBy: { createdAt: 'asc' } },
       events: { orderBy: { createdAt: 'asc' }, take: 500 },
       cancellationRequests: { orderBy: { createdAt: 'desc' } },
       stockReports: { orderBy: { createdAt: 'desc' } },

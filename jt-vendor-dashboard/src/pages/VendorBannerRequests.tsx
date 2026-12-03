@@ -86,7 +86,7 @@ export function VendorBannerRequests() {
       const oldMobile = editing?.mobile_image_url as string | null | undefined
       const desktop = desktopFile ? pathFromUploadedUrl((await uploadVendorPromotionImage(desktopFile)).url) : oldDesktop
       const mobile = mobileFile ? pathFromUploadedUrl((await uploadVendorPromotionImage(mobileFile)).url) : oldMobile
-      const payload = { title: form.title, description: form.description, desktop_image_url: desktop, mobile_image_url: mobile || null, cta_text: form.ctaText, cta_destination: form.ctaDestination, placement: form.placement, starts_at: iso(form.startsAt), ends_at: iso(form.endsAt), product_ids: productIds, vendor_notes: form.notes, status }
+      const payload = { title: form.title, description: form.description, desktop_image_url: desktop, mobile_image_url: mobile || null, cta_text: form.ctaText, cta_destination: form.ctaDestination, placement: 'top_promo', starts_at: iso(form.startsAt), ends_at: iso(form.endsAt), product_ids: productIds, vendor_notes: form.notes, status }
       if (editing) await reviseVendorBannerRequest(editing.id, payload)
       else await createVendorBannerRequest(payload)
       pushToast(status === 'draft' && !editing ? 'Draft saved' : editing ? 'Request resubmitted' : 'Request submitted', status === 'draft' && !editing ? 'You can return to this draft and submit it for Admin review.' : 'JTBazar Admin will review the homepage placement.', 'success')
