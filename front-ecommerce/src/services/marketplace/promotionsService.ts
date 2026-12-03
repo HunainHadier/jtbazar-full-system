@@ -95,7 +95,7 @@ export async function fetchActivePromotions(position?: string): Promise<Promotio
   const pending = promotionRequests.get(key)
   if (pending) return pending
   const request = (async () => {
-    const params = new URLSearchParams({ platformWide: 'true' })
+    const params = new URLSearchParams()
     if (position) params.set('position', position)
     const query = `?${params.toString()}`
     const response = await apiGet<{ promotions: PromotionApiRow[] }>(`/catalog/promotions${query}`, { auth: false })
