@@ -511,13 +511,14 @@ export function MenuPage({ foodMode = false }: { foodMode?: boolean }) {
       const rows = parsed.slice(1).map((cells, index) => {
         if (cells.length !== headers.length) errors.push(`Row ${index + 2}: column count does not match the header row.`)
         const value = (key: string) => cells[headers.indexOf(key)]?.trim() ?? ''
-        const row = index + 2; const name = value('name'); const price = Number(value('price')); const sku = value('sku'); const weightText = value('weight_grams'); const stockText=value('stock_quantity'); const foodMetadataText=value('food_metadata_json'); const variantsText=value('variants_json')
-        if (name.length < 2 || !Number.isFinite(price) || price <= 0 || !sku) errors.push(`Row ${row}: name, SKU and positive price are required.`)
+        const row = index + 2; const name = value('name'); const priceText = value('price'); let price = Number(priceText); const sku = value('sku'); const weightText = value('weight_grams'); const stockText=value('stock_quantity'); const foodMetadataText=value('food_metadata_json'); const variantsText=value('variants_json')
+        if (name.length < 2 || !Number.isFinite(price) || price <= 0 || (!sku && !foodMode)) errors.push(`Row ${row}: name, SKU and positive price are required.`)
         if (sku && seen.has(sku.toLowerCase())) errors.push(`Row ${row}: duplicate SKU in this file.`); if (sku) seen.add(sku.toLowerCase())
         if (weightText && (!/^\d+$/.test(weightText) || Number(weightText) > 100000)) errors.push(`Row ${row}: weight_grams must be a whole number from 0 to 100000.`)
         if (stockText && (!/^\d+$/.test(stockText) || Number(stockText) > 1000000)) errors.push(`Row ${row}: stock_quantity must be a whole number from 0 to 1000000.`)
         if (foodMetadataText) { try { const parsed=JSON.parse(foodMetadataText); if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)) throw new Error(); } catch { errors.push(`Row ${row}: food_metadata_json must be a valid JSON object.`) } }
         if (variantsText) { try { const parsed=JSON.parse(variantsText); if(!Array.isArray(parsed)) throw new Error(); for(const variant of parsed){ if(!variant||typeof variant.option_label!=='string'||typeof variant.option_value!=='string'||!Number.isFinite(Number(variant.price_override))||Number(variant.price_override)<=0) throw new Error() } } catch { errors.push(`Row ${row}: variants_json must be a JSON array with option_label, option_value and positive price_override for every portion.`) } }
+        if (!priceText && variantsText) { try { const parsed=JSON.parse(variantsText) as Array<{price_override:number}>; if(parsed.length && parsed.every(variant=>Number(variant.price_override)>0)) price=Math.min(...parsed.map(variant=>Number(variant.price_override))) } catch { /* Detailed JSON error is reported above. */ } }
         if (foodMode && (foodMetadataText || variantsText) && !value('category')) errors.push(`Row ${row}: category is required when importing food metadata or portions.`)
         const provided_fields: VendorCsvRow['provided_fields'] = []
         for (const field of ['category','description','short_description'] as const) if (headers.includes(field) && value(field)) provided_fields.push(field)
