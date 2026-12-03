@@ -1474,6 +1474,8 @@ model DriverApplication {
   companyName           String?                 @db.VarChar(150)
   currentLat            Decimal?                @db.Decimal(10, 7)
   currentLng            Decimal?                @db.Decimal(10, 7)
+  isAvailable           Boolean                 @default(false)
+  lastLocationAt        DateTime?               @db.DateTime(6)
   createdAt             DateTime                @default(now()) @db.DateTime(6)
   updatedAt             DateTime                @updatedAt @db.DateTime(6)
 
@@ -1481,6 +1483,7 @@ model DriverApplication {
   reviewedBy User? @relation("DriverAppReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([status])
+  @@index([isAvailable, lastLocationAt])
 }
 
 model DriverAssignment {
