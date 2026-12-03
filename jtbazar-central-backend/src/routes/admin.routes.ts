@@ -2457,6 +2457,7 @@ router.get('/manual-orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
     where: {
       status: DriverApplicationStatus.APPROVED,
+      isAvailable: true,
       user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
     },
     include: { user: { select: { fullName: true, phone: true } } },
