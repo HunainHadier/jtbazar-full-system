@@ -65,6 +65,16 @@ const vendorApiPaths = {
   '/vendor/inventory/movements': {
     get: { tags: ['Vendor'], summary: 'List own inventory movements', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Movements' } } },
   },
+
+  '/driver/me': {
+    get: { tags: ['Driver'], summary: 'Read the authenticated approved driver profile and availability', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Driver profile' }, '403': { description: 'Approved driver required' } } },
+  },
+  '/driver/availability': {
+    patch: { tags: ['Driver'], summary: 'Set the authenticated driver available or unavailable for new assignments', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['available'], properties: { available: { type: 'boolean' } } } } } }, responses: { '200': { description: 'Availability updated' } } },
+  },
+  '/driver/location': {
+    patch: { tags: ['Driver'], summary: 'Update the authenticated driver last known GPS coordinates', security: [{ bearerAuth: [] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['latitude', 'longitude'], properties: { latitude: { type: 'number', minimum: -90, maximum: 90 }, longitude: { type: 'number', minimum: -180, maximum: 180 } } } } } }, responses: { '200': { description: 'Location updated' } } },
+  },
   '/driver/assignments': {
     get: { tags: ['Driver'], summary: 'List delivery assignments owned by the authenticated driver', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Assignments' }, '403': { description: 'Driver role required' } } },
   },
@@ -84,7 +94,7 @@ const vendorApiPaths = {
     post: { tags: ['Driver'], summary: 'Upload private delivery proof for an owned assignment', security: [{ bearerAuth: [] }], responses: { '201': { description: 'Proof uploaded' }, '409': { description: 'Proof already uploaded or assignment closed' } } },
   },
   '/driver/assignments/{id}/delivered': {
-    post: { tags: ['Driver'], summary: 'Complete an owned delivery after successful OTP verification', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' }, '403': { description: 'Delivery OTP required' }, '409': { description: 'Invalid status' } } },
+    post: { tags: ['Driver'], summary: 'Complete an owned delivery after delivery proof upload and successful OTP verification', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Delivered' }, '403': { description: 'Delivery OTP required' }, '409': { description: 'Invalid status' } } },
   },
   '/driver/assignments/{id}/failed': {
     post: { tags: ['Driver'], summary: 'Record a failed delivery with a mandatory failure reason', security: [{ bearerAuth: [] }], responses: { '200': { description: 'Failure recorded' } } },
@@ -260,6 +270,8 @@ const adminApiPaths = {
   '/admin/inventory': { get: adminRead('Cross-product inventory') },
   '/admin/inventory/adjust': { post: adminWrite('Adjust one inventory record') },
   '/admin/inventory/bulk': { post: adminWrite('Adjust up to 200 inventory records') },
+  '/admin/drivers': { get: adminRead('Approved drivers with availability and last known GPS location') },
+  '/admin/drivers/{id}/availability': { patch: adminWrite('Set an approved driver available or unavailable') },
   '/admin/drivers/customers': { get: adminRead('Driver-access customers') },
   '/admin/drivers/customers/{id}/access': { patch: adminWrite('Toggle driver access') },
   '/admin/drivers/applications': { get: adminRead('Driver applications') },

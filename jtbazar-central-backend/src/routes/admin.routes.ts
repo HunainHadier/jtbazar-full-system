@@ -271,6 +271,7 @@ async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: stri
     where: { userId },
     select: {
       status: true,
+      isAvailable: true,
       user: {
         select: {
           status: true,
@@ -282,6 +283,7 @@ async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: stri
   if (
     !application ||
     application.status !== DriverApplicationStatus.APPROVED ||
+    !application.isAvailable ||
     application.user.status !== 'ACTIVE' ||
     application.user.roles.length === 0
   ) {
@@ -1831,6 +1833,7 @@ router.get('/orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
     where: {
       status: DriverApplicationStatus.APPROVED,
+      isAvailable: true,
       user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
     },
     include: { user: { select: { fullName: true, phone: true } } },
@@ -2454,6 +2457,7 @@ router.get('/manual-orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
     where: {
       status: DriverApplicationStatus.APPROVED,
+      isAvailable: true,
       user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
     },
     include: { user: { select: { fullName: true, phone: true } } },
@@ -2923,6 +2927,56 @@ router.post('/inventory/bulk', validate(z.object({ body: z.object({
 
 // ---------------------------------------------------------------------------
 // Drivers and customers
+
+router.get('/drivers', validate(genericListSchema), asyncHandler(async (req, res) => {
+  const q = query(req);
+  const search = contains(q.search);
+  const availability = String(q.status ?? '').toLowerCase();
+  res.json(await paged('driverApplication', {
+    where: {
+      status: DriverApplicationStatus.APPROVED,
+      user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
+      ...(search ? { OR: [{ fullName: search }, { phone: search }, { companyName: search }] } : {}),
+      ...(availability === 'available' ? { isAvailable: true } : availability === 'unavailable' ? { isAvailable: false } : {}),
+    },
+    include: { user: { select: { id: true, email: true, fullName: true, phone: true, status: true } } },
+    orderBy: [{ isAvailable: 'desc' }, { lastLocationAt: 'desc' }, { updatedAt: 'desc' }],
+  }, q));
+}));
+
+router.patch('/drivers/:id/availability', validate(z.object({
+  body: z.object({ available: z.boolean(), note: z.string().max(500).optional() }).passthrough(),
+}).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const row = await prisma.$transaction(async (tx) => {
+    const current = await tx.driverApplication.findFirst({
+      where: {
+        id,
+        status: DriverApplicationStatus.APPROVED,
+        user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
+      },
+      select: { id: true, isAvailable: true, fullName: true },
+    });
+    if (!current) throw new ApiError(404, 'APPROVED_DRIVER_NOT_FOUND', 'An active approved driver was not found.');
+    const updated = await tx.driverApplication.update({
+      where: { id },
+      data: { isAvailable: b.available },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorId: actor(req),
+        action: AuditAction.UPDATE,
+        entity: 'DriverAvailability',
+        entityId: id,
+        details: { available: b.available, driver_name: current.fullName, note: optionalText(b.note, 500) },
+      },
+    });
+    return updated;
+  });
+  res.json(serialize(row));
+}));
+
 // ---------------------------------------------------------------------------
 
 router.get('/drivers/customers', validate(genericListSchema), asyncHandler(async (req, res) => {
@@ -2990,7 +3044,7 @@ router.patch('/drivers/applications/:id/review', validate(z.object({ body: z.obj
     }
     const row = await tx.driverApplication.update({
       where: { id },
-      data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date() },
+      data: { status, adminNote: optionalText(b.note, 1000), reviewedById: actor(req), reviewedAt: new Date(), ...(status === DriverApplicationStatus.APPROVED ? {} : { isAvailable: false }) },
     });
     const driverRole = await tx.userRole.findUnique({
       where: { userId_role: { userId: row.userId, role: 'DRIVER' } },

@@ -13,6 +13,9 @@ import { deleteUpload, saveBase64Upload } from '../modules/storage/localStorage'
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
+const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : null);
+const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : null);
+
 router.use(requireAuth, requireRole('DRIVER'));
 router.use(asyncHandler(async (req, _res, next) => {
   const eligible = await prisma.driverApplication.findFirst({
@@ -27,8 +30,65 @@ router.use(asyncHandler(async (req, _res, next) => {
   next();
 }));
 
-const lower = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : null);
-const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : null);
+
+router.get('/me', asyncHandler(async (req, res) => {
+  const application = await prisma.driverApplication.findUnique({
+    where: { userId: req.auth!.userId },
+    include: { user: { select: { id: true, email: true, fullName: true, phone: true, avatarUrl: true, status: true } } },
+  });
+  if (!application) throw new ApiError(404, 'DRIVER_PROFILE_NOT_FOUND', 'Driver profile not found.');
+  res.json({
+    driver: {
+      id: application.id,
+      user_id: application.userId,
+      full_name: application.fullName,
+      phone: application.phone,
+      email: application.user.email,
+      avatar_url: application.user.avatarUrl,
+      account_status: lower(application.user.status),
+      application_status: lower(application.status),
+      vehicle_type: application.vehicleType,
+      company_name: application.companyName,
+      current_address: application.currentAddress,
+      current_lat: application.currentLat === null ? null : Number(application.currentLat),
+      current_lng: application.currentLng === null ? null : Number(application.currentLng),
+      is_available: application.isAvailable,
+      last_location_at: iso(application.lastLocationAt),
+    },
+  });
+}));
+
+router.patch('/availability', validate(z.object({
+  body: z.object({ available: z.boolean() }),
+})), asyncHandler(async (req, res) => {
+  const { available } = (req.parsed as { body: { available: boolean } }).body;
+  const application = await prisma.driverApplication.update({
+    where: { userId: req.auth!.userId },
+    data: { isAvailable: available },
+    select: { isAvailable: true, updatedAt: true },
+  });
+  res.json({ available: application.isAvailable, updated_at: application.updatedAt.toISOString() });
+}));
+
+router.patch('/location', validate(z.object({
+  body: z.object({
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+  }),
+})), asyncHandler(async (req, res) => {
+  const { latitude, longitude } = (req.parsed as { body: { latitude: number; longitude: number } }).body;
+  const now = new Date();
+  const application = await prisma.driverApplication.update({
+    where: { userId: req.auth!.userId },
+    data: { currentLat: latitude, currentLng: longitude, lastLocationAt: now },
+    select: { currentLat: true, currentLng: true, lastLocationAt: true },
+  });
+  res.json({
+    latitude: application.currentLat === null ? null : Number(application.currentLat),
+    longitude: application.currentLng === null ? null : Number(application.currentLng),
+    updated_at: iso(application.lastLocationAt),
+  });
+}));
 
 function requestKey(req: Request): string | undefined {
   const fromBody = req.body?.idempotency_key;
@@ -183,6 +243,9 @@ async function applyMilestone(req: Request, milestone: DriverMilestone) {
   const body = req.parsed ? (req.parsed as any).body : req.body;
   const result = await prisma.$transaction(async (tx) => {
     if (milestone === 'delivered') {
+      if (!assignment.deliveryProofPath) {
+        throw new ApiError(403, 'DELIVERY_PROOF_REQUIRED', 'Upload delivery proof before completing this delivery.');
+      }
       const otp = await tx.deliveryOtpSecret.findUnique({ where: { assignmentId: assignment.id } });
       if (!otp?.verifiedAt) throw new ApiError(403, 'DELIVERY_OTP_REQUIRED', 'A valid delivery OTP must be verified before completing delivery.');
     }
