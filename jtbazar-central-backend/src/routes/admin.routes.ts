@@ -1472,6 +1472,39 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
   res.json({ request: serialize(row) });
 }));
 
+router.patch('/vendor-banner-requests/:id/manage', validate(z.object({ body: z.object({
+  status: z.enum(['approved', 'hidden']),
+  placement: z.enum(['top_promo', 'hero_banner', 'category_feature', 'product_strip', 'offer_section', 'seller_banner']),
+  starts_at: z.string().datetime(),
+  ends_at: z.string().datetime(),
+}) }).passthrough()), asyncHandler(async (req, res) => {
+  const id = idParam(req);
+  const b = body(req);
+  const startsAt = new Date(b.starts_at);
+  const endsAt = new Date(b.ends_at);
+  if (endsAt <= startsAt) throw new ApiError(400, 'VALIDATION_ERROR', 'End date must be after start date.');
+  const current = await prisma.vendorBannerRequest.findUnique({ where: { id }, include: { resultingPromotion: true } });
+  if (!current || current.status !== 'APPROVED' || !current.resultingPromotion) throw new ApiError(409, 'INVALID_STATE', 'Only an approved banner with a published promotion can be managed.');
+  if (current.campaignId) {
+    const campaign = await prisma.productCampaign.findUnique({ where: { id: current.campaignId } });
+    if (!campaign || campaign.status !== CampaignStatus.ACTIVE
+      || (campaign.startsAt && startsAt < campaign.startsAt)
+      || (campaign.endsAt && endsAt > campaign.endsAt)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'The linked campaign must be active and cover the entire banner schedule.');
+    }
+  }
+  const placement = upper(b.placement) as PromotionPosition;
+  const promotionStatus = b.status === 'hidden' ? PromotionStatus.HIDDEN : PromotionStatus.APPROVED;
+  await prisma.$transaction(async (tx) => {
+    await tx.vendorBannerRequest.update({ where: { id }, data: { placement, startsAt, endsAt } });
+    await tx.promotion.update({ where: { id: current.resultingPromotionId! }, data: {
+      status: promotionStatus, displayPosition: placement, startsAt, endsAt, startDate: startsAt, endDate: endsAt,
+    } });
+    await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'VendorBannerManagement', entityId: id, details: { status: b.status, placement: b.placement, starts_at: b.starts_at, ends_at: b.ends_at } } });
+  });
+  res.json({ updated: true });
+}));
+
 router.delete('/promotions/:id', asyncHandler(async (req, res) => {
   const id = idParam(req);
   await prisma.$transaction(async (tx) => {
