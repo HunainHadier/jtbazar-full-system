@@ -643,6 +643,21 @@ router.patch('/products/:id/daily-availability', requireVendor, validate(dailyAv
   res.json({ product: mapProduct(row as unknown as Record<string, any>) });
 }));
 
+const foodTimeSlotSchema = z.object({
+  start: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
+  end: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
+}).refine(slot => slot.start < slot.end, { message: 'Food schedule slot end must be later than its start.' });
+
+const foodAvailabilityScheduleSchema = z.object({
+  timezone: z.string().trim().min(1).max(64).default('Asia/Karachi'),
+  weekly: z.record(z.string(), z.array(foodTimeSlotSchema).max(12)).default({}),
+  date_overrides: z.array(z.object({
+    date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
+    status: z.enum(['available', 'unavailable']),
+    slots: z.array(foodTimeSlotSchema).max(12).default([]),
+  })).max(366).default([]),
+}).optional();
+
 const foodDetailsSchema = z.object({
   body: z.object({
     selling_unit: z.string().trim().min(1).max(20),
@@ -665,6 +680,7 @@ const foodDetailsSchema = z.object({
       selection_type: z.enum(['single', 'multiple']).default('single'), enabled: z.boolean().default(true),
       options: z.array(z.object({ id: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(100), price: z.number().min(0).max(1_000_000).default(0), enabled: z.boolean().default(true) })).max(50),
     })).max(30).default([]),
+    availability_schedule: foodAvailabilityScheduleSchema,
   }),
 });
 
@@ -676,9 +692,11 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
   });
   ownershipOr404(Boolean(existing));
   const category = existing!.categoryId
-    ? await prisma.category.findUnique({ where: { id: existing!.categoryId }, select: { isFoodCategory: true } })
+    ? await prisma.category.findUnique({ where: { id: existing!.categoryId }, select: { isFoodCategory: true, businessScope: true } })
     : null;
-  if (!category?.isFoodCategory) throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Food details can only be managed for a food-category product.');
+  const foodCategoryAllowed = category?.businessScope === 'FOOD' || category?.businessScope === 'BOTH' ||
+    (category?.businessScope === 'ECOMMERCE' && category.isFoodCategory);
+  if (!foodCategoryAllowed) throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Food details can only be managed for a food-category product.');
   const rate = await commissionRate(existing!.categoryId);
   const multiplier = 1 + rate / 100;
   const statuses: Record<string, DailyStatus> = {
@@ -706,6 +724,7 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
         spice_level: body.spice_level ?? null,
         preparation_minutes: body.preparation_minutes ?? null,
         customization_groups: body.customization_groups,
+        ...(body.availability_schedule ? { availability_schedule: body.availability_schedule } : {}),
       } as Prisma.InputJsonValue,
     },
   });
