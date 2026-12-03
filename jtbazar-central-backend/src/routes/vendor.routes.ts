@@ -403,12 +403,58 @@ router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) 
 
 // CSV import accepts only the editable vendor product fields; identity, moderation,
 // publication, inventory and ownership are always derived or handled by workflows.
+type FoodCsvVariant = {
+  option_label: string;
+  option_value: string;
+  sku?: string | null;
+  price_override: number;
+  quantity?: number;
+  attributes?: Record<string, unknown>;
+  image_url?: string | null;
+};
+
+async function importFoodCsvVariants(
+  tx: Prisma.TransactionClient,
+  productId: string,
+  productSku: string,
+  rows: FoodCsvVariant[],
+  commissionRatePercent: number,
+  actorId: string,
+): Promise<void> {
+  const multiplier = 1 + commissionRatePercent / 100;
+  for (const [index, input] of rows.entries()) {
+    const existing = await tx.productVariant.findFirst({
+      where: { productId, optionLabel: input.option_label, optionValue: input.option_value },
+      select: { id: true, sku: true },
+    });
+    const sku = input.sku?.trim() || existing?.sku || variantCode(productSku, input.option_label, input.option_value);
+    await assertVendorVariantSkuAvailable(tx, sku, productId, existing?.id);
+    const data = {
+      optionLabel: input.option_label,
+      optionValue: input.option_value,
+      sku,
+      priceOverride: Number((input.price_override * multiplier).toFixed(2)),
+      attributes: (input.attributes ?? {}) as Prisma.InputJsonValue,
+      imageUrl: input.image_url?.trim() || null,
+      sortOrder: index,
+      isActive: true,
+    };
+    const variant = existing
+      ? await tx.productVariant.update({ where: { id: existing.id }, data })
+      : await tx.productVariant.create({ data: { productId, ...data } });
+    if (input.quantity !== undefined) {
+      await writeVendorVariantStock(tx, productId, variant.id, input.quantity, actorId);
+    }
+  }
+}
+
 const csvImportSchema = z.object({ body: z.object({ rows: z.array(z.object({
   row: z.number().int().positive(), name: z.string().trim().min(2).max(240), sku: z.string().trim().min(1).max(120),
   category: z.string().trim().max(240).nullable().optional(), description: z.string().trim().max(20000).optional(),
   price: z.number().positive().max(1_000_000), short_description: z.string().trim().max(500).optional(),
   weight_grams: z.number().int().min(0).max(100_000).nullable().optional(), stock_quantity: z.number().int().min(0).max(1_000_000).optional(),
-  provided_fields: z.array(z.enum(['category','description','short_description','weight_grams','stock_quantity'])).max(5),
+  food_metadata_json: z.string().max(100_000).optional(), variants_json: z.string().max(100_000).optional(),
+  provided_fields: z.array(z.enum(['category','description','short_description','weight_grams','stock_quantity','food_metadata_json','variants_json'])).max(7),
 }).strict()).min(1).max(100) }).strict() });
 
 router.post('/products/csv-import', requireVendor, validate(csvImportSchema), asyncHandler(async (req, res) => {
@@ -429,11 +475,15 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
   for (const input of rows) {
     if (duplicateRows.has(input.row)) continue;
     try {
+      const foodMetadataInput = input.provided_fields.includes('food_metadata_json') ? JSON.parse(input.food_metadata_json ?? '{}') as Record<string, unknown> : undefined;
+      const variantsInput = input.provided_fields.includes('variants_json')
+        ? z.array(z.object({ option_label: z.string().trim().min(1).max(80), option_value: z.string().trim().min(1).max(120), sku: z.string().trim().max(120).nullable().optional(), price_override: z.number().positive().max(1_000_000), quantity: z.number().int().min(0).max(1_000_000).optional(), attributes: z.record(z.string(), z.unknown()).default({}), image_url: z.string().max(512).nullable().optional() })).max(100).parse(JSON.parse(input.variants_json ?? '[]'))
+        : undefined;
       const result = await prisma.$transaction(async tx => {
         // Serialize CSV SKU resolution per seller, so concurrent retries re-read
         // the row created by the preceding transaction instead of duplicating it.
         await tx.sellerProfile.findUnique({ where: { id: seller.id }, select: { id: true } });
-        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, name: true, vendorBasePrice: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true, reservedQuantity: true } } } });
+        const existing = await tx.product.findFirst({ where: { sellerId: seller.id, sku: input.sku }, select: { id: true, categoryId: true, name: true, sku: true, vendorBasePrice: true, description: true, shortDescription: true, weightGrams: true, inventories: { select: { quantity: true, reservedQuantity: true } } } });
         const other = await tx.product.findFirst({ where: { sku: input.sku, ...(existing ? { id: { not: existing.id } } : {}) }, select: { sellerId: true } });
         if (other) throw new Error(other.sellerId === seller.id ? 'SKU is already used by another product in your catalog.' : 'SKU belongs to another vendor.');
         const categoryInput = input.provided_fields.includes('category') ? input.category : undefined;
@@ -441,6 +491,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
         if (categoryInput && !category) throw new Error('Category was not found.');
         const categoryId = categoryInput === undefined ? existing?.categoryId ?? null : category?.id ?? null;
         await assertVendorProductCategory(seller.id, categoryId);
+        if ((foodMetadataInput !== undefined || variantsInput !== undefined) && !category?.isFoodCategory) throw new Error('Food metadata and portions can only be imported into a food category.');
         if (input.provided_fields.includes('stock_quantity')) {
           const currentStock = existing?.inventories.reduce((sum, inventory) => sum + availableQuantity(inventory), 0) ?? 0;
           if (input.stock_quantity !== currentStock) throw new Error('Stock is read-only in CSV. Adjust inventory in the vendor inventory workflow.');
@@ -451,16 +502,19 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
           price: Number((input.price + commission).toFixed(2)), commissionPercent: rate, commissionAmount: commission,
           ...(input.provided_fields.includes('description') ? { description: input.description } : {}),
           ...(input.provided_fields.includes('short_description') ? { shortDescription: input.short_description } : {}),
-          ...(input.provided_fields.includes('weight_grams') ? { weightGrams: input.weight_grams } : {}) };
+          ...(input.provided_fields.includes('weight_grams') ? { weightGrams: input.weight_grams } : {}),
+          ...(foodMetadataInput !== undefined ? { foodMetadata: foodMetadataInput as Prisma.InputJsonValue } : {}) };
         if (existing) {
           const moderationSensitiveChange = existing.categoryId !== categoryId || existing.name !== editableData.name || Number(existing.vendorBasePrice) !== editableData.vendorBasePrice
             || (input.provided_fields.includes('description') && existing.description !== editableData.description)
             || (input.provided_fields.includes('short_description') && existing.shortDescription !== editableData.shortDescription)
-            || (input.provided_fields.includes('weight_grams') && existing.weightGrams !== editableData.weightGrams);
+            || (input.provided_fields.includes('weight_grams') && existing.weightGrams !== editableData.weightGrams)
+            || foodMetadataInput !== undefined || variantsInput !== undefined;
           await tx.product.update({ where: { id: existing.id }, data: {
             ...editableData,
             ...(moderationSensitiveChange ? { moderationStatus: ModerationStatus.PENDING_REVIEW, moderationReason: null } : {}),
           } });
+          if (variantsInput) await importFoodCsvVariants(tx, existing.id, input.sku, variantsInput, rate, req.auth!.userId);
           await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'Product', entityId: existing.id, details: { source: 'vendor_csv' } } });
           return 'updated';
         }
@@ -468,8 +522,9 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
           sku: input.sku, short_description: input.short_description ?? '', description: input.description ?? '', price: input.price,
           supplier_cost: null, fulfillment_expense: 0, minimum_profit: 0, discount_percent: 0, weight_grams: input.weight_grams ?? null,
           specifications: [], dimensions: {}, seo_title: null, seo_description: null, track_inventory: true, initial_stock: 0 };
-        const created = await tx.product.create({ data: { sellerId: seller.id, ...(await productData(body)), moderationStatus: seller.allowPublishingWithoutReview ? ModerationStatus.APPROVED : ModerationStatus.PENDING_REVIEW } });
+        const created = await tx.product.create({ data: { sellerId: seller.id, ...(await productData(body)), ...(foodMetadataInput !== undefined ? { foodMetadata: foodMetadataInput as Prisma.InputJsonValue } : {}), moderationStatus: seller.allowPublishingWithoutReview ? ModerationStatus.APPROVED : ModerationStatus.PENDING_REVIEW } });
         await tx.inventory.create({ data: { productId: created.id, quantity: 0 } });
+        if (variantsInput) await importFoodCsvVariants(tx, created.id, input.sku, variantsInput, rate, req.auth!.userId);
         await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.INSERT, entity: 'Product', entityId: created.id, details: { source: 'vendor_csv' } } });
         return 'created';
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
