@@ -1418,6 +1418,7 @@ router.get('/marketing/overview', asyncHandler(async (_req, res) => {
 
 router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.object({
   status: z.enum(['under_review', 'approved', 'rejected', 'changes_requested']),
+  placement: z.enum(['top_promo', 'hero_banner', 'category_feature', 'product_strip', 'offer_section', 'seller_banner']).optional(),
   reason: z.string().trim().max(2000).optional(),
 }) }).passthrough()), asyncHandler(async (req, res) => {
   const id = idParam(req);
@@ -1427,6 +1428,8 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
   if (!current) throw new ApiError(404, 'NOT_FOUND', 'Vendor banner request not found.');
   if (['APPROVED', 'ARCHIVED'].includes(current.status)) throw new ApiError(409, 'INVALID_STATE', 'This request has already been completed.');
   const reason = b.reason?.trim() || null;
+  const selectedPlacement = b.placement ? upper(b.placement) as PromotionPosition : current.placement;
+  if (b.status === 'approved' && !b.placement) throw new ApiError(400, 'VALIDATION_ERROR', 'Choose a homepage placement before approving this banner.');
   if (['rejected', 'changes_requested'].includes(b.status) && !reason) throw new ApiError(400, 'VALIDATION_ERROR', 'A reason is required.');
   if (b.status === 'approved' && (!current.desktopImageUrl.startsWith('/files/shop-images/') || !current.ctaDestination.startsWith('/') || current.ctaDestination.startsWith('//') || current.endsAt <= current.startsAt)) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Request artwork, destination, or schedule is invalid.');
@@ -1442,6 +1445,7 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
   const row = await prisma.$transaction(async (tx) => {
     const claimed = await tx.vendorBannerRequest.updateMany({ where: { id, status: current.status }, data: {
       status: nextStatus, adminFeedback: reason, reviewedById: actor(req), reviewedAt: new Date(),
+      ...(b.status === 'approved' ? { placement: selectedPlacement } : {}),
     } });
     if (claimed.count !== 1) throw new ApiError(409, 'INVALID_STATE', 'This request was updated by another reviewer. Refresh and try again.');
     if (b.status === 'approved') {
@@ -1452,7 +1456,7 @@ router.post('/vendor-banner-requests/:id/review', validate(z.object({ body: z.ob
         bannerImages: [current.desktopImageUrl],
         ctaText: current.ctaText, ctaDestination: current.ctaDestination,
         isPlatformWide: false, sellerId: current.sellerId, status: PromotionStatus.APPROVED,
-        displayPosition: current.placement, priority: 0, startDate: current.startsAt, endDate: current.endsAt,
+        displayPosition: selectedPlacement, priority: 0, startDate: current.startsAt, endDate: current.endsAt,
         startsAt: current.startsAt, endsAt: current.endsAt, linkedCampaignId: current.campaignId,
         targetPlatform: TargetPlatform.WEBSITE,
       } });
