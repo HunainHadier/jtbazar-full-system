@@ -730,23 +730,34 @@ router.post('/products/:id/finalize', requireVendor, asyncHandler(async (req, re
       moderationStatus: nextModerationStatus,
     },
   });
-  if (nextModerationStatus === ModerationStatus.PENDING_REVIEW &&
-      existing!.moderationStatus !== ModerationStatus.PENDING_REVIEW) {
-    const admins = await prisma.user.findMany({
-      where: { status: UserStatus.ACTIVE, roles: { some: { role: Role.ADMIN } } },
+  if (nextModerationStatus === ModerationStatus.PENDING_REVIEW) {
+    const linkUrl = `/products/${existing!.id}`;
+    const pendingNotice = await prisma.notification.findFirst({
+      where: {
+        audience: NotificationAudience.ADMIN,
+        title: 'Vendor product submitted for review',
+        linkUrl,
+        readAt: null,
+      },
       select: { id: true },
     });
-    if (admins.length) {
-      await prisma.notification.createMany({
-        data: admins.map((admin) => ({
-          userId: admin.id,
-          kind: NotificationKind.SYSTEM,
-          audience: NotificationAudience.ADMIN,
-          title: 'Vendor product submitted for review',
-          body: `${existing!.name} has been submitted by a vendor and is waiting for approval.`,
-          linkUrl: `/products/${existing!.id}`,
-        })),
+    if (!pendingNotice) {
+      const admins = await prisma.user.findMany({
+        where: { status: UserStatus.ACTIVE, roles: { some: { role: Role.ADMIN } } },
+        select: { id: true },
       });
+      if (admins.length) {
+        await prisma.notification.createMany({
+          data: admins.map((admin) => ({
+            userId: admin.id,
+            kind: NotificationKind.SYSTEM,
+            audience: NotificationAudience.ADMIN,
+            title: 'Vendor product submitted for review',
+            body: `${existing!.name} has been submitted by a vendor and is waiting for approval.`,
+            linkUrl,
+          })),
+        });
+      }
     }
   }
   res.json({ product: mapProduct(row as unknown as Record<string, any>) });
