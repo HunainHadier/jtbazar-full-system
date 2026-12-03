@@ -271,6 +271,7 @@ async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: stri
     where: { userId },
     select: {
       status: true,
+      isAvailable: true,
       user: {
         select: {
           status: true,
@@ -282,6 +283,7 @@ async function assertAssignableDriver(tx: Prisma.TransactionClient, userId: stri
   if (
     !application ||
     application.status !== DriverApplicationStatus.APPROVED ||
+    !application.isAvailable ||
     application.user.status !== 'ACTIVE' ||
     application.user.roles.length === 0
   ) {
@@ -1831,6 +1833,7 @@ router.get('/orders/drivers', asyncHandler(async (_req, res) => {
   const rows = await prisma.driverApplication.findMany({
     where: {
       status: DriverApplicationStatus.APPROVED,
+      isAvailable: true,
       user: { status: 'ACTIVE', roles: { some: { role: 'DRIVER' } } },
     },
     include: { user: { select: { fullName: true, phone: true } } },
