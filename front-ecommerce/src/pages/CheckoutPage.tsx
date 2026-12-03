@@ -395,7 +395,7 @@ export function CheckoutPage() {
   const total = subtotal + (deliveryFee ?? 0)
   const linesAvailable = lines.length > 0 && lines.every((line) => isCartLineAvailable(findProductById(line.productId), line))
   const tooManyLines = lines.length > MAX_ORDER_LINES
-  const addressReady = Boolean(form.city.trim() && form.address.trim())
+  const addressReady = Boolean(locationReady || (form.city.trim() && form.address.trim().length >= 3 && form.address.trim().toLowerCase() !== form.city.trim().toLowerCase()))
 
   if (status === 'loading' && lines.length > 0) return <div className="page-shell"><LoadingState label={t('Preparing checkout…')} /></div>
   if (status === 'error' && lines.length > 0) return <div className="page-shell"><ErrorState message={error || t('The catalog could not be loaded.')} /><button type="button" className="button button--outline" onClick={refresh}>{t('Try again')}</button><Link className="back-link" to="/cart">{t('Return to cart')}</Link></div>
@@ -539,21 +539,13 @@ export function CheckoutPage() {
       if (requestId === locationRequestRef.current) setAddressLookupLoading(false)
     }
   }
-  function mapEmbedUrl(location?: LocationCoordinates) {
-    const center = location ?? DEFAULT_MAP_CENTER
-    const latDelta = 0.006
-    const lngDelta = 0.008
-    const bbox = [center.lng - lngDelta, Math.max(-85, center.lat - latDelta), center.lng + lngDelta, Math.min(85, center.lat + latDelta)].join(',')
-    return `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik${location ? `&marker=${location.lat}%2C${location.lng}` : ''}`
-  }
-
   async function submitOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting || submittingRef.current) return
     if (!linesAvailable) { push(t('Remove unavailable items before placing your order.'), 'error'); return }
     if (tooManyLines) { push(t('Your cart has more than 50 product lines. Remove some items before placing your order.'), 'error'); return }
-    if (!form.fullName.trim() || !form.phone.trim() || !form.city.trim() || !form.address.trim()) {
-      push(t('Please complete the recipient, phone, city and street address fields.'), 'error')
+    if (!form.fullName.trim() || !form.phone.trim() || !form.city.trim() || !addressReady) {
+      push(t('Please complete the recipient, phone, city and street address, or confirm your delivery pin.'), 'error')
       return
     }
     if (!isValidPakistaniMobile(form.phone)) { push(t('Enter exactly 03001234567 or +923001234567.'), 'error'); return }
@@ -574,7 +566,7 @@ export function CheckoutPage() {
       const shippingAddress = {
         recipient_name: customerName,
         phone: customerPhone,
-        address_line_1: form.address.trim(),
+        address_line_1: form.address.trim() || (location ? location.name || 'GPS delivery location confirmed' : ''),
         address_line_2: form.area.trim() || null,
         city: form.city.trim(),
         province: selectedSavedAddress?.province ?? null,
@@ -724,7 +716,9 @@ export function CheckoutPage() {
           <div className="form-grid">
             <div className="form-field"><label htmlFor="city">{t('City')} <span>*</span></label><input id="city" name="city" value={form.city} onChange={setField} autoComplete="address-level2" required /></div>
             <div className="form-field"><label htmlFor="area">{t('Area / locality')}</label><input id="area" name="area" placeholder="e.g. Gulberg III" value={form.area} onChange={setField} autoComplete="address-level3" /></div>
-            <div className="form-field form-field--wide"><label htmlFor="address">{t('Full street address')} <span>*</span></label><textarea id="address" name="address" rows={3} placeholder={t('House/apartment number, street, block…')} value={form.address} onChange={setField} autoComplete="street-address" required /></div>
+            <div className="form-field form-field--wide"><label htmlFor="address">{t('Full street address')} <span>{locationReady ? t('optional') : '*'}</span></label><textarea id="address" name="address" rows={3} minLength={locationReady ? undefined : 3} placeholder={t('Street name, block, area or nearby landmark…')} value={form.address} onChange={setField} onBlur={() => void findAddressOnMap(false)} autoComplete="street-address" required={!locationReady} />
+              <small>{t('Enter the street or road name. A house or flat number is not required. You can also confirm the GPS pin below.')}</small>
+              <button type="button" className="button button--outline" style={{marginTop:8}} onClick={() => void findAddressOnMap()} disabled={addressLookupLoading || geoLoading}>{t(addressLookupLoading ? 'Finding address…' : 'Find this address on map')} <MapPin size={15} /></button></div>
             <div className="form-field form-field--wide"><label htmlFor="instructions">{t('Delivery instructions')} <span>{t('optional')}</span></label><textarea id="instructions" name="instructions" rows={2} placeholder={t('Gate code, landmark, calling preferences…')} value={form.instructions} onChange={setField} /></div>
           </div>
 
