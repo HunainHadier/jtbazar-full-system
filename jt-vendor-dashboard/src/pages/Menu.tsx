@@ -26,6 +26,24 @@ function isFoodCategoryRow(category: CategoryRow | undefined): boolean {
 type ProductImage = { id: string; url: string; alt_text?: string | null; is_primary?: boolean }
 type FoodOption = { id: string; name: string; price: number; enabled: boolean }
 type FoodCustomizationGroup = { id: string; name: string; required: boolean; min_selections: number; max_selections: number; selection_type: 'single' | 'multiple'; enabled: boolean; options: FoodOption[] }
+type FoodTimeSlot = { start: string; end: string }
+type FoodDateOverride = { date: string; status: 'available' | 'unavailable'; slots: FoodTimeSlot[] }
+const FOOD_WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const
+type FoodWeekday = typeof FOOD_WEEKDAYS[number]
+type FoodAvailabilitySchedule = { timezone: string; weekly: Record<FoodWeekday, FoodTimeSlot[]>; date_overrides: FoodDateOverride[] }
+
+function savedAvailabilitySchedule(value: unknown): FoodAvailabilitySchedule {
+  const source = value && typeof value === 'object' ? value as Record<string, any> : {}
+  const weeklySource = source.weekly && typeof source.weekly === 'object' ? source.weekly : {}
+  const weekly = Object.fromEntries(FOOD_WEEKDAYS.map(day => [day,
+    Array.isArray(weeklySource[day]) ? weeklySource[day].filter((slot: any) => slot && typeof slot.start === 'string' && typeof slot.end === 'string').map((slot: any) => ({ start: slot.start, end: slot.end })) : [],
+  ])) as Record<FoodWeekday, FoodTimeSlot[]>
+  const date_overrides = Array.isArray(source.date_overrides) ? source.date_overrides.filter((row: any) => row && /^\\d{4}-\\d{2}-\\d{2}$/.test(String(row.date ?? ''))).map((row: any) => ({
+    date: String(row.date), status: row.status === 'available' ? 'available' as const : 'unavailable' as const,
+    slots: Array.isArray(row.slots) ? row.slots.filter((slot: any) => slot && typeof slot.start === 'string' && typeof slot.end === 'string').map((slot: any) => ({ start: slot.start, end: slot.end })) : [],
+  })) : []
+  return { timezone: String(source.timezone ?? 'Asia/Karachi'), weekly, date_overrides }
+}
 
 function savedFoodGroups(value: unknown): FoodCustomizationGroup[] {
   if (!Array.isArray(value)) return []
@@ -106,6 +124,7 @@ function ProductEditor({ product, categories, foodMode, onCancel, onSaved }: {
   const [spiceLevel, setSpiceLevel] = useState(String(product?.food_metadata?.spice_level ?? ''))
   const [foodPreparationMinutes, setFoodPreparationMinutes] = useState(String(product?.food_metadata?.preparation_minutes ?? ''))
   const [customizationGroups, setCustomizationGroups] = useState<FoodCustomizationGroup[]>(() => savedFoodGroups(product?.food_metadata?.customization_groups))
+  const [availabilitySchedule, setAvailabilitySchedule] = useState<FoodAvailabilitySchedule>(() => savedAvailabilitySchedule(product?.food_metadata?.availability_schedule))
   // Food vendors see and save food-specific fields from the start of the form;
   // category validation remains enforced by the category picker and backend.
   const isFoodCategory = foodMode
@@ -274,6 +293,7 @@ function ProductEditor({ product, categories, foodMode, onCancel, onSaved }: {
           spiceLevel: spiceLevel.trim() || null,
           preparationMinutes: foodPreparationMinutes.trim() ? Number(foodPreparationMinutes) : null,
           customizationGroups,
+          availabilitySchedule,
         })
       }
       activeStep = 'uploading variant images'
@@ -336,6 +356,28 @@ function ProductEditor({ product, categories, foodMode, onCancel, onSaved }: {
           </div>)}</div>
         </div>
         <label className="flex items-center gap-2 text-[10px] font-semibold text-ink sm:col-span-2"><input type="checkbox" checked={dailyItem} onChange={e=>setDailyItem(e.target.checked)}/> Include this item in today’s menu</label>
+        <div className="sm:col-span-2 rounded-xl border border-line bg-white p-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h4 className="text-[10px] font-bold text-forest">Weekly item schedule</h4><p className="mt-1 text-[9px] text-muted">Set one or more ordering windows for each day. Leave a day empty to keep it closed.</p></div><span className="text-[9px] text-muted">Timezone: Asia/Karachi</span></div>
+          <div className="space-y-2">
+            {FOOD_WEEKDAYS.map(day=><div key={day} className="rounded-lg border border-line p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-[10px] capitalize text-ink">{day}</strong><button type="button" onClick={()=>setAvailabilitySchedule(current=>({...current,weekly:{...current.weekly,[day]:[...(current.weekly[day]??[]),{start:'09:00',end:'21:00'}]}}))} className="text-[9px] font-semibold text-sage-700">+ Add time slot</button></div>
+              {availabilitySchedule.weekly[day]?.length ? <div className="mt-2 space-y-2">{availabilitySchedule.weekly[day].map((slot,index)=><div key={index} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                <label className="text-[9px] text-muted">From<input type="time" value={slot.start} onChange={event=>setAvailabilitySchedule(current=>({...current,weekly:{...current.weekly,[day]:current.weekly[day].map((item,i)=>i===index?{...item,start:event.target.value}:item)}}))} className="mt-1 h-8 w-full rounded border border-line px-2 text-xs text-ink"/></label>
+                <label className="text-[9px] text-muted">Until<input type="time" value={slot.end} onChange={event=>setAvailabilitySchedule(current=>({...current,weekly:{...current.weekly,[day]:current.weekly[day].map((item,i)=>i===index?{...item,end:event.target.value}:item)}}))} className="mt-1 h-8 w-full rounded border border-line px-2 text-xs text-ink"/></label>
+                <button type="button" aria-label="Remove time slot" onClick={()=>setAvailabilitySchedule(current=>({...current,weekly:{...current.weekly,[day]:current.weekly[day].filter((_,i)=>i!==index)}}))} className="mb-1 rounded p-2 text-red-700"><X size={13}/></button>
+              </div>)}</div> : <p className="mt-1 text-[9px] text-muted">Closed</p>}
+            </div>)}
+          </div>
+        </div>
+        <div className="sm:col-span-2 rounded-xl border border-line bg-white p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div><h4 className="text-[10px] font-bold text-forest">Date-specific availability</h4><p className="mt-1 text-[9px] text-muted">Add holidays, special opening dates or one-off closures.</p></div><button type="button" onClick={()=>setAvailabilitySchedule(current=>({...current,date_overrides:[...current.date_overrides,{date:'',status:'unavailable',slots:[]}]}))} className="text-[9px] font-semibold text-sage-700">+ Add date</button></div>
+          {availabilitySchedule.date_overrides.length ? <div className="space-y-2">{availabilitySchedule.date_overrides.map((override,index)=><div key={index} className="grid grid-cols-1 items-end gap-2 rounded-lg border border-line p-2 sm:grid-cols-[1fr_1fr_auto]">
+            <label className="text-[9px] text-muted">Date<input type="date" value={override.date} onChange={event=>setAvailabilitySchedule(current=>({...current,date_overrides:current.date_overrides.map((item,i)=>i===index?{...item,date:event.target.value}:item)}))} className="mt-1 h-8 w-full rounded border border-line px-2 text-xs text-ink"/></label>
+            <label className="text-[9px] text-muted">Availability<select value={override.status} onChange={event=>setAvailabilitySchedule(current=>({...current,date_overrides:current.date_overrides.map((item,i)=>i===index?{...item,status:event.target.value as 'available'|'unavailable'}:item)}))} className="mt-1 h-8 w-full rounded border border-line bg-white px-2 text-xs text-ink"><option value="unavailable">Closed all day</option><option value="available">Available</option></select></label>
+            <button type="button" aria-label="Remove date override" onClick={()=>setAvailabilitySchedule(current=>({...current,date_overrides:current.date_overrides.filter((_,i)=>i!==index)}))} className="mb-1 rounded p-2 text-red-700"><X size={13}/></button>
+            {override.status==='available' ? <div className="sm:col-span-3 grid grid-cols-2 gap-2"><label className="text-[9px] text-muted">From<input type="time" value={override.slots[0]?.start??'09:00'} onChange={event=>setAvailabilitySchedule(current=>({...current,date_overrides:current.date_overrides.map((item,i)=>i===index?{...item,slots:[{start:event.target.value,end:item.slots[0]?.end??'21:00'}]}:item)}))} className="mt-1 h-8 w-full rounded border border-line px-2 text-xs text-ink"/></label><label className="text-[9px] text-muted">Until<input type="time" value={override.slots[0]?.end??'21:00'} onChange={event=>setAvailabilitySchedule(current=>({...current,date_overrides:current.date_overrides.map((item,i)=>i===index?{...item,slots:[{start:item.slots[0]?.start??'09:00',end:event.target.value}]}:item)}))} className="mt-1 h-8 w-full rounded border border-line px-2 text-xs text-ink"/></label></div> : null}
+          </div>)}</div> : <p className="text-[9px] text-muted">No date overrides added.</p>}
+        </div>
       </div><p className="mt-2 text-[9px] text-muted">Customer ordering remains subject to backend category, price, stock and quantity validation.</p></section> : null}
       <section><h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-forest">Pricing and commission</h3><div className="grid gap-3 sm:grid-cols-2">
         {variants.length === 0 ? <label className="text-[10px] font-semibold text-muted">{foodMode?'Base price (PKR) *':'Your base price (PKR) *'}<input required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-line px-3 text-xs text-ink"/></label> : <div className="text-[10px] text-muted"><span className="font-semibold">{foodMode?'Portion price range':'Variant price range'}</span><p className="mt-2 font-bold text-ink">{variantPrices.length ? (Math.min(...variantPrices) === Math.max(...variantPrices) ? formatPKR(Math.min(...variantPrices)) : `${formatPKR(Math.min(...variantPrices))} – ${formatPKR(Math.max(...variantPrices))}`) : 'Enter a price for every option'}</p><small>{foodMode?'The lowest portion price is used to calculate the catalog display price.':'The lowest variant price is saved as the catalog price.'}</small></div>}
