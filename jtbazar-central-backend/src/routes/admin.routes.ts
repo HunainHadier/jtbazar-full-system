@@ -2166,7 +2166,7 @@ router.get('/orders/:id/management', asyncHandler(async (req, res) => {
     where: { id: idParam(req) },
     include: {
       suborders: { include: { items: true }, orderBy: { createdAt: 'asc' } },
-      items: { include: { suborder: true }, orderBy: { createdAt: 'asc' } },
+      items: { include: { suborder: true, seller: { select: { shopName: true } }, product: { select: { id: true, name: true, media: { where: { isPrimary: true }, take: 1, select: { url: true, altText: true } } } } }, orderBy: { createdAt: 'asc' } },
       events: { orderBy: { createdAt: 'asc' }, take: 500 },
       cancellationRequests: { orderBy: { createdAt: 'desc' } },
       stockReports: { orderBy: { createdAt: 'desc' } },
