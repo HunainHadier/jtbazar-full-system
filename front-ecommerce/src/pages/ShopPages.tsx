@@ -105,19 +105,21 @@ export function ShopPage() {
 
 export function FoodPage() {
   const { t } = useI18n()
-  const { categories, status, error } = useCatalog()
+  const { categories, shops, status, error } = useCatalog()
   const [selectedCategory, setSelectedCategory] = useState('')
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [sort, setSort] = useState<PriceSort>('featured')
   const foodCategoryIds = useMemo(() => {
-    const foodRoots = categories.filter((category) => category.isFoodCategory || isFoodAvailabilityCategory(category.id, categories)).map((category) => category.id)
-    const ids = new Set(foodRoots)
+    const roots = categories.filter((category) => category.isFoodCategory || isFoodAvailabilityCategory(category.id, categories)).map((category) => category.id)
+    const ids = new Set(roots)
     categories.forEach((category) => { if (category.parentId && ids.has(category.parentId)) ids.add(category.id) })
     return [...ids]
   }, [categories])
   const foodCategories = categories.filter((category) => foodCategoryIds.includes(category.id) && category.isActive !== false && !category.isComingSoon)
+  const foodRootCategories = foodCategories.filter((category) => !category.parentId)
+  const foodSellers = useMemo(() => shops.filter((shop) => (shop.cuisineTypes?.length ?? 0) > 0), [shops])
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 250)
     return () => window.clearTimeout(timer)
@@ -131,29 +133,75 @@ export function FoodPage() {
   })
   const clearFilters = () => { setSelectedCategory(''); setSearch(''); setMaxPrice(''); setSort('featured') }
   const hasFilters = Boolean(selectedCategory || search || maxPrice || sort !== 'featured')
-  usePageMeta(t('Food & Restaurants'), t('Explore food, meals and freshly prepared favourites from JTBazar food vendors.'))
-  return <div className="page-shell shop-catalog-page food-catalog-page">
-    <div className="food-catalog-hero"><span className="eyebrow">{t('JTBazar Food')}</span><h1>{t('Good food, delivered fresh.')}</h1><p>{t('Explore meals, snacks, bakery treats and more from food vendors near you.')}</p></div>
-    <section className="catalog-filter-panel food-filter-panel" aria-label={t('Food filters')}>
-      <div className="catalog-filter-toolbar">
-        <div className="catalog-filter-toolbar__title"><SlidersHorizontal size={17}/><strong>{t('Find your food')}</strong><span>{page.count} {t('items')}</span></div>
-        {hasFilters ? <button type="button" className="catalog-clear-filters" onClick={clearFilters}>{t('Clear all')}</button> : null}
+  usePageMeta(t('JTBazar Food'), t('Good food, delivered to your door. Discover restaurants, homemade meals, bakery favourites and everyday groceries from food sellers on JTBazar.'))
+  return <div className="page-shell shop-catalog-page food-catalog-page food-experience">
+    <section className="food-hero">
+      <div className="food-hero__copy">
+        <span className="eyebrow">{t('JTBazar Food')}</span>
+        <h1>{t('Good food, delivered to your door.')}</h1>
+        <p>{t('Discover restaurants, homemade meals, bakery favourites and everyday groceries from food sellers on JTBazar.')}</p>
+        <a className="food-hero__cta" href="#food-menu">{t('Explore food menu')} <ArrowRight size={17} aria-hidden="true" /></a>
+        <div className="food-hero__note"><span aria-hidden="true">✦</span>{t('Freshly prepared food from trusted local sellers')}</div>
       </div>
-      <div className="food-filter-controls">
-        <label><span>{t('Search food')}</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('Dish, cuisine or restaurant')} /></label>
-        <label><span>{t('Food category')}</span><select value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)}><option value="">{t('All food categories')}</option>{foodCategories.map((category) => <option key={category.id} value={category.id}>{t(category.name)}</option>)}</select></label>
-        <label><span>{t('Maximum price (Rs.)')}</span><input type="number" min="0" value={maxPrice} onChange={(event) => setMaxPrice(event.target.value)} placeholder={t('Any price')} /></label>
-        <label><span>{t('Sort by')}</span><select value={sort} onChange={(event) => setSort(event.target.value as PriceSort)}><option value="featured">{t('Recommended')}</option><option value="newest">{t('Newest')}</option><option value="price-low">{t('Price: low to high')}</option><option value="price-high">{t('Price: high to low')}</option></select></label>
+      <div className="food-hero__art" aria-hidden="true">
+        <div className="food-hero__art-orbit food-hero__art-orbit--one" />
+        <div className="food-hero__art-orbit food-hero__art-orbit--two" />
+        <div className="food-hero__plate"><span>🥗</span></div>
+        <span className="food-hero__art-caption">{t('Fresh picks, made with care')}</span>
       </div>
     </section>
-    {status === 'loading' ? <LoadingState label={t('Loading food listings…')} /> : status === 'error' ? <ErrorState message={error || t('Food listings could not be loaded.')} /> : page.error && page.products.length === 0 ? <ErrorState message={page.error} /> : <>
-      <ProductGrid products={page.products} emptyTitle={t('No food listings match these filters')} emptyDescription={t('Try another category, search term or price limit.')} />
-      <ProductLoadMore loading={page.loadingMore} hasMore={page.hasMore} onLoad={page.loadMore} />
-      {page.error ? <ErrorState message={page.error} /> : null}
-    </>}
+
+    <section className="food-discovery-section" aria-labelledby="food-categories-title">
+      <div className="food-section-heading">
+        <div><span className="eyebrow">{t('Browse by taste')}</span><h2 id="food-categories-title">{t('Food categories')}</h2></div>
+        <span>{t('Find something delicious for today')}</span>
+      </div>
+      {foodRootCategories.length ? <div className="food-circle-row food-circle-row--categories">
+        {foodRootCategories.map((category) => <Link className="food-circle-item" to={`/categories/${category.slug}`} key={category.id}>
+          <span className="food-circle-item__image">{category.image ? <img src={category.image} alt="" loading="lazy" /> : <span aria-hidden="true">🍽️</span>}</span>
+          <strong>{t(category.name)}</strong><small>{t('Explore category')}</small>
+        </Link>)}
+      </div> : <p className="food-section-empty">{t('Food categories will appear here when they are published.')}</p>}
+    </section>
+
+    <section className="food-discovery-section food-sellers-section" aria-labelledby="food-sellers-title">
+      <div className="food-section-heading">
+        <div><span className="eyebrow">{t('Fresh from food vendors')}</span><h2 id="food-sellers-title">{t('Meet our food sellers')}</h2></div>
+        <Link to="/sellers" className="food-section-link">{t('View all sellers')} <ArrowRight size={15} /></Link>
+      </div>
+      {foodSellers.length ? <div className="food-circle-row food-circle-row--sellers">
+        {foodSellers.map((shop) => <Link className="food-circle-item food-circle-item--seller" to={`/shops/${shop.slug}`} key={shop.id}>
+          <span className="food-circle-item__image">{shop.shopImageUrl || shop.coverImageUrl ? <img src={shop.shopImageUrl || shop.coverImageUrl || ''} alt="" loading="lazy" /> : <span aria-hidden="true">🍲</span>}</span>
+          <strong>{t(shop.shopName)}</strong><small>{shop.cuisineTypes?.slice(0,2).join(' · ') || t('Food seller')}</small>
+        </Link>)}
+      </div> : <p className="food-section-empty">{t('Food sellers will appear here as their food shops are published.')}</p>}
+    </section>
+
+    <section id="food-menu" className="food-menu-section" aria-labelledby="food-menu-title">
+      <div className="food-menu-heading">
+        <div><span className="eyebrow">{t('Fresh from food vendors')}</span><h2 id="food-menu-title">{t('Explore the food menu')}</h2><p>{t('Search dishes, choose a category and sort by price or featured items.')}</p></div>
+        <span className="food-menu-heading__count">{page.count} {t('items')}</span>
+      </div>
+      <section className="catalog-filter-panel food-filter-panel" aria-label={t('Food filters')}>
+        <div className="catalog-filter-toolbar">
+          <div className="catalog-filter-toolbar__title"><SlidersHorizontal size={17}/><strong>{t('Find your food')}</strong><span>{page.count} {t('items')}</span></div>
+          {hasFilters ? <button type="button" className="catalog-clear-filters" onClick={clearFilters}>{t('Clear all')}</button> : null}
+        </div>
+        <div className="food-filter-controls">
+          <label><span>{t('Search food')}</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('Search dishes, meals, groceries…')} /></label>
+          <label><span>{t('Food category')}</span><select value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)}><option value="">{t('All food')}</option>{foodCategories.map((category) => <option key={category.id} value={category.id}>{t(category.name)}</option>)}</select></label>
+          <label><span>{t('Max price (Rs.)')}</span><input type="number" min="0" value={maxPrice} onChange={(event) => setMaxPrice(event.target.value)} placeholder={t('e.g. 1500')} /></label>
+          <label><span>{t('Sort')}</span><select value={sort} onChange={(event) => setSort(event.target.value as PriceSort)}><option value="featured">{t('Featured')}</option><option value="newest">{t('Newest')}</option><option value="price-low">{t('Price: low to high')}</option><option value="price-high">{t('Price: high to low')}</option></select></label>
+        </div>
+      </section>
+      {status === 'loading' ? <LoadingState label={t('Loading food listings…')} /> : status === 'error' ? <ErrorState message={error || t('Food listings could not be loaded.')} /> : page.error && page.products.length === 0 ? <ErrorState message={page.error} /> : <>
+        <ProductGrid products={page.products} emptyTitle={t('No food listings found')} emptyDescription={t('Try another dish name, category or price range.')} />
+        <ProductLoadMore loading={page.loadingMore} hasMore={page.hasMore} onLoad={page.loadMore} />
+        {page.error ? <ErrorState message={page.error} /> : null}
+      </>}
+    </section>
   </div>
 }
-
 export function CategoriesPage() {
   const { t } = useI18n()
   const { categories, status, error } = useCatalog()
