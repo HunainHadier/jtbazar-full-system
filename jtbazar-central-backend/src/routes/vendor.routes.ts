@@ -472,7 +472,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
   const { rows } = (req.parsed as z.infer<typeof csvImportSchema>).body;
   if (Buffer.byteLength(JSON.stringify(rows), 'utf8') > 2 * 1024 * 1024) throw new ApiError(413, 'IMPORT_TOO_LARGE', 'CSV import payload must not exceed 2 MB.');
   const seller = await vendorProfile(req.auth!.userId);
-  const categories = await prisma.category.findMany({ select: { id: true, name: true, isFoodCategory: true } });
+  const categories = await prisma.category.findMany({ select: { id: true, name: true, isFoodCategory: true, businessScope: true } });
   const results: Array<{ row: number; ok: boolean; action?: string; message?: string }> = [];
   const skuRows = new Map<string, number[]>();
   for (const input of rows) {
@@ -502,7 +502,8 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
         if (categoryInput && !category) throw new Error('Category was not found.');
         const categoryId = categoryInput === undefined ? existing?.categoryId ?? null : category?.id ?? null;
         await assertVendorProductCategory(seller.id, categoryId);
-        if ((foodMetadataInput !== undefined || variantsInput !== undefined) && !category?.isFoodCategory) throw new Error('Food metadata and portions can only be imported into a food category.');
+        const isFoodCategory = category?.businessScope === 'FOOD' || category?.businessScope === 'BOTH' || (category?.businessScope === 'ECOMMERCE' && category.isFoodCategory);
+        if ((foodMetadataInput !== undefined || variantsInput !== undefined) && !isFoodCategory) throw new Error('Food metadata and portions can only be imported into a food category.');
         if (input.provided_fields.includes('stock_quantity')) {
           const currentStock = existing?.inventories.reduce((sum, inventory) => sum + availableQuantity(inventory), 0) ?? 0;
           if (input.stock_quantity !== currentStock) throw new Error('Stock is read-only in CSV. Adjust inventory in the vendor inventory workflow.');
