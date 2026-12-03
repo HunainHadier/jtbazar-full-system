@@ -407,7 +407,6 @@ router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) 
     variants: p.category?.isFoodCategory ? p.variants.map((variant: any) => ({
       option_label: variant.optionLabel, option_value: variant.optionValue, sku: variant.sku,
       price_override: Number((Number(variant.priceOverride) / (1 + Number(p.commissionPercent) / 100)).toFixed(2)),
-      quantity: variant.inventories.reduce((sum: number, inventory: { quantity: number; reservedQuantity?: number }) => sum + availableQuantity(inventory), 0),
       attributes: variant.attributes, image_url: variant.imageUrl,
     })) : [] })) });
 }));
@@ -419,7 +418,6 @@ type FoodCsvVariant = {
   option_value: string;
   sku?: string | null;
   price_override: number;
-  quantity?: number;
   attributes?: Record<string, unknown>;
   image_url?: string | null;
 };
@@ -453,9 +451,6 @@ async function importFoodCsvVariants(
     const variant = existing
       ? await tx.productVariant.update({ where: { id: existing.id }, data })
       : await tx.productVariant.create({ data: { productId, ...data } });
-    if (input.quantity !== undefined) {
-      await writeVendorVariantStock(tx, productId, variant.id, input.quantity, actorId);
-    }
   }
 }
 
@@ -488,7 +483,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
     try {
       const foodMetadataInput = input.provided_fields.includes('food_metadata_json') ? JSON.parse(input.food_metadata_json ?? '{}') as Record<string, unknown> : undefined;
       const variantsInput = input.provided_fields.includes('variants_json')
-        ? z.array(z.object({ option_label: z.string().trim().min(1).max(80), option_value: z.string().trim().min(1).max(120), sku: z.string().trim().max(120).nullable().optional(), price_override: z.number().positive().max(1_000_000), quantity: z.number().int().min(0).max(1_000_000).optional(), attributes: z.record(z.string(), z.unknown()).default({}), image_url: z.string().max(512).nullable().optional() })).max(100).parse(JSON.parse(input.variants_json ?? '[]'))
+        ? z.array(z.object({ option_label: z.string().trim().min(1).max(80), option_value: z.string().trim().min(1).max(120), sku: z.string().trim().max(120).nullable().optional(), price_override: z.number().positive().max(1_000_000), attributes: z.record(z.string(), z.unknown()).default({}), image_url: z.string().max(512).nullable().optional() })).max(100).parse(JSON.parse(input.variants_json ?? '[]'))
         : undefined;
       const result = await prisma.$transaction(async tx => {
         // Serialize CSV SKU resolution per seller, so concurrent retries re-read
