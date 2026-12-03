@@ -393,12 +393,23 @@ router.get('/products/csv-export', requireVendor, asyncHandler(async (req, res) 
   const rows: any[] = [];
   for (let skip = 0; skip < count; skip += 500) {
     rows.push(...await prisma.product.findMany({ where, orderBy: { id: 'asc' }, skip, take: 500,
-      include: { category: { select: { name: true, isFoodCategory: true } }, inventories: { select: { quantity: true, reservedQuantity: true, lowStockThreshold: true } } } }));
+      include: {
+        category: { select: { name: true, isFoodCategory: true } },
+        inventories: { select: { quantity: true, reservedQuantity: true, lowStockThreshold: true } },
+        variants: { where: { isActive: true }, orderBy: { sortOrder: 'asc' }, include: { inventories: { select: { quantity: true, reservedQuantity: true } } } },
+      } }));
   }
   res.json({ products: rows.map(p => ({ name: p.name, sku: p.sku, category: p.category?.name ?? '', category_id: p.categoryId, is_food_category: p.category?.isFoodCategory ?? false, moderation_status: String(p.moderationStatus).toLowerCase(), vendor_hidden: p.vendorHidden, description: p.description ?? '',
     short_description: p.shortDescription, price: Number(p.vendorBasePrice), weight_grams: p.weightGrams,
     stock_quantity: p.inventories.reduce((sum: number, inventory: { quantity: number; reservedQuantity?: number }) => sum + availableQuantity(inventory), 0),
-    low_stock_threshold: p.inventories.reduce((threshold: number | null, inventory: { lowStockThreshold: number | null }) => inventory.lowStockThreshold == null ? threshold : threshold == null ? inventory.lowStockThreshold : Math.min(threshold, inventory.lowStockThreshold), null) })) });
+    low_stock_threshold: p.inventories.reduce((threshold: number | null, inventory: { lowStockThreshold: number | null }) => inventory.lowStockThreshold == null ? threshold : threshold == null ? inventory.lowStockThreshold : Math.min(threshold, inventory.lowStockThreshold), null),
+    food_metadata: p.category?.isFoodCategory ? p.foodMetadata : {},
+    variants: p.category?.isFoodCategory ? p.variants.map((variant: any) => ({
+      option_label: variant.optionLabel, option_value: variant.optionValue, sku: variant.sku,
+      price_override: Number((Number(variant.priceOverride) / (1 + Number(p.commissionPercent) / 100)).toFixed(2)),
+      quantity: variant.inventories.reduce((sum: number, inventory: { quantity: number; reservedQuantity?: number }) => sum + availableQuantity(inventory), 0),
+      attributes: variant.attributes, image_url: variant.imageUrl,
+    })) : [] })) });
 }));
 
 // CSV import accepts only the editable vendor product fields; identity, moderation,
