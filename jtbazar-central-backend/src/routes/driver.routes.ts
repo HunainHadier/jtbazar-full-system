@@ -243,6 +243,9 @@ async function applyMilestone(req: Request, milestone: DriverMilestone) {
   const body = req.parsed ? (req.parsed as any).body : req.body;
   const result = await prisma.$transaction(async (tx) => {
     if (milestone === 'delivered') {
+      if (!assignment.deliveryProofPath) {
+        throw new ApiError(403, 'DELIVERY_PROOF_REQUIRED', 'Upload delivery proof before completing this delivery.');
+      }
       const otp = await tx.deliveryOtpSecret.findUnique({ where: { assignmentId: assignment.id } });
       if (!otp?.verifiedAt) throw new ApiError(403, 'DELIVERY_OTP_REQUIRED', 'A valid delivery OTP must be verified before completing delivery.');
     }
