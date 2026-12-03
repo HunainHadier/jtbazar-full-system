@@ -428,7 +428,6 @@ async function importFoodCsvVariants(
   productSku: string,
   rows: FoodCsvVariant[],
   commissionRatePercent: number,
-  actorId: string,
 ): Promise<void> {
   const multiplier = 1 + commissionRatePercent / 100;
   for (const [index, input] of rows.entries()) {
@@ -521,7 +520,7 @@ router.post('/products/csv-import', requireVendor, validate(csvImportSchema), as
             ...editableData,
             ...(moderationSensitiveChange ? { moderationStatus: ModerationStatus.PENDING_REVIEW, moderationReason: null } : {}),
           } });
-          if (variantsInput) await importFoodCsvVariants(tx, existing.id, input.sku, variantsInput, rate, req.auth!.userId);
+          if (variantsInput) await importFoodCsvVariants(tx, existing.id, input.sku, variantsInput, rate);
           await tx.auditLog.create({ data: { actorId: req.auth!.userId, action: AuditAction.UPDATE, entity: 'Product', entityId: existing.id, details: { source: 'vendor_csv' } } });
           return 'updated';
         }
