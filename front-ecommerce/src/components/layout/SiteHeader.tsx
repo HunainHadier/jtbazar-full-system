@@ -14,7 +14,7 @@ import { listMyNotifications, markAllNotificationsRead, markNotificationRead, ty
 import type { SellerStatus } from '../../types/database'
 import type { NotificationRecord } from '../../types/order'
 
-const primaryLinks = [{ to: '/discover', label: 'Discover' }, { to: '/budget', label: 'Budget' }, { to: '/shop', label: 'Shop' }, { to: '/categories', label: 'Collections' }, { to: '/about', label: 'Our story' }]
+const primaryLinks = [{ to: '/discover', label: 'Discover' }, { to: '/budget', label: 'Budget' }, { to: '/shop', label: 'Shop' }, { to: '/food', label: 'Food' }, { to: '/categories', label: 'Collections' }, { to: '/about', label: 'Our story' }]
 
 function notificationTarget(item: NotificationRecord): string | null {
   const link = item.link_url?.trim()
