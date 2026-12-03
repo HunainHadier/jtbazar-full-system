@@ -15,6 +15,7 @@ import { placeOrder } from '../services/orders/orderService'
 import type { CheckoutFormValues } from '../types/order'
 import { formatPKR } from '../utils/money'
 import { getCartLineUnitPrice, isCartLineAvailable } from '../utils/cart'
+import type { CartLine } from '../types/cart'
 import { isValidEmail, isValidPakistaniMobile, normalizePakistaniMobile } from '../utils/contactValidation'
 import { toUserErrorMessage } from '../utils/errorMessage'
 import { reverseGeocodeCoordinates } from '../services/account/reverseGeocodeService'
@@ -108,7 +109,7 @@ function checkoutKeySignature(input: {
   customerEmail: string | null
   addressId?: string
   shippingAddress: Record<string, unknown>
-  items: Array<{ product_id: string; variant_id: string | null; quantity: number }>
+  items: Array<{ product_id: string; variant_id: string | null; quantity: number; food_configuration?: CartLine['foodConfiguration'] }>
   customerNote: string | null
   deliveryLat: number | null
   deliveryLng: number | null
@@ -516,12 +517,14 @@ export function CheckoutPage() {
         product_id: line.productId,
         variant_id: line.variantId ?? null,
         quantity: line.quantity,
+        ...(line.foodConfiguration ? { food_configuration: line.foodConfiguration } : {}),
       }))
       const expectedLines = lines.map((line) => ({
         product_id: line.productId,
         variant_id: line.variantId ?? null,
         quantity: line.quantity,
         unit_price: getCartLineUnitPrice(findProductById(line.productId), line),
+        ...(line.foodConfiguration ? { food_configuration: line.foodConfiguration } : {}),
       }))
       const deliveryLat = location?.lat ?? null
       const deliveryLng = location?.lng ?? null

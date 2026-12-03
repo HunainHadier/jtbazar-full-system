@@ -9,4 +9,6 @@ export interface PublicShop {
   shopLocationLabel: string | null
   latitude: number | null
   longitude: number | null
+  coverImageUrl?: string | null
+  cuisineTypes?: string[]
 }

@@ -58,7 +58,7 @@ function notificationTime(value: string | null) {
 }
 
 const VENDOR_NOTIFICATION_ROUTES = [
-  '/', '/orders', '/products', '/promotions', '/reviews',
+  '/', '/orders', '/products', '/promotions', '/banner-requests', '/reviews',
   '/inventory', '/guide', '/support', '/settings', '/menu',
 ]
 

@@ -48,6 +48,8 @@ export function CartItem({ line, onQuantity, onRemove, compact = false }: { line
         <div>
           <Link to={`/products/${product.slug}`} className="cart-item__name">{name}</Link>
           {variant && <p className="cart-item__variant">{t(variant.label)}: {t(variant.value)}</p>}
+          {line.foodConfiguration?.selections.map((selection) => { const groups = Array.isArray(product.foodMetadata?.customization_groups) ? product.foodMetadata!.customization_groups as Array<Record<string, any>> : []; const group = groups.find((entry) => entry.id === selection.group_id); const options = Array.isArray(group?.options) ? group.options as Array<Record<string, any>> : []; const names = selection.option_ids.map((id) => options.find((option) => option.id === id)?.name).filter(Boolean); return names.length ? <p className="cart-item__variant" key={selection.group_id}>{t(String(group?.name ?? 'Options'))}: {names.map((name) => t(String(name))).join(', ')}</p> : null })}
+          {line.foodConfiguration?.special_instructions && <p className="cart-item__variant">{t('Instructions')}: {line.foodConfiguration.special_instructions}</p>}
           {!available && <p className="cart-item__note cart-item__note--warning">{t('Unavailable at this time')}</p>}
         </div>
         <strong className="cart-item__price">{formatPKR(unitPrice * line.quantity)}</strong>

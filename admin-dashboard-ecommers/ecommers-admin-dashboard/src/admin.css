@@ -1186,3 +1186,14 @@
 
 .admin-screen-actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:18px}
 .admin-screen-actions .admin-button{min-width:170px}
+.admin-variant-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:start}.admin-variant-row>label{display:flex;min-width:0;flex-direction:column;gap:5px;font-size:11px;font-weight:600;color:#5c6258}.admin-variant-row>label input{width:100%;min-width:0}.admin-variant-row .admin-variant-image-field{align-items:flex-start}.admin-variant-image-field input[type=file]{font-size:11px}.admin-variant-row>.admin-icon-button{align-self:end}@media(max-width:760px){.admin-variant-row{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-variant-row .admin-variant-image-field{grid-column:span 2}}@media(max-width:420px){.admin-variant-row{grid-template-columns:minmax(0,1fr)}.admin-variant-row .admin-variant-image-field{grid-column:auto}}
+
+/* Keep every admin variant control visible inside the responsive product editor. */
+.admin-variants,.admin-variant-row{width:100%;min-width:0}
+.admin-variant-row{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start}
+.admin-variant-row>label{min-width:0;overflow-wrap:anywhere}
+.admin-variant-row>label>span{max-width:100%}
+.admin-variant-row>label input,.admin-variant-row>label select{box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+.admin-variant-row .admin-variant-image-field input[type=file]{min-width:0;max-width:100%;font-size:11px}
+@media(max-width:760px){.admin-variant-row{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-variant-row .admin-variant-image-field{grid-column:1/-1}}
+@media(max-width:420px){.admin-variant-row{grid-template-columns:minmax(0,1fr)}.admin-variant-row .admin-variant-image-field{grid-column:auto}}

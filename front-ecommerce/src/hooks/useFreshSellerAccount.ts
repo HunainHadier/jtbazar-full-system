@@ -15,6 +15,7 @@ export function useFreshSellerAccount(user: AuthUser | null) {
   const [profileError, setProfileError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null)
+  const loadedUserRef = useRef<string | null>(null)
   const inFlight = useRef(false)
   const lastFocusRefresh = useRef(0)
 
@@ -25,11 +26,15 @@ export function useFreshSellerAccount(user: AuthUser | null) {
       setProfileError(false)
       setLoading(false)
       setLoadedUserId(null)
+      loadedUserRef.current = null
       return
     }
     if (inFlight.current) return
     inFlight.current = true
-    setLoading(true)
+    // Keep an already-rendered application form mounted during focus refreshes.
+    // Opening the native file picker fires focus/visibility events; replacing
+    // the page with a loading screen here discarded the applicant's form and files.
+    if (loadedUserRef.current !== user.id) setLoading(true)
     setProfileError(false)
     if (fresh) clearOwnSellerProfileCache()
     try {
@@ -44,6 +49,7 @@ export function useFreshSellerAccount(user: AuthUser | null) {
       inFlight.current = false
       setLoading(false)
       setLoadedUserId(user.id)
+      loadedUserRef.current = user.id
     }
   }, [user?.id, user?.banned_until])
 

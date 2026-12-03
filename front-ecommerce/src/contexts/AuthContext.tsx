@@ -5,8 +5,25 @@ import type { Database } from '../types/database'
 import { disableWebPush, enableWebPush } from '../services/notifications/webPush'
 import { isSafeAvatarUrl } from '../utils/avatarUrl'
 import { connectRealtime, disconnectRealtime } from '../lib/realtime'
+import { getSignedFileUrl } from '../lib/upload'
 
 type Profile = Database['public']['Tables']['profiles']['Row']
+
+async function resolveUploadedAvatar(profile: Profile | null): Promise<Profile | null> {
+  const avatarUrl = profile?.avatar_url
+  if (!profile || !avatarUrl) return profile
+  try {
+    const marker = '/files/customer-avatars/'
+    const pathname = new URL(avatarUrl, window.location.origin).pathname
+    const markerIndex = pathname.indexOf(marker)
+    if (markerIndex < 0) return profile
+    const path = decodeURIComponent(pathname.slice(markerIndex + marker.length))
+    const signedUrl = await getSignedFileUrl('customer-avatars', path)
+    return signedUrl ? { ...profile, avatar_url: signedUrl } : profile
+  } catch {
+    return profile
+  }
+}
 
 interface AuthValue {
   session: AuthSession | null
@@ -102,7 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        setProfile(currentProfile)
+        setProfile(await resolveUploadedAvatar(currentProfile))
         setIsAdmin(Boolean(adminResult.data))
         setError(null)
       })
@@ -138,7 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const [profileResult, adminResult] = await Promise.all([authService.getOwnProfile(), authService.isCurrentUserAdmin()])
     if (profileResult.error) throw profileResult.error
     if (adminResult.error) throw adminResult.error
-    setProfile(profileResult.data)
+    setProfile(await resolveUploadedAvatar(profileResult.data))
     setIsAdmin(Boolean(adminResult.data))
     setError(null)
   }, [session?.user?.id])

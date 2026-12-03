@@ -33,6 +33,7 @@ export interface Product {
   foodMinimumQuantity?: number | null
   foodProductType?: string | null
   ingredients?: string[]
+  foodMetadata?: Record<string, unknown>
   isDailyItem?: boolean
   dailyStatus?: 'available' | 'not_today' | 'coming_soon'
   dailyAvailableOn?: string | null

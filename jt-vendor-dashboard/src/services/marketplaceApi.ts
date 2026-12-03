@@ -747,7 +747,7 @@ function validateVariantInput(variant: VendorVariantInput) {
   const value = variant.option_value.trim()
   if (!label || !value) throw new Error('Every variant needs an option name and value.')
   if (!Number.isInteger(variant.quantity) || variant.quantity < 0) throw new Error('Variant stock must be a whole number of zero or more.')
-  if (variant.price_override !== null && (!Number.isFinite(variant.price_override) || variant.price_override < 0)) throw new Error('Enter a valid variant price.')
+  if (variant.price_override === null || !Number.isFinite(variant.price_override) || variant.price_override <= 0) throw new Error('Enter a variant price greater than zero.')
   return {
     option_label: label,
     option_value: value,
@@ -824,8 +824,8 @@ export async function updateVendorProduct(productId: string, input: {
   return response.product
 }
 
-export async function listVendorCategories(): Promise<Array<{ id: string; name: string; parent_id: string | null; is_food_category: boolean }>> {
-  const response = await apiGet<{ categories: Array<{ id: string; name: string; parent_id: string | null; is_food_category: boolean }> }>('/vendor/categories')
+export async function listVendorCategories(): Promise<Array<{ id: string; name: string; parent_id: string | null; parent_name: string | null; is_food_category: boolean; business_scope: 'FOOD' | 'ECOMMERCE' | 'BOTH' }>> {
+  const response = await apiGet<{ categories: Array<{ id: string; name: string; parent_id: string | null; parent_name: string | null; is_food_category: boolean; business_scope: 'FOOD' | 'ECOMMERCE' | 'BOTH' }> }>('/vendor/categories')
   return response.categories
 }
 
@@ -874,7 +874,7 @@ export async function listVendorProductImages(productId: string) {
   )
   return response.images.map((image) => ({
     ...image,
-    url: image.url || publicFileUrl(image.storage_path) || '',
+    url: publicFileUrl(image.url || image.storage_path) || '',
   })).filter((image) => image.url)
 }
 
@@ -920,7 +920,7 @@ export async function setVendorDailyAvailability(input: { productId: string; isD
   return response.product
 }
 
-export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number; foodProductType?: string | null; ingredients?: string[] }) {
+export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number; foodProductType?: string | null; ingredients?: string[]; allergens?: string[]; dietaryLabels?: string[]; vegetarianStatus?: 'unknown' | 'vegetarian' | 'non_vegetarian' | 'vegan'; spiceLevel?: string | null; preparationMinutes?: number | null; customizationGroups?: unknown[] }) {
   const response = await apiPatch<{ product: VendorProduct }>(`/vendor/products/${encodeURIComponent(input.productId)}/food-details`, {
     selling_unit: input.sellingUnit,
     unit_price: input.unitPrice,
@@ -931,6 +931,12 @@ export async function setVendorFoodProductDetails(input: { productId: string; se
     daily_available_quantity: input.dailyAvailableQuantity,
     food_product_type: input.foodProductType ?? null,
     ingredients: input.ingredients ?? [],
+    allergens: input.allergens ?? [],
+    dietary_labels: input.dietaryLabels ?? [],
+    vegetarian_status: input.vegetarianStatus ?? 'unknown',
+    spice_level: input.spiceLevel ?? null,
+    preparation_minutes: input.preparationMinutes ?? null,
+    customization_groups: input.customizationGroups ?? [],
   })
   if (!response.product) throw new Error('Food product details were not saved.')
   return response.product
@@ -1028,7 +1034,11 @@ export async function updateVendorShopProfile(input: {
   current_address: string; complete_address: string; shop_lat?: number | null;
   shop_lng?: number | null; shop_location_label?: string; show_shop_on_map?: boolean;
   preparation_minutes?: number;
+  minimum_order_value?: number;
+  shop_is_open?: boolean;
+  shop_hours?: Record<string, { enabled: boolean; open: string; close: string }>;
   shop_image_url?: string | null;
+  food_profile?: { cuisine_types?: string[]; cover_image_url?: string | null };
   document_path?: string | null; cnic_front_path?: string | null; cnic_back_path?: string | null;
 }) {
   if (!getSession()?.user.email_confirmed_at) {

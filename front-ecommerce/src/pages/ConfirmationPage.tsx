@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, ArrowRight, Clock3, PackageCheck, PhoneCall, ShieldCheck, XCircle } from 'lucide-react'
+import { AlertCircle, ArrowRight, PackageCheck, PhoneCall, ShieldCheck, XCircle } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { LoadingState } from '../components/common/States'
 import { useAuth } from '../contexts/AuthContext'
@@ -8,7 +8,6 @@ import { useI18n } from '../i18n/LocaleContext'
 import { getMyOrderByNumber } from '../services/orders/orderService'
 import type { OrderRecord } from '../types/order'
 import { toUserErrorMessage } from '../utils/errorMessage'
-import { formatPKR } from '../utils/money'
 
 type ConfirmationState = 'loading' | 'found' | 'missing' | 'unverified'
 
@@ -91,8 +90,6 @@ export function ConfirmationPage() {
 
   const cancelled = order.order_status === 'cancelled'
   const statusLabel = order.order_status.replace(/_/g, ' ')
-  const paymentLabel = order.payment_method === 'cod' ? 'Cash on Delivery (COD)' : order.payment_method.replace(/_/g, ' ')
-  const breakdown = order.pricing_breakdown
 
   return <main className="page-shell confirmation-page">
     <section className="confirmation-card confirmation-card--premium">
@@ -113,13 +110,6 @@ export function ConfirmationPage() {
           <div><span><PhoneCall size={18} /></span><section><strong>{t('We confirm your order')}</strong><p>{t('Our team will call you to verify your phone number and delivery address.')}</p></section></div>
         </div>
       </div>}
-      <div className="confirmation-payment"><span><Clock3 size={17} /> {t('Payment method')}</span><strong>{t(paymentLabel)}</strong></div>
-      {breakdown ? <>
-        <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Item subtotal')}</span><strong>{formatPKR(Number(breakdown.item_subtotal))}</strong></div>
-        {Number(breakdown.discount_amount) > 0 && <div className="confirmation-payment"><span>{t('Discount')}</span><strong>-{formatPKR(Number(breakdown.discount_amount))}</strong></div>}
-        <div className="confirmation-payment"><span>{t('Delivery fee')}</span><strong>{formatPKR(Number(breakdown.delivery_fee))}</strong></div>
-        <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Amount due on delivery')}</span><strong>{formatPKR(Number(breakdown.total))}</strong></div>
-      </> : <div className="confirmation-payment"><span><PackageCheck size={17} /> {t('Order total')}</span><strong>{formatPKR(Number(order.total))}</strong></div>}
       <div className="confirmation-actions">
         <Link to="/account" className="button button--outline">{t('Track My Order')}</Link>
         <Link to="/shop" className="button button--dark">{t('Continue Shopping')} <ArrowRight size={16} /></Link>

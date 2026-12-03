@@ -58,13 +58,13 @@ export function InventoryPage() {
   const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [note, setNote] = useState('')
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     if (!user?.id) {
       setRows([])
       setLoading(false)
       return
     }
-    setLoading(true)
+    if (!quiet) setLoading(true)
     setError('')
     try {
       const data = await listVendorInventory()
@@ -113,7 +113,7 @@ export function InventoryPage() {
     setError('')
     try {
       await setProductStock(row.product_id, next, 'Vendor Center quick stock adjustment', row.variant_id ?? null)
-      await load()
+      await load(true)
       pushToast('Stock updated', `${row.variant_name || 'Default product stock'}: ${next} units.`, 'success')
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Stock could not be updated.'
@@ -151,7 +151,7 @@ export function InventoryPage() {
         note.trim(),
       )
       setEditor(null)
-      await load()
+      await load(true)
       pushToast('Stock saved', `All variants of ${editor.group.productName} were updated.`, 'success')
     } catch (cause) {
       const message = cause instanceof Error

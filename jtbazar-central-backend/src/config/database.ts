@@ -14,6 +14,9 @@ function mysqlConnectionConfig(url: string) {
     throw new Error('DATABASE_URL must include a database name');
   }
 
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+
   return {
     host: parsed.hostname,
     port: Number(parsed.port || 3306),
@@ -21,6 +24,9 @@ function mysqlConnectionConfig(url: string) {
     password: decodeURIComponent(parsed.password),
     database,
     connectionLimit: 5,
+    // MySQL 8 can require RSA key retrieval for password authentication when
+    // TLS is not configured. Permit this only over the local loopback network.
+    ...(isLoopback ? { allowPublicKeyRetrieval: true } : {}),
   };
 }
 

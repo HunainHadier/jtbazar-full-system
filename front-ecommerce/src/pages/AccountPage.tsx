@@ -56,6 +56,12 @@ function statusClass(status: string): string {
   return `order-status order-status--${status.replace(/_/g, '-')}`
 }
 
+function OrderProductImage({ src, alt }: { src: string | null; alt: string }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) return <div className="order-line-list__image order-line-list__image--empty"><Package size={20} aria-hidden="true" /></div>
+  return <img className="order-line-list__image" src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+}
+
 function localIdempotencyKey(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -756,7 +762,7 @@ export function AccountPage() {
                   return <li className="order-line-list__item" key={item.id} style={item.vendor_fulfillment_status === 'cancelled' ? { opacity: 0.55, textDecoration: 'line-through' } : undefined}>
                     <div className="order-line-list__product">
                       <div className="order-line-list__product-main">
-                        {item.product_image_url ? <img className="order-line-list__image" src={item.product_image_url} alt={item.product_name_snapshot} loading="lazy" /> : <div className="order-line-list__image order-line-list__image--empty"><Package size={20} /></div>}
+                        <OrderProductImage src={item.product_image_url} alt={item.product_name_snapshot} />
                         <div className="order-line-list__product-info">
                           <strong>{item.product_name_snapshot}</strong>
                           {variant && <span>{variant}</span>}

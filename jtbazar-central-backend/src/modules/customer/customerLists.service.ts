@@ -4,6 +4,7 @@ import {
   PublicationStatus,
   StockVerificationStatus,
 } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { prisma } from '../../config/database';
 import { ApiError } from '../../middleware/errorHandler';
 import { availableQuantity } from '../inventory/inventory.service';
@@ -12,6 +13,7 @@ export interface CartLineInput {
   productId: string;
   variantId?: string | null;
   quantity: number;
+  foodConfiguration?: { selections: Array<{ group_id: string; option_ids: string[] }>; special_instructions?: string };
 }
 
 export interface CartLineView {
@@ -29,6 +31,7 @@ export interface CartLineView {
   lineTotal: number;
   maxQuantity: number;
   availabilityStatus: 'available' | 'out-of-stock' | 'unavailable';
+  foodConfiguration: { selections: Array<{ group_id: string; option_ids: string[] }>; special_instructions?: string };
 }
 
 export interface WishlistLineView {
@@ -62,6 +65,7 @@ type ProductRow = {
   foodSellingUnit: string | null;
   foodUnitPrice: unknown;
   foodQuantityIncrement: number | null;
+  foodMetadata: unknown;
   publicationStatus: PublicationStatus;
   moderationStatus: ModerationStatus;
   vendorHidden: boolean;
@@ -93,6 +97,43 @@ type CatalogContext = {
 function money(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
+}
+
+export function normalizeFoodConfiguration(raw: unknown, metadataRaw: unknown) {
+  const empty = { selections: [] as Array<{ group_id: string; option_ids: string[] }>, special_instructions: '' };
+  const cfg = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const metadata = metadataRaw && typeof metadataRaw === 'object' && !Array.isArray(metadataRaw) ? metadataRaw as Record<string, unknown> : {};
+  const groups = Array.isArray(metadata.customization_groups) ? metadata.customization_groups : [];
+  const input = Array.isArray(cfg.selections) ? cfg.selections : [];
+  const selections: Array<{ group_id: string; option_ids: string[] }> = [];
+  const seenGroups = new Set<string>();
+  let extra = 0;
+  for (const entry of input) {
+    if (!entry || typeof entry !== 'object') throw new ApiError(400, 'INVALID_FOOD_OPTIONS', 'A food option selection is invalid.');
+    const selection = entry as Record<string, unknown>;
+    const groupId = String(selection.group_id ?? '');
+    if (seenGroups.has(groupId)) throw new ApiError(400, 'INVALID_FOOD_OPTIONS', 'Each food option group can only be selected once.');
+    seenGroups.add(groupId);
+    const group = groups.find((row: any) => row && row.id === groupId && row.enabled !== false) as any;
+    if (!group) throw new ApiError(400, 'INVALID_FOOD_OPTIONS', 'A selected food option is no longer available.');
+    const ids = Array.isArray(selection.option_ids) ? [...new Set(selection.option_ids.map(String))] : [];
+    const options = Array.isArray(group.options) ? group.options : [];
+    const chosen = ids.map(id => options.find((option: any) => option && option.id === id && option.enabled !== false));
+    const min = Math.max(0, Number(group.min_selections ?? (group.required ? 1 : 0)) || 0);
+    const max = Math.max(1, Number(group.max_selections ?? 1) || 1);
+    if (chosen.some(option => !option) || ids.length < min || ids.length > max || (group.selection_type !== 'multiple' && ids.length > 1)) {
+      throw new ApiError(400, 'INVALID_FOOD_OPTIONS', `Choose valid options for ${String(group.name ?? 'this group')}.`);
+    }
+    for (const option of chosen as any[]) extra += Math.max(0, money(option.price));
+    if (ids.length) selections.push({ group_id: groupId, option_ids: ids });
+  }
+  for (const group of groups as any[]) {
+    if (!group || group.enabled === false) continue;
+    const selected = selections.find(row => row.group_id === group.id);
+    if ((group.required || Number(group.min_selections ?? 0) > 0) && !selected) throw new ApiError(400, 'FOOD_OPTIONS_REQUIRED', `Choose an option for ${String(group.name ?? 'this item')}.`);
+  }
+  const instructions = typeof cfg.special_instructions === 'string' ? cfg.special_instructions.trim().slice(0, 500) : '';
+  return { configuration: { selections, ...(instructions ? { special_instructions: instructions } : {}) }, extra };
 }
 
 function variantKey(variantId?: string | null): string {
@@ -195,6 +236,7 @@ async function loadCatalogContext(productIds: string[], variantIds: string[]): P
         foodSellingUnit: true,
         foodUnitPrice: true,
         foodQuantityIncrement: true,
+        foodMetadata: true,
         publicationStatus: true,
         moderationStatus: true,
         vendorHidden: true,
@@ -277,7 +319,7 @@ function translateWriteError(error: unknown): never {
 }
 
 function mapCartRow(
-  row: { productId: string; variantId: string | null; quantity: number },
+  row: { productId: string; variantId: string | null; quantity: number; foodConfiguration?: unknown },
   context: CatalogContext,
 ): CartLineView {
   const { products, variants, inventories, activeVariantIds } = indexes(context);
@@ -296,6 +338,7 @@ function mapCartRow(
       imageUrl: null,
       sku: null,
       variantLabel: null,
+      foodConfiguration: { selections: [] },
       unitPrice: 0,
       lineTotal: 0,
       maxQuantity: 0,
@@ -304,12 +347,17 @@ function mapCartRow(
   }
 
   const availability = availabilityFor(product, row.variantId, activeVariantIds, inventories);
-  const unitPrice = unitPriceFor(product, variant);
+  let config: ReturnType<typeof normalizeFoodConfiguration>;
+  let configInvalid = false;
+  try { config = normalizeFoodConfiguration(row.foodConfiguration, product.foodMetadata) }
+  catch { configInvalid = true; config = { configuration: row.foodConfiguration && typeof row.foodConfiguration === 'object' && !Array.isArray(row.foodConfiguration) ? row.foodConfiguration as ReturnType<typeof normalizeFoodConfiguration>['configuration'] : { selections: [] }, extra: 0 } }
+  const unitPrice = money(unitPriceFor(product, variant) + config.extra);
 
   return {
     productId: row.productId,
     variantId: row.variantId,
     quantity: row.quantity,
+    foodConfiguration: config.configuration,
     productName: product.name,
     slug: product.slug,
     sellerId: product.sellerId,
@@ -322,14 +370,14 @@ function mapCartRow(
     unitPrice,
     lineTotal: money(unitPrice * row.quantity),
     maxQuantity: availability.maxQuantity,
-    availabilityStatus: availability.status,
+    availabilityStatus: configInvalid ? 'unavailable' : availability.status,
   };
 }
 
 export async function listCustomerCart(userId: string): Promise<{ items: CartLineView[] }> {
   const rows = await prisma.cartItem.findMany({
     where: { userId },
-    select: { productId: true, variantId: true, quantity: true },
+    select: { productId: true, variantId: true, quantity: true, foodConfiguration: true },
     orderBy: [{ createdAt: 'asc' }],
   });
   if (!rows.length) return { items: [] };
@@ -378,11 +426,13 @@ export async function replaceCustomerCart(
       throw new ApiError(409, 'INSUFFICIENT_STOCK', 'The requested quantity is not available.');
     }
 
-    const key = `${item.productId}|${variantKey(item.variantId)}`;
+    const normalized = normalizeFoodConfiguration(item.foodConfiguration, product.foodMetadata);
+    const key = `${item.productId}|${variantKey(item.variantId)}|${JSON.stringify(normalized.configuration)}`;
     const current = merged.get(key);
     merged.set(key, {
       productId: item.productId,
       variantId: item.variantId ?? null,
+      foodConfiguration: normalized.configuration,
       quantity: Math.min(
         availability.maxQuantity,
         (current?.quantity ?? 0) + item.quantity,
@@ -401,6 +451,8 @@ export async function replaceCustomerCart(
             productId: line.productId,
             variantId: line.variantId ?? null,
             variantKey: variantKey(line.variantId),
+            foodConfiguration: line.foodConfiguration as any,
+            configurationKey: createHash('sha256').update(JSON.stringify(line.foodConfiguration ?? { selections: [] })).digest('hex'),
             quantity: line.quantity,
           })),
         });

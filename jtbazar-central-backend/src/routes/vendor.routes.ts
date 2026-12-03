@@ -173,6 +173,7 @@ function mapSeller(row: Record<string, any>) {
     cnic_back_path: row.cnicBackPath,
     shop_location_text: row.shopLocationText,
     shop_hours: row.shopHours,
+    food_profile: row.foodProfile ?? {},
     business_type: row.businessType,
     commission_enabled: row.commissionEnabled,
     created_at: iso(row.createdAt),
@@ -336,18 +337,28 @@ router.get('/overview', requireVendor, asyncHandler(async (req, res) => {
 // Products, categories, commission
 // ---------------------------------------------------------------------------
 
-router.get('/categories', requireVendor, asyncHandler(async (_req, res) => {
+router.get('/categories', requireVendor, asyncHandler(async (req, res) => {
+  const seller = await prisma.sellerProfile.findUnique({ where: { userId: req.auth!.userId }, select: { businessType: true } });
+  const foodBusiness = ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.businessType ?? ''));
   const rows = await prisma.category.findMany({
-    where: { isActive: true },
+    where: {
+      isActive: true,
+      OR: foodBusiness
+        ? [{ businessScope: 'FOOD' }, { businessScope: 'BOTH' }, { businessScope: 'ECOMMERCE', isFoodCategory: true }]
+        : [{ businessScope: 'ECOMMERCE' }, { businessScope: 'BOTH' }],
+    },
     orderBy: { name: 'asc' },
     take: 500,
+    include: { parent: { select: { id: true, name: true } } },
   });
   res.json({
     categories: rows.map((row) => ({
       id: row.id,
       name: row.name,
       parent_id: row.parentId,
+      parent_name: row.parent?.name ?? null,
       is_food_category: row.isFoodCategory,
+      business_scope: row.businessScope,
     })),
   });
 }));
@@ -519,14 +530,16 @@ async function productData(body: z.infer<typeof productSchema>['body']) {
 async function assertVendorProductCategory(sellerId: string, categoryId: string | null): Promise<void> {
   const [seller, category] = await Promise.all([
     prisma.sellerProfile.findUnique({ where: { id: sellerId }, select: { businessType: true } }),
-    categoryId ? prisma.category.findUnique({ where: { id: categoryId }, select: { isFoodCategory: true } }) : Promise.resolve(null),
+    categoryId ? prisma.category.findUnique({ where: { id: categoryId }, select: { isFoodCategory: true, businessScope: true } }) : Promise.resolve(null),
   ]);
   if (categoryId && !category) throw new ApiError(404, 'NOT_FOUND', 'Category not found.');
   const foodBusiness = ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.businessType ?? ''));
-  if (foodBusiness && !category?.isFoodCategory) {
+  const categoryFood = category?.businessScope === 'FOOD' || category?.businessScope === 'BOTH' || (category?.businessScope === 'ECOMMERCE' && category?.isFoodCategory);
+  const categoryEcommerce = category?.businessScope === 'ECOMMERCE' || category?.businessScope === 'BOTH';
+  if (foodBusiness && !categoryFood) {
     throw new ApiError(400, 'FOOD_CATEGORY_REQUIRED', 'Food businesses can only list products in a food category.');
   }
-  if (!foodBusiness && category?.isFoodCategory) {
+  if (!foodBusiness && !categoryEcommerce) {
     throw new ApiError(400, 'ECOMMERCE_CATEGORY_REQUIRED', 'E-commerce businesses cannot list food-category products.');
   }
 }
@@ -638,6 +651,17 @@ const foodDetailsSchema = z.object({
     daily_available_quantity: z.number().int().min(0).max(1_000_000),
     food_product_type: z.string().trim().max(80).nullable().optional(),
     ingredients: z.array(z.string().trim().min(1).max(160)).max(100).default([]),
+    allergens: z.array(z.string().trim().min(1).max(80)).max(40).default([]),
+    dietary_labels: z.array(z.string().trim().min(1).max(80)).max(40).default([]),
+    vegetarian_status: z.enum(['unknown', 'vegetarian', 'non_vegetarian', 'vegan']).default('unknown'),
+    spice_level: z.string().trim().max(40).nullable().optional(),
+    preparation_minutes: z.number().int().min(0).max(1440).nullable().optional(),
+    customization_groups: z.array(z.object({
+      id: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(100), required: z.boolean().default(false),
+      min_selections: z.number().int().min(0).max(20).default(0), max_selections: z.number().int().min(1).max(20).default(1),
+      selection_type: z.enum(['single', 'multiple']).default('single'), enabled: z.boolean().default(true),
+      options: z.array(z.object({ id: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(100), price: z.number().min(0).max(1_000_000).default(0), enabled: z.boolean().default(true) })).max(50),
+    })).max(30).default([]),
   }),
 });
 
@@ -673,6 +697,12 @@ router.patch('/products/:id/food-details', requireVendor, validate(foodDetailsSc
       foodMetadata: {
         ...(existing!.foodMetadata && typeof existing!.foodMetadata === 'object' && !Array.isArray(existing!.foodMetadata) ? existing!.foodMetadata as Record<string, unknown> : {}),
         ingredients: body.ingredients,
+        allergens: body.allergens,
+        dietary_labels: body.dietary_labels,
+        vegetarian_status: body.vegetarian_status,
+        spice_level: body.spice_level ?? null,
+        preparation_minutes: body.preparation_minutes ?? null,
+        customization_groups: body.customization_groups,
       } as Prisma.InputJsonValue,
     },
   });
@@ -2221,18 +2251,22 @@ const shopSchema = z.object({
     shop_lng: z.number().min(-180).max(180).nullable().optional(),
     shop_location_label: z.string().trim().max(160).default(''),
     show_shop_on_map: z.boolean().optional(),
+    shop_is_open: z.boolean().optional(),
+    shop_hours: z.record(z.string(), z.object({ enabled: z.boolean(), open: z.string().regex(/^\d{2}:\d{2}$/), close: z.string().regex(/^\d{2}:\d{2}$/) })).optional(),
     preparation_minutes: z.number().int().min(1).max(1440).optional(),
+    minimum_order_value: z.number().min(0).max(1_000_000).optional(),
     shop_image_url: z.string().max(512).nullable().optional(),
     document_path: z.string().max(512).nullable().optional(),
     cnic_front_path: z.string().max(512).nullable().optional(),
     cnic_back_path: z.string().max(512).nullable().optional(),
+    food_profile: z.object({ cuisine_types: z.array(z.string().trim().min(1).max(80)).max(30).optional(), cover_image_url: z.string().max(512).nullable().optional() }).optional(),
   }),
 });
 
 router.patch('/shop', requireVendor, validate(shopSchema), asyncHandler(async (req, res) => {
   const body = (req.parsed as z.infer<typeof shopSchema>).body;
   const user = await prisma.user.findUniqueOrThrow({ where: { id: req.auth!.userId }, select: { email: true } });
-  const existing = await prisma.sellerProfile.findFirst({ where: { id: req.vendor!.id, userId: req.auth!.userId }, select: { id: true, slug: true, businessType: true } });
+  const existing = await prisma.sellerProfile.findFirst({ where: { id: req.vendor!.id, userId: req.auth!.userId }, select: { id: true, slug: true, businessType: true, foodProfile: true } });
   ownershipOr404(Boolean(existing));
   if (body.slug && body.slug !== existing!.slug) {
     const duplicate = await prisma.sellerProfile.findUnique({ where: { slug: body.slug }, select: { id: true } });
@@ -2252,8 +2286,12 @@ router.patch('/shop', requireVendor, validate(shopSchema), asyncHandler(async (r
       ...(body.shop_lng !== undefined ? { shopLng: body.shop_lng } : {}),
       shopLocationLabel: body.shop_location_label,
       ...(body.show_shop_on_map !== undefined ? { showShopOnMap: body.show_shop_on_map } : {}),
+      ...(body.shop_is_open !== undefined ? { shopIsOpen: body.shop_is_open } : {}),
+      ...(body.shop_hours !== undefined ? { shopHours: body.shop_hours as Prisma.InputJsonValue } : {}),
       ...(body.preparation_minutes !== undefined ? { preparationMinutes: body.preparation_minutes } : {}),
+      ...(body.minimum_order_value !== undefined ? { minimumOrderValue: body.minimum_order_value } : {}),
       ...(body.shop_image_url !== undefined ? { shopImageUrl: body.shop_image_url } : {}),
+      ...(body.food_profile !== undefined ? { foodProfile: { ...(existing!.foodProfile && typeof existing!.foodProfile === 'object' && !Array.isArray(existing!.foodProfile) ? existing!.foodProfile as Record<string, unknown> : {}), ...body.food_profile } as Prisma.InputJsonValue } : {}),
       ...(body.document_path !== undefined ? { documentPath: body.document_path } : {}),
       ...(body.cnic_front_path !== undefined ? { cnicFrontPath: body.cnic_front_path } : {}),
       ...(body.cnic_back_path !== undefined ? { cnicBackPath: body.cnic_back_path } : {}),

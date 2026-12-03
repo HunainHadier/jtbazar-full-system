@@ -41,6 +41,7 @@ export function ManualOrderCreate() {
   const [quote, setQuote] = useState<Row | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [formOpen, setFormOpen] = useState(false)
 
   const reload = async () => {
     const [result, savedDrafts] = await Promise.all([listManualOrders(search, 0, 50), listManualOrderDraftsRest()])
@@ -97,13 +98,14 @@ export function ManualOrderCreate() {
       const record = result.order ?? result
       push(draft ? 'Manual order draft saved.' : `Order ${record.order_number ?? ''} saved, awaiting customer and fulfilment acceptance.`, 'success')
       if (draft) { setDraftId(record.id); setDraftKey(record.idempotency_key) }
-      else { setName(''); setPhone(''); setEmail(''); setAddress(''); setCity(''); setInstructions(''); setPhoneEvidence(''); setConsentEvidence(''); setCustomerId(''); setDraftId(''); setDraftKey(''); setChannelNote(''); setAddressSnapshot({}); setLines([{ product_id: '', variant_id: null, quantity: 1 }]); setQuote(null) }
+      else { setName(''); setPhone(''); setEmail(''); setAddress(''); setCity(''); setInstructions(''); setPhoneEvidence(''); setConsentEvidence(''); setCustomerId(''); setDraftId(''); setDraftKey(''); setChannelNote(''); setAddressSnapshot({}); setLines([{ product_id: '', variant_id: null, quantity: 1 }]); setQuote(null); setFormOpen(false) }
       await reload()
     } catch (e) { setError(e instanceof Error ? e.message : 'Manual order could not be saved.') }
     finally { setBusy(false) }
   }
   const money = (value: unknown) => `PKR ${Number(value ?? 0).toLocaleString('en-PK', { maximumFractionDigits: 2 })}`
   const resumeDraft = (draft: Row) => {
+    setFormOpen(true)
     const addressData = draft.shipping_address && typeof draft.shipping_address === 'object' ? draft.shipping_address : {}
     setDraftId(draft.id); setDraftKey(draft.idempotency_key ?? ''); setAddressSnapshot(addressData); setCustomerId(draft.customer_id ?? '')
     setName(draft.customer_name ?? ''); setPhone(draft.customer_phone ?? ''); setEmail(draft.customer_email ?? '')
@@ -114,8 +116,8 @@ export function ManualOrderCreate() {
     setQuote(null); setError('')
   }
   return <section className="admin-content">
-    <div className="admin-page-heading"><div><p className="admin-kicker">Orders &amp; fulfilment</p><h2>Create Manual Order</h2><p className="admin-copy">Record an order from WhatsApp, phone, social media or a direct customer. It stays pending until customer and fulfilment owners accept.</p></div></div>
-    <form className="admin-panel" onSubmit={(e) => { e.preventDefault(); void save(false) }} style={{ display: 'grid', gap: 16 }}>
+    <div className="admin-page-heading"><div><p className="admin-kicker">Orders &amp; fulfilment</p><h2>Manual Orders</h2><p className="admin-copy">Record and review orders from WhatsApp, phone, social media or direct customers.</p></div><button type="button" className="admin-button" onClick={() => { setFormOpen(true); setError('') }}><Plus size={15}/> Create manual order</button></div>
+    {formOpen && <form className="admin-panel" onSubmit={(e) => { e.preventDefault(); void save(false) }} style={{ display: 'grid', gap: 16 }}>
       <div className="admin-panel-heading"><div><p className="admin-kicker">Step 1</p><h3>Customer and source</h3></div></div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 12 }}>
         <label style={labelStyle}>Find existing customer<input style={inputStyle} value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="Name, phone or email" /></label>
@@ -146,7 +148,8 @@ export function ManualOrderCreate() {
       {error && <p role="alert" className="admin-error">{error}</p>}
       <div className="admin-action-row"><button type="button" className="admin-button admin-button--outline" disabled={busy || lines.some((item) => !item.product_id)} onClick={() => void getQuote()}><Search size={15}/> Get server quote</button><button type="button" className="admin-button admin-button--outline" disabled={busy || lines.some((item) => !item.product_id)} onClick={() => void save(true)}>Save draft</button><button className="admin-button" disabled={busy || !quote}><Check size={15}/>{busy ? 'Saving…' : 'Create pending order'}</button></div>
       <small className="admin-copy">Saving a draft or pending order does not reserve stock. Reservation happens after customer confirmation and every fulfilment owner accepts.</small>
-    </form>
+      <button type="button" className="admin-button admin-button--outline" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button>
+    </form>}
     <div className="admin-panel" style={{ marginTop: 18 }}><div className="admin-panel-heading"><div><p className="admin-kicker">Existing orders</p><h3>{count} manual orders</h3></div></div><label className="admin-search admin-table-tools__search"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order, customer or phone"/></label><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Source</th><th>Created by</th><th>Total</th><th>Status</th></tr></thead><tbody>{orders.map((o) => <tr key={o.id}><td><Link to={`/admin/manual-orders/${o.id}`}>{o.order_number}</Link></td><td>{o.customer_name}<small>{o.customer_phone}</small></td><td>{o.manual_channel}</td><td>{o.created_by?.full_name ?? o.created_by_id ?? '—'}</td><td>{money(o.total)}</td><td>{o.order_status} · {o.confirmation_status}</td></tr>)}</tbody></table></div></div>
     <div className="admin-panel" style={{ marginTop: 18 }}><div className="admin-panel-heading"><div><p className="admin-kicker">Saved drafts</p><h3>{drafts.length} drafts</h3></div></div>{drafts.map((draft) => <div key={draft.id} className="admin-action-row" style={{ justifyContent: 'space-between', padding: 10, borderBottom: '1px solid var(--admin-border,#d9dee7)' }}><span><strong>{draft.customer_name}</strong> · {draft.customer_phone} · {draft.channel} · Draft</span><button type="button" className="admin-button admin-button--outline" onClick={() => resumeDraft(draft)}>Resume draft</button></div>)}</div>
   </section>

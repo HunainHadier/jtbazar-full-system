@@ -1810,7 +1810,7 @@ button { font-family: var(--font-body); }
 .order-line-list__item { min-width: 0; }
 .order-line-list__product { display: grid; gap: 12px; min-width: 0; }
 .order-line-list__product-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
-.order-line-list__image { flex: 0 0 76px; width: 76px; height: 86px; object-fit: cover; border-radius: 10px; background: #f3f1eb; }
+.order-line-list__image { display: block; flex: 0 0 76px; width: 76px; height: 86px; object-fit: cover; border-radius: 10px; background: #f3f1eb; }
 .order-line-list__image--empty { display: grid; place-items: center; color: var(--muted); }
 .order-line-list__product-info { display: grid; justify-items: start; gap: 6px; min-width: 0; }
 .order-line-list__product-info > strong { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -2048,6 +2048,17 @@ button { font-family: var(--font-body); }
   .order-line-list li { flex-direction: column; }
   .order-line-list__actions { width: 100%; flex-direction: row; justify-content: space-between; align-items: center !important; }
 }
+
+/* Prevent long account values and controls from forcing the page wider than the viewport. */
+.account-dashboard,.account-dashboard>*{box-sizing:border-box;min-width:0;max-width:100%}
+.account-dashboard{overflow-x:clip}
+.account-dashboard .account-panel,.account-dashboard .customer-profile-panel,.account-dashboard .customer-password-panel,
+.account-dashboard .customer-profile-form,.account-dashboard .form-grid,.account-dashboard .form-field{min-width:0;max-width:100%}
+.account-dashboard .form-field input,.account-dashboard .form-field textarea,.account-dashboard .form-field select{box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+.account-dashboard .customer-profile-photo,.account-dashboard .customer-profile-form__footer{min-width:0;flex-wrap:wrap}
+.account-dashboard .customer-profile-photo__copy{min-width:0;overflow-wrap:anywhere}
+.account-dashboard .account-panel__heading{min-width:0;flex-wrap:wrap}
+.account-dashboard .admin-table-wrap,.account-dashboard .table-wrap{max-width:100%;overflow-x:auto}
 
 /* Seller application status: clear, calm review-progress card */
 .vendor-status--pending {

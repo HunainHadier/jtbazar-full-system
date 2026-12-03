@@ -124,6 +124,7 @@ export function PublicShopPage() {
     <div className="page-shell public-shop-page">
       <nav className="shop-breadcrumb" aria-label={t('Breadcrumb')}><Link to="/shop">{t('Marketplace')}</Link><span aria-hidden="true">/</span><span>{shop.shopName}</span></nav>
       <header className="shop-header-card shine-surface">
+        {shop.coverImageUrl && <img src={shop.coverImageUrl} alt={`${shop.shopName} cover`} className="mb-4 h-36 w-full rounded-xl object-cover sm:h-52" loading="lazy" />}
         <div className="shop-header-main">
           <span className="shop-avatar">{shop.shopImageUrl ? <img src={shop.shopImageUrl} alt={`${shop.shopName} shop`} /> : <Store size={32} />}</span>
           <div className="shop-header-copy">
@@ -136,6 +137,7 @@ export function PublicShopPage() {
               <p className="shop-description">{shop.description || t('This seller has not added a shop description yet.')}</p>
               {(shop.description?.length ?? 0) > 240 && <button type="button" className="shop-description-toggle" onClick={() => setDescriptionExpanded((value) => !value)} aria-expanded={descriptionExpanded}>{t(descriptionExpanded ? 'View less' : 'View more')}</button>}
             </div>
+            {shop.cuisineTypes?.length ? <p className="mt-2 text-sm text-muted">{t('Cuisine')}: {shop.cuisineTypes.map(t).join(', ')}</p> : null}
           </div>
         </div>
         <div className="shop-header-footer">

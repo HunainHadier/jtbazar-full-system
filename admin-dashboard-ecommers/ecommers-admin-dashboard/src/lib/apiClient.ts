@@ -1,6 +1,6 @@
 const DEFAULT_API_BASE_URL = 'http://localhost:4000/api/v1'
-const ACCESS_TOKEN_KEY = 'jtbazar_access_token'
-const REFRESH_TOKEN_KEY = 'jtbazar_refresh_token'
+const ACCESS_TOKEN_KEY = 'jtbazar_admin_access_token'
+const REFRESH_TOKEN_KEY = 'jtbazar_admin_refresh_token'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 export const API_BASE_URL = (configuredBaseUrl || DEFAULT_API_BASE_URL).replace(/\/$/, '')
@@ -40,6 +40,24 @@ function safeGet(key: string): string | null {
   }
 }
 
+function restoreLegacyAdminTokens(): { accessToken: string | null; refreshToken: string | null } {
+  try {
+    const accessToken = window.localStorage.getItem('jtbazar_access_token')
+    const refreshToken = window.localStorage.getItem('jtbazar_refresh_token')
+    if (!accessToken || !refreshToken) return { accessToken: null, refreshToken: null }
+    const segment = accessToken.split('.')[1]
+    if (!segment) return { accessToken: null, refreshToken: null }
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(segment.length / 4) * 4, '=')
+    const claims = JSON.parse(atob(normalized)) as { roles?: unknown }
+    if (!Array.isArray(claims.roles) || !claims.roles.includes('ADMIN')) return { accessToken: null, refreshToken: null }
+    window.localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
+    window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+    return { accessToken, refreshToken }
+  } catch {
+    return { accessToken: null, refreshToken: null }
+  }
+}
+
 function safeSet(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value)
@@ -56,8 +74,9 @@ function safeRemove(key: string): void {
   }
 }
 
-let accessTokenMemory = safeGet(ACCESS_TOKEN_KEY)
-let refreshTokenMemory = safeGet(REFRESH_TOKEN_KEY)
+const legacyAdminTokens = restoreLegacyAdminTokens()
+let accessTokenMemory = safeGet(ACCESS_TOKEN_KEY) ?? legacyAdminTokens.accessToken
+let refreshTokenMemory = safeGet(REFRESH_TOKEN_KEY) ?? legacyAdminTokens.refreshToken
 let refreshInFlight: Promise<SessionTokens> | null = null
 const accessTokenListeners = new Set<(accessToken: string | null) => void>()
 

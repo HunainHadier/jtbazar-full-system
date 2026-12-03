@@ -1,7 +1,6 @@
 import { apiGet, apiPost } from '../../lib/apiClient'
 import { requireCurrentUser } from '../../lib/authSession'
 import { publicFileUrl, removeUpload, uploadImage } from '../../lib/upload'
-import { isValidPakistaniMobile, normalizePakistaniMobile } from '../../utils/contactValidation'
 
 const BUCKET = 'customer-avatars'
 const MAX_BYTES = 5 * 1024 * 1024
@@ -35,7 +34,6 @@ export async function saveMyProfile(input: { fullName: string; phone: string; av
   const user = requireCurrentUser()
   const fullName = input.fullName.trim()
   const phone = input.phone.trim()
-  if (phone && !isValidPakistaniMobile(phone)) throw new Error('Enter exactly 03001234567 or +923001234567.')
   if (!fullName || fullName.length > 120) throw new Error('Enter a name of up to 120 characters.')
   if (phone.length > 30) throw new Error('Phone number must be 30 characters or fewer.')
 
@@ -53,7 +51,7 @@ export async function saveMyProfile(input: { fullName: string; phone: string; av
     }
     await apiPost('/account/profile', {
       fullName,
-      phone: phone ? normalizePakistaniMobile(phone) : null,
+      phone: phone || null,
       ...(avatarUrl ? { avatarUrl } : {}),
     })
     const oldPath = previousPath(current.profile.avatar_url, user.id)

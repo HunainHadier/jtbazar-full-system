@@ -24,15 +24,16 @@ export async function restoreVendorSession(): Promise<AuthSession | null> {
   return restoreSession(loadUser)
 }
 
-export async function applyVendorSession(tokens: SessionTokens): Promise<AuthSession> {
+export async function applyVendorSession(tokens: SessionTokens, signal?: AbortSignal): Promise<AuthSession> {
   storeSession(tokens)
-  const user = await loadUserFromToken(tokens.accessToken)
+  const user = await loadUserFromToken(tokens.accessToken, signal)
   return applyTokens(tokens, user)
 }
 
-async function loadUserFromToken(accessToken: string): Promise<AuthUser> {
+async function loadUserFromToken(accessToken: string, signal?: AbortSignal): Promise<AuthUser> {
   const response = await apiGet<{ user: BackendUser }>('/auth/me', {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal,
   })
   return makeUser(response.user)
 }
@@ -44,16 +45,29 @@ export interface GoogleBridgeResult {
 }
 
 export async function completeGoogleCallback(): Promise<GoogleBridgeResult> {
-  const tokens = await apiPost<SessionTokens & { mfaRequired: boolean; challengeToken: string | null }>(
-    '/auth/google/consume',
-    undefined,
-    { auth: false, retry: false },
-  )
-  const session = await applyVendorSession(tokens)
-  return {
-    session,
-    mfaRequired: tokens.mfaRequired === true,
-    challengeToken: tokens.challengeToken ?? null,
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 20_000)
+  try {
+    const tokens = await apiPost<SessionTokens & { mfaRequired: boolean; challengeToken: string | null }>(
+      '/auth/google/consume',
+      undefined,
+      { auth: false, retry: false, signal: controller.signal },
+    )
+    const session = await applyVendorSession(tokens, controller.signal)
+    return {
+      session,
+      mfaRequired: tokens.mfaRequired === true,
+      challengeToken: tokens.challengeToken ?? null,
+    }
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      clearSession()
+      signOutLocal()
+      throw new Error('Google sign-in timed out while connecting to JTBazar. Please try again.')
+    }
+    throw cause
+  } finally {
+    window.clearTimeout(timeout)
   }
 }
 

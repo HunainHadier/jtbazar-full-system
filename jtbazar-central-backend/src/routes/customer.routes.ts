@@ -312,6 +312,10 @@ const cartItemSchema = z.object({
   productId: z.string().uuid(),
   variantId: z.string().uuid().nullable().optional(),
   quantity: z.number().int().min(1).max(99),
+  foodConfiguration: z.object({
+    selections: z.array(z.object({ group_id: z.string().min(1).max(80), option_ids: z.array(z.string().min(1).max(80)).max(50) })).max(30).default([]),
+    special_instructions: z.string().max(500).optional(),
+  }).optional(),
 });
 
 const cartSchema = z.object({
@@ -415,7 +419,9 @@ const uploadSchema = z.object({
     bucket: z.enum(['customer-avatars', 'vendor-documents', 'complaint-evidence', 'driver-documents']),
     key: z.string().min(1).max(300),
     mimeType: z.string().max(80),
-    base64: z.string().min(1).max(7_000_000),
+    // 10 MB files become about 14 MB after base64 encoding; keep this aligned
+    // with the JSON body limit and the per-bucket decoded-byte limits below.
+    base64: z.string().min(1).max(14_000_000),
   }),
 });
 

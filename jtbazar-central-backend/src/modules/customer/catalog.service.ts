@@ -68,6 +68,8 @@ export interface PublicShopDto {
   shopLocationLabel: string | null;
   latitude: number | null;
   longitude: number | null;
+  coverImageUrl: string | null;
+  cuisineTypes: string[];
 }
 
 export interface ProductDto {
@@ -86,6 +88,7 @@ export interface ProductDto {
   foodMinimumQuantity?: number | null;
   foodProductType?: string | null;
   ingredients?: string[];
+  foodMetadata?: Record<string, unknown>;
   isDailyItem?: boolean;
   dailyStatus?: string;
   dailyAvailableOn?: string | null;
@@ -168,6 +171,7 @@ function mapShop(row: {
   shopLocationLabel: string | null;
   shopLat: unknown;
   shopLng: unknown;
+  foodProfile: unknown;
   _count?: { products: number };
 }): PublicShopDto {
   return {
@@ -181,6 +185,8 @@ function mapShop(row: {
     shopLocationLabel: row.shopLocationLabel,
     latitude: row.shopLat === null ? null : num(row.shopLat),
     longitude: row.shopLng === null ? null : num(row.shopLng),
+    coverImageUrl: row.foodProfile && typeof row.foodProfile === 'object' && !Array.isArray(row.foodProfile) && typeof (row.foodProfile as Record<string, unknown>).cover_image_url === 'string' ? String((row.foodProfile as Record<string, unknown>).cover_image_url) : null,
+    cuisineTypes: row.foodProfile && typeof row.foodProfile === 'object' && !Array.isArray(row.foodProfile) && Array.isArray((row.foodProfile as Record<string, unknown>).cuisine_types) ? ((row.foodProfile as Record<string, unknown>).cuisine_types as unknown[]).filter((value): value is string => typeof value === 'string') : [],
   };
 }
 
@@ -374,6 +380,7 @@ async function mapProducts(rows: Array<{
       foodMinimumQuantity: row.foodMinimumQuantity,
       foodProductType: row.foodProductType,
       ingredients,
+      foodMetadata,
       isDailyItem: row.isDailyItem,
       dailyStatus: row.dailyStatus.toLowerCase(),
       dailyAvailableOn: isoDate(row.dailyAvailableOn),

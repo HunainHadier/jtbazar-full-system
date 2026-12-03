@@ -358,6 +358,28 @@ describe('Admin seller, customer and case controls', () => {
     expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
   });
 
+  it('returns customer totals with the Central Backend customer list', async () => {
+    db.user.findMany.mockResolvedValueOnce([{
+      id: buyerId,
+      fullName: 'Test Customer',
+      email: 'customer@example.test',
+      phone: '03000000000',
+      status: 'ACTIVE',
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      ordersCustomer: [
+        { total: 1200, orderStatus: 'DELIVERED' },
+        { total: 500, orderStatus: 'CANCELLED' },
+      ],
+    }]);
+    db.user.count.mockResolvedValueOnce(1);
+    const response = await request(app)
+      .get('/api/v1/admin/customers?page=0&page_size=12')
+      .set('Authorization', token());
+    expect(response.status).toBe(200);
+    expect(response.body.items[0]).toMatchObject({ id: buyerId, order_count: 2, lifetime_value: 1200 });
+    expect(response.body.items[0]).not.toHaveProperty('orders_customer');
+  });
+
   it('calls the protected-account guard before suspending a seller', async () => {
     const response = await request(app)
       .patch(`/api/v1/admin/sellers/${sellerId}/review`)

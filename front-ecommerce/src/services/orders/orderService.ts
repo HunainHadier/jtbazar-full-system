@@ -42,6 +42,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<PlacedOrder> {
       product_id: item.product_id,
       variant_id: item.variant_id ?? null,
       quantity: item.quantity,
+      ...(item.food_configuration ? { food_configuration: item.food_configuration } : {}),
     })),
     ...(input.expectedLines?.length
       ? {
@@ -49,6 +50,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<PlacedOrder> {
             product_id: line.product_id,
             variant_id: line.variant_id ?? null,
             quantity: line.quantity,
+            ...(line.food_configuration ? { food_configuration: line.food_configuration } : {}),
             ...(line.unit_price != null ? { unit_price: line.unit_price } : {}),
           })),
         }
@@ -96,7 +98,10 @@ export async function getMyOrderByNumber(orderNumber: string): Promise<OrderReco
 
 export async function listOrderItems(orderId: string): Promise<OrderItemRecord[]> {
   const response = await apiGet<{ items: OrderItemRecord[] }>(`/orders/${encodeURIComponent(orderId)}/items`)
-  return response.items
+  return response.items.map((item) => ({
+    ...item,
+    product_image_url: publicFileUrl(item.product_image_url),
+  }))
 }
 
 // Order history needs items for up to 100 orders: the backend resolves all
@@ -107,7 +112,13 @@ export async function listOrderItemsForOrderIds(orderIds: string[]): Promise<Rec
   const response = await apiGet<{ items: Record<string, OrderItemRecord[]> }>(
     `/orders/items?${new URLSearchParams({ orderIds: uniqueIds.join(',') }).toString()}`,
   )
-  return response.items
+  return Object.fromEntries(Object.entries(response.items).map(([orderId, items]) => [
+    orderId,
+    items.map((item) => ({
+      ...item,
+      product_image_url: publicFileUrl(item.product_image_url),
+    })),
+  ]))
 }
 
 export async function listMyCases(): Promise<MarketplaceCaseRecord[]> {

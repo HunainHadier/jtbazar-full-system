@@ -3,6 +3,7 @@ export interface CartLine {
   quantity: number
   variantId?: string
   variantLabel?: string
+  foodConfiguration?: { selections: Array<{ group_id: string; option_ids: string[] }>; special_instructions?: string }
 }
 
 export interface EnrichedCartLine extends CartLine {

@@ -700,6 +700,7 @@ model Category {
   seoDescription String?  @db.VarChar(500)
   isComingSoon   Boolean  @default(false)
   isFoodCategory Boolean  @default(false)
+  businessScope  String   @default("ECOMMERCE") @db.VarChar(16)
   createdAt      DateTime @default(now()) @db.DateTime(6)
   updatedAt      DateTime @updatedAt @db.DateTime(6)
 
@@ -742,6 +743,7 @@ model SellerProfile {
   cnicBackPath                 String?      @db.VarChar(512)
   shopLocationText             String?      @db.VarChar(500)
   shopHours                    Json
+  foodProfile                  Json         @default("{}")
   businessType                 String       @default("individual_seller") @db.VarChar(40)
   allowPublishingWithoutReview Boolean      @default(false)
   commissionEnabled            Boolean      @default(true)
@@ -968,6 +970,8 @@ model CartItem {
   productId  String   @db.Char(36)
   variantId  String?  @db.Char(36)
   variantKey String   @default("") @db.VarChar(36)
+  foodConfiguration Json @default("{}")
+  configurationKey String @default("") @db.VarChar(500)
   quantity   Int      @default(1)
   createdAt  DateTime @default(now()) @db.DateTime(6)
   updatedAt  DateTime @updatedAt @db.DateTime(6)
@@ -976,8 +980,7 @@ model CartItem {
   product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
   variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
 
-  @@unique([userId, productId, variantId])
-  @@unique([userId, productId, variantKey])
+  @@unique([userId, productId, variantKey, configurationKey])
   @@index([userId, variantKey])
 }
 

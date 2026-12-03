@@ -293,12 +293,16 @@ function LegacyOrdersPage() {
                 {details.items.map((item, index) => {
                   const variant = item.variant_snapshot
                   const variantLabel = typeof variant === 'string' ? variant : variant && typeof variant === 'object' ? Object.values(variant).filter(Boolean).join(' / ') : ''
+                  const foodConfig = item.product_snapshot && typeof item.product_snapshot === 'object' ? (item.product_snapshot as Record<string, any>).food_configuration : null
+                  const foodChoices = foodConfig && Array.isArray(foodConfig.selections) ? foodConfig.selections.flatMap((group: any) => Array.isArray(group.options) ? group.options.map((option: any) => String(option.name ?? '')).filter(Boolean) : []) : []
                   return (
                     <div key={String(item.id ?? index)} className="flex flex-wrap items-start justify-between gap-3 p-3">
                       <div className="min-w-0">
                         <p className="text-[11px] font-semibold text-ink">{String(item.product_name_snapshot ?? 'Product')}</p>
                         <p className="mt-0.5 text-[9px] text-muted">SKU: {String(item.sku_snapshot ?? '—')}{variantLabel ? ` · ${variantLabel}` : ''}</p>
                         <p className="mt-0.5 text-[9px] text-muted">Quantity: {Number(item.quantity ?? 0)} × {formatPKR(Number(item.unit_price ?? 0))}</p>
+                        {foodChoices.length>0&&<p className="mt-1 text-[9px] text-muted">Food choices: {foodChoices.join(', ')}</p>}
+                        {foodConfig?.special_instructions&&<p className="mt-1 text-[9px] text-muted">Preparation instructions: {String(foodConfig.special_instructions)}</p>}
                       </div>
                       <p className="text-[11px] font-semibold text-forest">{formatPKR(Number(item.line_total ?? 0))}</p>
                     </div>

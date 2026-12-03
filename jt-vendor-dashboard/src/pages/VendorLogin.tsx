@@ -210,7 +210,7 @@ export function VendorLoginPage() {
             </h1>
             <p className="mt-2 text-[13px] leading-relaxed text-muted">
               {step === 'password'
-                ? 'Use the same JTBazar account you use for shopping on the main website. Only approved sellers can enter the Vendor Center; a six-digit email code keeps sign-in secure.'
+                ? 'If you created your JTBazar account with email and password, sign in below with those details. If you created it with Google, use Continue with Google. Only approved sellers can enter the Vendor Center.'
                 : 'Enter the six-digit code sent to your JTBazar email address to finish signing in securely.'}
             </p>
           </header>
@@ -219,6 +219,14 @@ export function VendorLoginPage() {
 
           {step === 'password' ? (
             <div className="grid gap-4">
+              <button type="button" disabled={busy} onClick={() => void submitGoogle()} className="flex h-12 items-center justify-center gap-2.5 rounded-xl border border-line bg-white px-4 text-[13px] font-semibold text-ink transition hover:bg-cream-50 disabled:opacity-50">
+                <GoogleIcon /> Continue with Google
+              </button>
+
+              <div className="flex items-center gap-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted" role="separator">
+                <span className="h-px flex-1 bg-line" /> or sign in with email <span className="h-px flex-1 bg-line" />
+              </div>
+
               <label className="grid gap-1.5">
                 <span className="flex items-center justify-between gap-2 text-[12px] font-semibold text-ink">
                   Email <span className="text-[10px] font-normal text-muted">Registered JTBazar account</span>
@@ -228,14 +236,6 @@ export function VendorLoginPage() {
                   <input className="h-full w-full min-w-0 bg-transparent text-sm outline-none" type="email" autoComplete="email" required value={email} onChange={event => { setEmail(event.target.value.trim()); setStatus('ready'); setMessage('') }} placeholder="you@example.com" />
                 </span>
               </label>
-
-              <button type="button" disabled={busy} onClick={() => void submitGoogle()} className="flex h-12 items-center justify-center gap-2.5 rounded-xl border border-line bg-white px-4 text-[13px] font-semibold text-ink transition hover:bg-cream-50 disabled:opacity-50">
-                <GoogleIcon /> Continue with Google
-              </button>
-
-              <div className="flex items-center gap-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted" role="separator">
-                <span className="h-px flex-1 bg-line" /> or use email + password <span className="h-px flex-1 bg-line" />
-              </div>
 
               <form className="grid gap-4" onSubmit={submitPassword}>
                 <label className="grid gap-1.5">

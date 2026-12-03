@@ -1,6 +1,6 @@
 const DEFAULT_API_BASE_URL = 'http://localhost:4000/api/v1'
-const ACCESS_TOKEN_KEY = 'jtbazar_access_token'
-const REFRESH_TOKEN_KEY = 'jtbazar_refresh_token'
+const ACCESS_TOKEN_KEY = 'jtbazar_customer_access_token'
+const REFRESH_TOKEN_KEY = 'jtbazar_customer_refresh_token'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 export const API_BASE_URL = (configuredBaseUrl || DEFAULT_API_BASE_URL).replace(/\/$/, '')

@@ -352,13 +352,46 @@ const genericListSchema = z.object({
 // Dashboard / finance / reports
 // ---------------------------------------------------------------------------
 
+function getRevenuePeriod(q: Record<string, any>) {
+  const period = String(q.period ?? 'mtd').toLowerCase();
+  const now = new Date();
+  let from: Date;
+  let periodLabel: string;
+
+  switch (period) {
+    case 'mtd':
+      from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      periodLabel = 'mtd';
+      break;
+    case 'last_30_days':
+      from = new Date(Date.now() - 30 * 86400000);
+      periodLabel = 'last 30 days';
+      break;
+    case 'ytd':
+      from = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+      periodLabel = 'ytd';
+      break;
+    case 'custom':
+      const days = Math.min(365, Math.max(1, Math.trunc(num(q.days, 30))));
+      from = new Date(Date.now() - days * 86400000);
+      periodLabel = `${days} days`;
+      break;
+    default:
+      from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      periodLabel = 'mtd';
+  }
+
+  return { from, periodLabel };
+}
+
 router.get(
   '/overview',
   asyncHandler(async (req, res) => {
     const q = query(req);
     const now = new Date();
+    const { from, periodLabel } = getRevenuePeriod(q);
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const [orders, products, customers, vendors, pendingVendors, pendingProducts, openCases, openTickets, lowStock, monthOrders, refunds, settlements] = await Promise.all([
+    const [orders, products, customers, vendors, pendingVendors, pendingProducts, openCases, openTickets, lowStock, monthOrders, refunds, settlements, activeCategories, publishedProducts, pendingOrders, openOrders, paidDeliveredOrders] = await Promise.all([
       prisma.order.count(),
       prisma.product.count(),
       prisma.user.count({ where: { roles: { some: { role: 'CUSTOMER' } } } }),
@@ -368,15 +401,25 @@ router.get(
       prisma.case.count({ where: { status: { in: [CaseStatus.OPEN, CaseStatus.SELLER_RESPONDED, CaseStatus.UNDER_REVIEW] } } }),
       prisma.supportTicket.count({ where: { status: { in: [SupportTicketStatus.OPEN, SupportTicketStatus.IN_PROGRESS] } } }),
       prisma.inventory.count({ where: { OR: [{ quantity: { lte: 5 } }] } }),
-      prisma.order.findMany({ where: { createdAt: { gte: monthStart } }, select: { total: true, subtotal: true, deliveryFee: true, discountAmount: true, orderStatus: true } }),
+      prisma.order.findMany({ where: { createdAt: { gte: from } }, select: { total: true, subtotal: true, deliveryFee: true, discountAmount: true, orderStatus: true } }),
       prisma.refundRecord.findMany({ where: { status: RefundStatus.PENDING }, select: { amount: true } }),
       prisma.settlementItem.findMany({ select: { payoutAmount: true, commissionAmount: true } }),
+      prisma.category.count({ where: { isActive: true } }),
+      prisma.product.count({ where: { publicationStatus: PublicationStatus.PUBLISHED, moderationStatus: ModerationStatus.APPROVED, vendorHidden: false } }),
+      prisma.order.count({ where: { orderStatus: { in: [OrderStatus.PENDING, OrderStatus.PENDING_CONFIRMATION] } } }),
+      prisma.order.count({ where: { orderStatus: { notIn: [OrderStatus.DELIVERED, OrderStatus.FAILED, OrderStatus.RETURNED, OrderStatus.CANCELLED, OrderStatus.PARTIALLY_CANCELLED] } } }),
+      prisma.order.findMany({ where: { orderStatus: OrderStatus.DELIVERED, paymentStatus: PaymentStatus.PAID, paymentMethod: { in: [PaymentMethod.BANK_TRANSFER, PaymentMethod.CARD] } }, select: { total: true } }),
     ]);
     const revenue = monthOrders.filter((order) => order.orderStatus !== OrderStatus.CANCELLED)
       .reduce((sum, order) => sum + num(order.total), 0);
     res.json({
       total_orders: orders,
       total_products: products,
+      published_products: publishedProducts,
+      active_categories: activeCategories,
+      pending_orders: pendingOrders,
+      open_orders: openOrders,
+      paid_delivered_value: paidDeliveredOrders.reduce((sum, row) => sum + num(row.total), 0),
       total_customers: customers,
       total_vendors: vendors,
       pending_vendor_approvals: pendingVendors,
@@ -384,7 +427,7 @@ router.get(
       open_cases: openCases,
       open_tickets: openTickets,
       low_stock_items: lowStock,
-      revenue_period: q.period ?? 'mtd',
+      revenue_period: periodLabel,
       revenue,
       pending_refunds: refunds.reduce((sum, row) => sum + num(row.amount), 0),
       vendor_payable: settlements.reduce((sum, row) => sum + num(row.payoutAmount), 0),
@@ -577,9 +620,8 @@ router.get(
     const search = contains(q.search);
     const where: Record<string, any> = {
       ...(search ? { OR: [{ name: search }, { slug: search }, { sku: search }] } : {}),
-      ...(q.seller_id ? { sellerId: q.seller_id } : {}),
+      ...(q.seller_id ? { sellerId: q.seller_id } : q.platform_only === 'true' || q.platform_only === true ? { sellerId: null } : q.platform_only === 'false' || q.platform_only === false ? { sellerId: { not: null } } : {}),
       ...(q.category_id ? { categoryId: q.category_id } : {}),
-      ...(q.platform_only === 'true' || q.platform_only === true ? { sellerId: null } : {}),
       ...(q.moderation_status ? { moderationStatus: upper(q.moderation_status) } : {}),
       ...(q.publication_status ? { publicationStatus: upper(q.publication_status) } : {}),
     };
@@ -1060,6 +1102,7 @@ router.post(
     is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
     seo_title: z.string().nullable().optional(), seo_description: z.string().nullable().optional(),
     is_coming_soon: z.boolean().optional(), is_food_category: z.boolean().optional(),
+    business_scope: z.enum(['FOOD', 'ECOMMERCE', 'BOTH']).optional(),
   }) }).passthrough()),
   asyncHandler(async (req, res) => {
     const b = body(req);
@@ -1070,7 +1113,8 @@ router.post(
         name: b.name, slug, parentId: b.parent_id ?? null, description: b.description ?? null,
         eyebrow: b.eyebrow ?? null, imageUrl: b.image_url ?? null, isActive: b.is_active ?? false,
         sortOrder: num(b.sort_order, 0), seoTitle: b.seo_title ?? null, seoDescription: b.seo_description ?? null,
-        isComingSoon: b.is_coming_soon ?? false, isFoodCategory: b.is_food_category ?? false,
+        isComingSoon: b.is_coming_soon ?? false, isFoodCategory: b.business_scope ? b.business_scope !== 'ECOMMERCE' : b.is_food_category ?? false,
+        businessScope: b.business_scope ?? (b.is_food_category ? 'FOOD' : 'ECOMMERCE'),
       } });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.INSERT, entity: 'Category', entityId: row.id, details: { name: row.name } } });
       return row;
@@ -1088,6 +1132,7 @@ router.patch(
     is_active: z.boolean().optional(), sort_order: z.coerce.number().int().optional(),
     seo_title: z.string().nullable().optional(), seo_description: z.string().nullable().optional(),
     is_coming_soon: z.boolean().optional(), is_food_category: z.boolean().optional(),
+    business_scope: z.enum(['FOOD', 'ECOMMERCE', 'BOTH']).optional(),
   }).passthrough() }).passthrough()),
   asyncHandler(async (req, res) => {
     const id = idParam(req);
@@ -1107,6 +1152,7 @@ router.patch(
         ...(b.seo_description !== undefined ? { seoDescription: b.seo_description } : {}),
         ...(b.is_coming_soon !== undefined ? { isComingSoon: b.is_coming_soon } : {}),
         ...(b.is_food_category !== undefined ? { isFoodCategory: b.is_food_category } : {}),
+        ...(b.business_scope !== undefined ? { businessScope: b.business_scope, isFoodCategory: b.business_scope !== 'ECOMMERCE' } : {}),
       } });
       await tx.auditLog.create({ data: { actorId: actor(req), action: AuditAction.UPDATE, entity: 'Category', entityId: id } });
       return row;
@@ -1253,7 +1299,7 @@ router.get('/promotions', validate(genericListSchema), asyncHandler(async (req, 
       ...(q.tab === 'vendor' ? { sellerId: { not: null } } : {}),
       ...(q.tab === 'platform' ? { sellerId: null } : {}),
     },
-    include: { seller: { select: { shopName: true } } },
+    include: { seller: { select: { shopName: true, ownerFullName: true, contactEmail: true, phone: true } } },
     orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
   }, q));
 }));
@@ -3103,18 +3149,29 @@ router.get('/drivers/:id/proof-url', asyncHandler(async (req, res) => {
 router.get('/customers', validate(genericListSchema), asyncHandler(async (req, res) => {
   const q = query(req);
   const search = contains(q.search);
-  res.json(await paged('user', {
+  const result = await paged('user', {
     where: {
       roles: { some: { role: 'CUSTOMER' as any } },
       ...(search ? { OR: [{ fullName: search }, { email: search }, { phone: search }] } : {}),
       ...(q.status && q.status !== 'all' ? { status: upper(q.status) as any } : {}),
     },
     select: {
-      id: true, fullName: true, email: true, phone: true, status: true, createdAt: true,
+      id: true, fullName: true, email: true, phone: true, avatarUrl: true, status: true,
+      suspensionReason: true, suspendedAt: true, suspendedById: true, createdAt: true, updatedAt: true,
       ordersCustomer: { select: { total: true, orderStatus: true } },
     },
     orderBy: { createdAt: 'desc' },
-  }, q));
+  }, q);
+  const items = (result.items as Array<Record<string, any>>).map((customer) => {
+    const orders = Array.isArray(customer.orders_customer) ? customer.orders_customer : [];
+    const completedValue = orders
+      .filter((order) => order.order_status !== OrderStatus.CANCELLED && order.order_status !== OrderStatus.FAILED)
+      .reduce((sum, order) => sum + num(order.total), 0);
+    const profile = { ...customer };
+    delete profile.orders_customer;
+    return { ...profile, order_count: orders.length, lifetime_value: completedValue };
+  });
+  res.json({ ...result, items });
 }));
 
 router.get('/customers/:id', asyncHandler(async (req, res) => {
@@ -3184,6 +3241,13 @@ router.get('/notifications', validate(genericListSchema), asyncHandler(async (re
     where: { userId: actor(req), audience: NotificationAudience.ADMIN },
     orderBy: { createdAt: 'desc' },
   }, q));
+}));
+
+router.get('/notifications/unread-count', asyncHandler(async (req, res) => {
+  const count = await prisma.notification.count({
+    where: { userId: actor(req), audience: NotificationAudience.ADMIN, readAt: null },
+  });
+  res.json({ count });
 }));
 
 router.patch('/notifications/:id/read', asyncHandler(async (req, res) => {

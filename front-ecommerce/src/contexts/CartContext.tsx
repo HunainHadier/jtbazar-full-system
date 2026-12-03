@@ -14,7 +14,7 @@ interface CartContextValue {
   itemCount: number
   message: string
   loading: boolean
-  add: (product: Product, quantity: number, variantId?: string, variantLabel?: string) => Promise<CartAddResult>
+  add: (product: Product, quantity: number, variantId?: string, variantLabel?: string, foodConfiguration?: CartLine['foodConfiguration']) => Promise<CartAddResult>
   setQuantity: (productId: string, variantId: string | undefined, quantity: number) => Promise<void>
   remove: (productId: string, variantId?: string) => Promise<void>
   clear: () => Promise<boolean>
@@ -25,12 +25,13 @@ const CART_MAX_LINES = 50
 function readGuestCart(): CartLine[] { try { const parsed: unknown = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]'); return Array.isArray(parsed) ? parsed.filter((item): item is CartLine => Boolean(item) && typeof item.productId === 'string' && Number.isFinite(item.quantity)).map((item) => ({ ...item, quantity: Math.max(1, Math.min(99, Math.floor(item.quantity))) })) : [] } catch { return [] } }
 const CartContext = createContext<CartContextValue | null>(null)
 
-type StoredCartLine = { productId: string; variantId: string | null; quantity: number; variantLabel?: string }
+type StoredCartLine = { productId: string; variantId: string | null; quantity: number; variantLabel?: string; foodConfiguration?: CartLine['foodConfiguration'] }
 type ServerCartLine = {
   productId: string
   variantId: string | null
   quantity: number
   variantLabel?: { label: string; value: string } | null
+  foodConfiguration?: CartLine['foodConfiguration']
 }
 
 async function fetchCartLines(): Promise<StoredCartLine[]> {
@@ -40,6 +41,7 @@ async function fetchCartLines(): Promise<StoredCartLine[]> {
     variantId: item.variantId ?? null,
     quantity: item.quantity,
     ...(item.variantLabel ? { variantLabel: item.variantLabel.value } : {}),
+    ...(item.foodConfiguration ? { foodConfiguration: item.foodConfiguration } : {}),
   }))
 }
 
@@ -49,6 +51,7 @@ async function replaceCartLines(items: StoredCartLine[]): Promise<void> {
       productId: item.productId,
       variantId: item.variantId ?? null,
       quantity: item.quantity,
+      foodConfiguration: item.foodConfiguration ?? { selections: [] },
     })),
   })
 }
@@ -78,6 +81,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       productId: row.productId,
       quantity: row.quantity,
       ...(row.variantId ? { variantId: row.variantId, ...(row.variantLabel ? { variantLabel: row.variantLabel } : {}) } : {}),
+      ...(row.foodConfiguration ? { foodConfiguration: row.foodConfiguration } : {}),
     }))
   }, [])
 
@@ -118,6 +122,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
             productId: row.productId,
             variantId: row.variantId,
             quantity: Math.max(1, Math.min(max || row.quantity, row.quantity)),
+            ...(row.foodConfiguration ? { foodConfiguration: row.foodConfiguration } : {}),
           })
         }
         for (const line of guestLines) {
@@ -131,6 +136,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
             productId: line.productId,
             variantId: line.variantId ?? null,
             quantity: Math.min(max, (current?.quantity ?? 0) + line.quantity),
+            ...(line.foodConfiguration ? { foodConfiguration: line.foodConfiguration } : {}),
           })
         }
         await replaceCartLines([...merged.values()])
@@ -139,6 +145,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
           productId: row.productId,
           quantity: row.quantity,
           ...(row.variantId ? { variantId: row.variantId, ...(guestLabels.has(row.productId + ':' + row.variantId) ? { variantLabel: guestLabels.get(row.productId + ':' + row.variantId) } : {}) } : {}),
+          ...(row.foodConfiguration ? { foodConfiguration: row.foodConfiguration } : {}),
         }))
         if (!active) return
         setLines(saved)
@@ -157,7 +164,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => { if (!user && !authLoading) { if (skipGuestPersistRef.current) { skipGuestPersistRef.current = false; return } guestLinesRef.current = lines; try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(lines)) } catch { /* guest storage is optional */ } } }, [lines, user, authLoading])
 
-  const add = useCallback<CartContextValue['add']>(async (product, requested, variantId, variantLabel) => {
+  const add = useCallback<CartContextValue['add']>(async (product, requested, variantId, variantLabel, foodConfiguration) => {
     if (authLoading) {
       const message = 'Please wait while your account is checked.'
       setMessage(message)
@@ -195,12 +202,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const maxStock = getCartLineMaxQuantity(currentProduct, stockLine)
     if (maxStock < 1) { const message = 'This option is out of stock.'; setMessage(message); return { ok: false, message } }
     const quantity = Math.max(1, Math.min(maxStock, Math.floor(requested) || 1))
-    const newLine: CartLine = { productId: product.id, quantity, ...(variantId ? { variantId } : {}), ...(variantLabel ? { variantLabel } : {}) }
+    const newLine: CartLine = { productId: product.id, quantity, ...(variantId ? { variantId } : {}), ...(variantLabel ? { variantLabel } : {}), ...(foodConfiguration ? { foodConfiguration } : {}) }
 
     if (!user) {
       const current = guestLinesRef.current
       const existing = current.find((line) => line.productId === product.id && line.variantId === variantId)
       if (existing) {
+        if (foodConfiguration) {
+          const next = current.map((line) => line === existing ? { ...line, foodConfiguration } : line)
+          guestLinesRef.current = next
+          setLines(next)
+          setMessage(`${product.name} choices updated in your temporary cart.`)
+          return { ok: true }
+        }
         setMessage('This item is already in your cart. Manage its quantity on the Cart page.')
         return { ok: true }
       }
@@ -226,12 +240,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setMessage(message)
         return { ok: false, message }
       }
-      const savedQuantity = Math.min(maxStock, (previous?.quantity ?? 0) + quantity)
+      const savedQuantity = Math.min(maxStock, foodConfiguration && previous ? previous.quantity : (previous?.quantity ?? 0) + quantity)
       currentLines.set(key, {
         productId: product.id,
         variantId: variantId ?? null,
         quantity: savedQuantity,
         ...(previous?.variantLabel ? { variantLabel: previous.variantLabel } : {}),
+        ...(foodConfiguration ? { foodConfiguration } : {}),
       })
       await replaceCartLines([...currentLines.values()])
       setLines((current) => {

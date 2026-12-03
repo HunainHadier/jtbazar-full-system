@@ -29,17 +29,54 @@ import {
 } from '../../lib/adminClient'
 import { API_ORIGIN, ApiRequestError, apiDelete, apiGet, apiPatch, apiPost } from '../../lib/apiClient'
 import { compressImageForUpload } from '../../utils/compressImage'
-import { isMissingRpcError, reconciledRpcsEnabled } from '../../utils/reconciledRpcs'
+
 import type { Database, Json } from '../../types/database'
 
-export type AdminSummary = Database['public']['Functions']['admin_dashboard_summary']['Returns'][number]
+export type AdminSummary = {
+  total_products: number
+  published_products: number
+  active_categories: number
+  pending_orders: number
+  open_orders: number
+  paid_delivered_value: number
+  total_orders?: number
+  total_customers?: number
+  total_vendors?: number
+  pending_vendor_approvals?: number
+  pending_vendor_products?: number
+  open_cases?: number
+  open_tickets?: number
+  low_stock_items?: number
+  revenue_period?: string
+  revenue?: number
+  pending_refunds?: number
+  vendor_payable?: number
+  commission_earned?: number
+}
 export type AdminProduct = Database['public']['Tables']['products']['Row'] & { category: { name: string } | null; inventory: number; image_url: string | null; seller_name: string | null }
-export type AdminCategory = Database['public']['Tables']['categories']['Row']
+export type AdminCategory = Database['public']['Tables']['categories']['Row'] & {
+  business_scope?: 'FOOD' | 'ECOMMERCE' | 'BOTH'
+  parent?: { name: string } | null
+}
 export type AdminOrder = Database['public']['Tables']['orders']['Row']
 export type AdminOrderVendor = { id: string; shop_name: string }
 export type AdminOrderItem = Database['public']['Tables']['order_items']['Row']
 export type AdminInventory = Database['public']['Tables']['product_inventory']['Row'] & { product_name: string; variant_name: string | null }
-export type AdminCustomer = Database['public']['Functions']['admin_customer_summary']['Returns'][number]
+export type AdminCustomer = {
+  id: string
+  full_name: string | null
+  phone: string | null
+  avatar_url: string | null
+  email: string | null
+  order_count: number
+  lifetime_value: number
+  status: string
+  suspension_reason: string | null
+  suspended_at: string | null
+  suspended_by_id: string | null
+  created_at: string
+  updated_at: string
+}
 export type AdminAccountSuspension = Database['public']['Functions']['admin_account_suspensions']['Returns'][number]
 export type AdminVariant = Database['public']['Tables']['product_variants']['Row']
 export type AdminSeller = Database['public']['Tables']['seller_profiles']['Row'] & { commission_enabled: boolean }
@@ -340,10 +377,8 @@ async function getCentralProductImages(productId: string): Promise<CentralRow[]>
   return media.filter((row: CentralRow) => String(row.kind ?? 'IMAGE').toUpperCase() === 'IMAGE').map((row: CentralRow) => mapProductMedia(row, productId))
 }
 
-export async function getAdminSummary() {
-  const { data, error } = await getAdminClient().rpc('admin_dashboard_summary')
-  assertError(error)
-  return data?.[0] ?? null
+export async function getAdminSummary(): Promise<AdminSummary> {
+  return apiGet<AdminSummary>('/admin/overview')
 }
 
 export async function listAdminProducts(search = ''): Promise<AdminProduct[]> {
@@ -383,10 +418,10 @@ export async function listAdminVendorDirectoryPage(search = '', page = 0, pageSi
   return { items: (data ?? []) as AdminVendorDirectoryRow[], count: Number(countResult.data ?? 0) }
 }
 
-export async function listAdminProductsPage(search = '', page = 0, pageSize = 12, sellerId: string | null = null, moderationStatus: string | null = null, platformOnly = false, categoryId: string | null = null): Promise<{ items: AdminProduct[]; count: number }> {
+export async function listAdminProductsPage(search = '', page = 0, pageSize = 12, sellerId: string | null = null, moderationStatus: string | null = null, platformOnly: boolean | 'all' = 'all', categoryId: string | null = null): Promise<{ items: AdminProduct[]; count: number }> {
   const result = await apiGet<ApiPaged<CentralRow>>(`/admin/products${adminQuery({
     search: search.trim(), seller_id: sellerId, moderation_status: moderationStatus,
-    platform_only: platformOnly, category_id: categoryId, page, page_size: pageSize,
+    platform_only: platformOnly === 'all' ? undefined : platformOnly, category_id: categoryId, page, page_size: pageSize,
   })}`)
   return {
     items: (result.items ?? []).map(mapAdminProduct),
@@ -398,7 +433,7 @@ export async function listAdminCategories(): Promise<AdminCategory[]> {
   return (await listAllAdminPages<CentralRow>('/admin/categories')) as AdminCategory[]
 }
 
-export async function saveCategory(input: Database['public']['Tables']['categories']['Insert'], id?: string) {
+export async function saveCategory(input: Database['public']['Tables']['categories']['Insert'] & { business_scope?: 'FOOD' | 'ECOMMERCE' | 'BOTH' }, id?: string) {
   return id
     ? await apiPatch<CentralRow>(`/admin/categories/${id}`, input)
     : await apiPost<CentralRow>('/admin/categories', input)
@@ -492,7 +527,7 @@ export async function updateProductStatus(id: string, publication_status: Databa
 }
 
 export async function moderateProduct(id: string, status: Database['public']['Tables']['products']['Row']['moderation_status'], reason?: string) {
-  await apiPatch(`/admin/products/${id}/moderation`, { moderation_status: status, reason: reason ?? null })
+  await apiPatch(`/admin/products/${id}/moderation`, { moderation_status: status, ...(reason === undefined ? {} : { reason }) })
 }
 
 export async function listAdminProductDeletionRequests(): Promise<AdminProductDeletionRequest[]> {
@@ -630,39 +665,32 @@ export async function uploadAdditionalProductImage(productId: string, file: File
 
 /** The shell only needs a recent preview; the badge shows 25+ when this fills. */
 export async function listAdminNotifications(): Promise<AdminNotification[]> {
-  const client = getAdminClient()
-  const user = (await client.auth.getUser()).data.user
-  if (!user) return []
-  const { data, error } = await client.from('notifications').select('id, user_id, kind, title, body, related_order_id, read_at, created_at').eq('user_id', user.id).order('created_at', { ascending: false }).limit(25)
-  assertError(error)
-  return (data ?? []) as AdminNotification[]
+  const response = await apiGet<{ items: CentralRow[] }>('/admin/notifications?page=0&page_size=25')
+  return (response.items ?? []).map((row) => ({
+    id: String(row.id),
+    user_id: String(row.user_id ?? row.userId ?? ''),
+    kind: row.kind ?? 'order',
+    title: String(row.title ?? ''),
+    body: String(row.body ?? ''),
+    related_order_id: row.related_order_id ?? row.relatedOrderId ?? null,
+    read_at: row.read_at ?? row.readAt ?? null,
+    created_at: String(row.created_at ?? row.createdAt ?? ''),
+  })) as AdminNotification[]
 }
 
 export async function countAdminUnreadNotifications(fallbackCount: number): Promise<number> {
-  if (!reconciledRpcsEnabled()) return fallbackCount
-  const { data, error } = await (getAdminClient() as any).rpc('admin_unread_notification_count')
-  if (error) {
-    if (isMissingRpcError(error)) return fallbackCount
-    throw error
-  }
-  const count = Number(data ?? fallbackCount)
+  void fallbackCount
+  const result = await apiGet<{ count: number }>('/admin/notifications/unread-count')
+  const count = Number(result.count)
   return Number.isFinite(count) && count >= 0 ? count : fallbackCount
 }
 
 export async function markAdminNotificationRead(id: string) {
-  const client = getAdminClient()
-  const user = (await client.auth.getUser()).data.user
-  if (!user) throw new Error('Sign in is required to update notifications.')
-  const { error } = await client.from('notifications').update({ read_at: new Date().toISOString() }).eq('id', id).eq('user_id', user.id)
-  assertError(error)
+  await apiPatch(`/admin/notifications/${encodeURIComponent(id)}/read`)
 }
 
 export async function markAllAdminNotificationsRead() {
-  const client = getAdminClient()
-  const user = (await client.auth.getUser()).data.user
-  if (!user) throw new Error('Sign in is required to update notifications.')
-  const { error } = await client.from('notifications').update({ read_at: new Date().toISOString() }).eq('user_id', user.id).is('read_at', null)
-  assertError(error)
+  await apiPost('/admin/notifications/read-all')
 }
 
 export async function listAdminOrderVendors(): Promise<AdminOrderVendor[]> {
@@ -1005,9 +1033,27 @@ export async function saveAdminProductInventory(productId: string, variantId: st
 }
 
 export async function listAdminCustomers(): Promise<AdminCustomer[]> {
-  const { data, error } = await getAdminClient().rpc('admin_customer_summary')
-  assertError(error)
-  return (data ?? []) as AdminCustomer[]
+  const pageSize = 100
+  const customers: AdminCustomer[] = []
+  let page = 0
+  let count = 0
+  do {
+    const result = await apiGet<ApiPaged<CentralRow>>(`/admin/customers${adminQuery({ page, page_size: pageSize })}`)
+    customers.push(...(result.items ?? []) as AdminCustomer[])
+    count = Number(result.count ?? customers.length)
+    page += 1
+  } while (customers.length < count)
+  return customers
+}
+
+export async function getAdminCustomerDetail(customerId: string): Promise<CentralRow | null> {
+  if (!customerId.trim()) throw new Error('A customer ID is required.');
+  try {
+    return await apiGet<CentralRow>(`/admin/customers/${encodeURIComponent(customerId)}`);
+  } catch (cause) {
+    if (cause instanceof ApiRequestError && cause.status === 404) return null;
+    throw cause;
+  }
 }
 
 export async function listAdminPushRecipients(): Promise<AdminCustomer[]> {
@@ -1023,12 +1069,11 @@ export async function listAdminAccountSuspensions(): Promise<AdminAccountSuspens
 }
 
 export async function setAdminAccountSuspension(userId: string, action: 'suspend' | 'restore', reason?: string) {
-  const { data, error } = await getAdminClient().functions.invoke('admin-account-suspension', { body: { user_id: userId, action, reason } })
-  if (error) {
-    const message = typeof data === 'object' && data && 'error' in data ? String(data.error) : error.message
-    throw new Error(message || 'Account status could not be changed.')
-  }
-  return data as { ok: boolean; user_id: string; suspended: boolean; email_sent?: boolean }
+  await apiPatch(`/admin/customers/${encodeURIComponent(userId)}/suspension`, {
+    suspended: action === 'suspend',
+    ...(action === 'suspend' && reason ? { reason } : {}),
+  })
+  return { ok: true, user_id: userId, suspended: action === 'suspend' }
 }
 
 function mapAdminStoreSettings(rows: Array<{ key: string; value: unknown; updated_at?: string }>): AdminStoreSettings {
@@ -1355,38 +1400,35 @@ export async function updateAdminSupportTicket(item: AdminSupportInboxTicket, st
 }
 
 export async function listAdminHeroes(): Promise<AdminHero[]> {
-  const { data, error } = await getAdminClient().from('homepage_heroes').select('*').order('created_at', { ascending: false }).limit(100)
-  assertError(error)
-  return (data ?? []) as AdminHero[]
+  return (await listAllAdminPages<AdminHero>('/admin/heroes')).sort((a, b) => a.display_order - b.display_order)
 }
 
 export async function saveAdminHero(input: Database['public']['Tables']['homepage_heroes']['Insert'], id?: string) {
-  const client = getAdminClient()
-  const result = id
-    ? await client.from('homepage_heroes').update(input).eq('id', id).select().single()
-    : await client.from('homepage_heroes').insert(input).select().single()
-  assertError(result.error)
-  return result.data
+  return id
+    ? apiPatch<AdminHero>(`/admin/heroes/${encodeURIComponent(id)}`, input)
+    : apiPost<AdminHero>('/admin/heroes', input)
 }
 
 export async function deleteAdminHero(id: string) {
-  const { error } = await getAdminClient().from('homepage_heroes').delete().eq('id', id)
-  assertError(error)
+  await apiDelete(`/admin/heroes/${encodeURIComponent(id)}`)
 }
 
 export async function listAdminPromotions(): Promise<AdminPromotion[]> {
-  const { data, error } = await getAdminClient().from('promotions').select('*').order('created_at', { ascending: false }).limit(100)
-  assertError(error)
-  return (data ?? []) as AdminPromotion[]
+  return (await listAllAdminPages<CentralRow>('/admin/promotions')).map(mapAdminPromotion)
 }
 
 export async function saveAdminPromotion(input: Database['public']['Tables']['promotions']['Insert'] & { linked_campaign_id?: string | null }, id?: string) {
-  const client = getAdminClient()
-  const result = id
-    ? await client.from('promotions').update(input).eq('id', id).select().single()
-    : await client.from('promotions').insert(input).select().single()
-  assertError(result.error)
-  return result.data
+  const { banner_image_urls, ...fields } = input as typeof input & { banner_image_urls?: string[] }
+  const payload = { ...fields, ...(banner_image_urls !== undefined ? { banner_images: banner_image_urls } : {}) }
+  return id
+    ? apiPatch<CentralRow>(`/admin/promotions/${encodeURIComponent(id)}`, payload).then(mapAdminPromotion)
+    : apiPost<CentralRow>('/admin/promotions', payload).then(mapAdminPromotion)
+}
+
+function mapAdminPromotion(row: CentralRow): AdminPromotion {
+  const images = Array.isArray(row.banner_images) ? row.banner_images.filter((value): value is string => typeof value === 'string')
+    : Array.isArray(row.banner_image_urls) ? row.banner_image_urls.filter((value: unknown): value is string => typeof value === 'string') : []
+  return { ...row, banner_image_url: row.banner_image_url ?? images[0] ?? null, banner_image_urls: images } as AdminPromotion
 }
 
 /**
@@ -1396,26 +1438,14 @@ export async function saveAdminPromotion(input: Database['public']['Tables']['pr
  * stay exactly as the vendor submitted them.
  */
 export async function reviewAdminPromotion(id: string, status: 'approved' | 'rejected', rejectionReason = '') {
-  const client = getAdminClient()
-  const { data: authData, error: authError } = await client.auth.getUser()
-  if (authError) throw new Error(authError.message)
-  const adminId = authData.user?.id
-  if (!adminId) throw new Error('Administrator sign-in is required to review a campaign.')
-
-  const patch = {
+  return apiPost<AdminPromotion>(`/admin/promotions/${encodeURIComponent(id)}/review`, {
     status,
-    reviewed_by: adminId,
-    reviewed_at: new Date().toISOString(),
-    rejection_reason: status === 'rejected' ? rejectionReason.trim() || null : null,
-  }
-  const result = await (client as any).from('promotions').update(patch).eq('id', id).select('*').single()
-  assertError(result.error)
-  return result.data as AdminPromotion
+    ...(status === 'rejected' ? { rejection_reason: rejectionReason.trim() } : {}),
+  })
 }
 
 export async function deleteAdminPromotion(id: string) {
-  const { error } = await getAdminClient().from('promotions').delete().eq('id', id)
-  assertError(error)
+  await apiDelete(`/admin/promotions/${encodeURIComponent(id)}`)
 }
 
 export async function uploadPublicMedia(file: File, folder = "categories"): Promise<string> {
@@ -1431,6 +1461,10 @@ export async function uploadPublicMedia(file: File, folder = "categories"): Prom
     owner_type: 'admin',
   })
   return uploaded.url.startsWith('/') ? `${API_ORIGIN}${uploaded.url}` : uploaded.url
+}
+
+export function isCentralMediaUrl(value: string): boolean {
+  return value.startsWith(`${API_ORIGIN}/files/`) || value.startsWith('/files/')
 }
 
 
@@ -1457,10 +1491,8 @@ export async function setAdminVendorCommissionEnabled(id: string, enabled: boole
 }
 
 export async function setAdminVendorProductPublishingPermission(id: string, enabled: boolean): Promise<AdminSeller> {
-  const { data, error } = await getAdminClient().rpc<AdminSeller>('admin_set_vendor_product_publishing_permission', { p_seller_id: id, p_enabled: enabled })
-  assertError(error)
-  if (!data) throw new Error('Vendor publishing permission could not be updated.')
-  return data
+  const saved = await apiPatch<CentralRow>(`/admin/sellers/${encodeURIComponent(id)}/publishing`, { enabled })
+  return { ...saved, status: lowerEnum(saved.status), allow_product_publishing_without_review: Boolean(saved.allow_publishing_without_review ?? saved.allow_product_publishing_without_review) } as unknown as AdminSeller
 }
 
 
@@ -1590,6 +1622,8 @@ export async function listSellerApplicationsPage(status = 'all', search = '', pa
   return {
     items: (result.items ?? []).map((row) => ({
       ...row,
+      status: String(row.status ?? '').toLowerCase(),
+      allow_product_publishing_without_review: Boolean(row.allow_publishing_without_review ?? row.allow_product_publishing_without_review),
       contact_email: row.contact_email ?? row.user?.email ?? null,
       phone: row.phone ?? row.user?.phone ?? null,
       owner_full_name: row.owner_full_name ?? row.user?.full_name ?? null,
@@ -1600,42 +1634,23 @@ export async function listSellerApplicationsPage(status = 'all', search = '', pa
 }
 
 export async function listAdminHeroesPage(search = '', page = 0, pageSize = ADMIN_PAGE_SIZE): Promise<AdminPageResult<AdminHero>> {
-  let query = getAdminClient().from('homepage_heroes').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(page * pageSize, page * pageSize + pageSize - 1)
-  if (search.trim()) query = query.or(`title.ilike.%${search.trim()}%,subtitle.ilike.%${search.trim()}%`)
-  const { data, error, count } = await query
-  assertError(error)
-  return { items: (data ?? []) as AdminHero[], count: count ?? 0 }
+  const result = await apiGet<ApiPaged<AdminHero>>(`/admin/heroes${adminQuery({ search: search.trim() || null, page, page_size: pageSize })}`)
+  return { items: result.items ?? [], count: Number(result.count ?? 0) }
 }
 
 export async function listAdminPromotionsPage(search = '', page = 0, pageSize = ADMIN_PAGE_SIZE, vendorOnly = false): Promise<AdminPageResult<AdminPromotion>> {
-  const client = getAdminClient() as any
-  let query = client.from('promotions').select('*', { count: 'exact' })
-    .eq('is_platform_wide', !vendorOnly)
-    .order('created_at', { ascending: false })
-    .range(page * pageSize, page * pageSize + pageSize - 1)
-  if (search.trim()) query = query.or(`title.ilike.%${search.trim()}%,coupon_code.ilike.%${search.trim()}%`)
-  const { data, error, count } = await query
-  assertError(error)
-  const rows = (data ?? []) as AdminPromotion[]
-  if (!vendorOnly || rows.length === 0) return { items: rows, count: count ?? 0 }
-  const sellerIds = [...new Set(rows.map((row) => row.seller_id).filter(Boolean))] as string[]
-  const { data: sellers, error: sellerError } = sellerIds.length
-    ? await client.from('seller_profiles').select('id,shop_name,owner_full_name,contact_email,phone').in('id', sellerIds)
-    : { data: [], error: null }
-  assertError(sellerError)
-  const sellerMap = new Map((sellers ?? []).map((seller: any) => [seller.id, seller]))
+  const result = await apiGet<ApiPaged<CentralRow>>(`/admin/promotions${adminQuery({
+    search: search.trim() || null, tab: vendorOnly ? 'vendor' : 'platform', page, page_size: pageSize,
+  })}`)
   return {
-    items: rows.map((row) => {
-      const seller = sellerMap.get(row.seller_id ?? '') as any
-      return {
-        ...row,
-        vendor_shop_name: seller?.shop_name ?? 'Vendor shop unavailable',
-        vendor_owner_name: seller?.owner_full_name ?? null,
-        vendor_email: seller?.contact_email ?? null,
-        vendor_phone: seller?.phone ?? null,
-      }
-    }),
-    count: count ?? 0,
+    items: (result.items ?? []).map((row) => mapAdminPromotion({
+      ...row,
+      vendor_shop_name: row.seller?.shop_name ?? null,
+      vendor_owner_name: row.seller?.owner_full_name ?? null,
+      vendor_email: row.seller?.contact_email ?? null,
+      vendor_phone: row.seller?.phone ?? null,
+    })),
+    count: Number(result.count ?? 0),
   }
 }
 

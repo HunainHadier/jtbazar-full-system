@@ -84,6 +84,10 @@ const checkoutLineSchema = z.object({
   product_id: z.string().uuid(),
   variant_id: z.string().uuid().nullable().optional(),
   quantity: z.number().int().min(1).max(99),
+  food_configuration: z.object({
+    selections: z.array(z.object({ group_id: z.string().min(1).max(80), option_ids: z.array(z.string().min(1).max(80)).max(50) })).max(30).default([]),
+    special_instructions: z.string().max(500).optional(),
+  }).optional(),
 });
 
 const placeOrderSchema = z.object({

@@ -14,6 +14,7 @@ export interface CheckoutLineInput {
   product_id: string
   variant_id: string | null
   quantity: number
+  food_configuration?: { selections: Array<{ group_id: string; option_ids: string[] }>; special_instructions?: string }
 }
 
 export interface CheckoutExpectedLine extends CheckoutLineInput {

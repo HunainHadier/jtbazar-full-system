@@ -9,6 +9,7 @@ import { OverviewPage } from './pages/Overview'
 import { OrdersPage } from './pages/Orders'
 import { MenuPage } from './pages/Menu'
 import { PromotionsPage } from './pages/Promotions'
+import { VendorBannerRequests } from './pages/VendorBannerRequests'
 import { ReviewsPage } from './pages/Reviews'
 import { InventoryPage } from './pages/Inventory'
 import { GuidePage } from './pages/Guide'
@@ -53,6 +54,7 @@ function VendorAccessRoute() {
             <Route path="products" element={['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase()) ? <Navigate to="/menu" replace /> : <MenuPage />} />
             <Route path="menu" element={['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(String(seller?.business_type ?? '').toLowerCase()) ? <MenuPage foodMode /> : <Navigate to="/products" replace />} />
             <Route path="promotions" element={<PromotionsPage />} />
+            <Route path="banner-requests" element={<VendorBannerRequests />} />
             <Route path="reviews" element={<ReviewsPage />} />
             <Route path="inventory" element={<InventoryPage />} />
             <Route path="guide" element={<GuidePage />} />

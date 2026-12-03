@@ -526,6 +526,14 @@ export async function convertManualOrderDraftRest(id: string, body: AnyRow): Pro
   return normalize(await apiPost(`/admin/manual-orders/drafts/${id}/convert`, body)) as AnyRow
 }
 
+export async function reserveManualOrderRest(id: string): Promise<AnyRow> {
+  return normalize(await apiPost(`/admin/manual-orders/${id}/reserve`)) as AnyRow
+}
+
+export async function discardManualOrderDraftRest(id: string): Promise<AnyRow> {
+  return normalize(await apiPost(`/admin/manual-orders/drafts/${id}/discard`)) as AnyRow
+}
+
 export async function quoteManualOrderRest(body: AnyRow): Promise<AnyRow> {
   return normalize(await apiPost('/admin/manual-orders/quote', body)) as AnyRow
 }

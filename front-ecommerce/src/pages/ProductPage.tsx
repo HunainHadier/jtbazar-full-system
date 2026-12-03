@@ -65,6 +65,8 @@ export function ProductPage() {
   }, [status, slug, product?.id, ensureProductBySlug])
   const [quantity, setQuantity] = useState(product?.foodMinimumQuantity ?? 1)
   const [variantId, setVariantId] = useState('')
+  const [foodSelections, setFoodSelections] = useState<Record<string, string[]>>({})
+  const [foodInstructions, setFoodInstructions] = useState('')
   const [variantImageActivated, setVariantImageActivated] = useState(false)
   const [imageIndex, setImageIndex] = useState(0)
   const [imageFailed, setImageFailed] = useState(false)
@@ -107,11 +109,22 @@ export function ProductPage() {
   useEffect(() => {
     setQuantity(product?.foodMinimumQuantity ?? 1)
     setVariantId('')
+    setFoodSelections({})
+    setFoodInstructions('')
     setVariantImageActivated(false)
     setImageIndex(0)
     setImageFailed(false)
     addLock.current = false
   }, [product?.id])
+
+  useEffect(() => {
+    if (!product) return
+    const existingLine = lines.find((line) => line.productId === product.id && line.variantId === (variantId || undefined))
+    if (!existingLine) return
+    setQuantity(existingLine.quantity)
+    setFoodSelections(Object.fromEntries((existingLine.foodConfiguration?.selections ?? []).map((selection) => [selection.group_id, selection.option_ids])))
+    setFoodInstructions(existingLine.foodConfiguration?.special_instructions ?? '')
+  }, [product?.id, variantId, lines])
 
   const isSearchIndexableProduct = Boolean(product &&
     !['kinza-test-27deb9', 'testinf-prodict'].includes(product.slug) &&
@@ -159,6 +172,13 @@ export function ProductPage() {
   const sellerShop = shops.find((shop) => shop.slug === product.sellerSlug)
   const foodCategory = isFoodAvailabilityCategory(product.categoryId, categories)
   const selectedVariant = product.variants.find((variant) => variant.id === variantId)
+  const foodGroups = Array.isArray(product.foodMetadata?.customization_groups) ? product.foodMetadata!.customization_groups as Array<Record<string, any>> : []
+  const activeFoodGroups = foodGroups.filter((group) => group.enabled !== false)
+  const missingRequiredFoodGroup = activeFoodGroups.some((group) => (group.required || Number(group.min_selections ?? 0) > 0) && (foodSelections[String(group.id)]?.length ?? 0) < Math.max(Number(group.min_selections ?? 0), group.required ? 1 : 0))
+  const foodExtra = activeFoodGroups.reduce((sum, group) => sum + (foodSelections[String(group.id)] ?? []).reduce((subtotal, id) => {
+    const options = Array.isArray(group.options) ? group.options as Array<Record<string, any>> : []
+    return subtotal + (Number(options.find((option) => option.id === id)?.price) || 0)
+  }, 0), 0)
   // Keep the main product image as the initial gallery image. Only switch to a variant image after the customer selects a variant.
   const images = variantImageActivated && selectedVariant?.imageUrl
     ? [selectedVariant.imageUrl, ...product.images.filter((image) => image !== selectedVariant.imageUrl)]
@@ -177,7 +197,7 @@ export function ProductPage() {
   const displayOriginalPrice = useCampaignDiscount ? price : originalPrice
   const support = supportDestination(productInquiryMessage(productName, product.slug), settings.supportWhatsapp)
   const availability = selectedVariant?.availabilityStatus ?? product.availabilityStatus
-  const canAdd = product.isPublished && availability !== 'out-of-stock' && availability !== 'unavailable'
+  const canAdd = product.isPublished && availability !== 'out-of-stock' && availability !== 'unavailable' && !missingRequiredFoodGroup
     && (product.variants.length === 0 || (selectedVariant !== undefined && Number.isFinite(selectedVariant.price) && Number(selectedVariant.price) > 0))
   const previousImage = () => { setImageFailed(false); setImageIndex((current) => (current - 1 + images.length) % images.length) }
   const nextImage = () => { setImageFailed(false); setImageIndex((current) => (current + 1) % images.length) }
@@ -223,9 +243,10 @@ export function ProductPage() {
   }
 
   async function handleAdd() {
-    if (!product || !canAdd || alreadyInCart || addLock.current) return
+    if (!product || !canAdd || (alreadyInCart && activeFoodGroups.length === 0) || addLock.current) return
     addLock.current = true
-    const result = await add(product, quantity, variantId || undefined, selectedVariant?.value)
+    const foodConfiguration = activeFoodGroups.length ? { selections: activeFoodGroups.flatMap((group) => { const optionIds = foodSelections[String(group.id)] ?? []; return optionIds.length ? [{ group_id: String(group.id), option_ids: optionIds }] : [] }), ...(foodInstructions.trim() ? { special_instructions: foodInstructions.trim() } : {}) } : undefined
+    const result = await add(product, quantity, variantId || undefined, selectedVariant?.value, foodConfiguration)
     addLock.current = false
     if (result.ok) {
       push(t(user ? 'Added to your saved cart.' : 'Added to a temporary guest cart. Sign in to save it.'), 'success')
@@ -269,9 +290,12 @@ export function ProductPage() {
         {product.isDailyItem && <p className="product-price-caption"><strong>{t(product.dailyStatus === 'coming_soon' ? 'Coming soon' : product.dailyStatus === 'not_today' ? 'Not for today' : 'Available today')}</strong>{product.dailyStatus === 'available' && product.dailyAvailableQuantity !== undefined ? ` · ${product.dailyAvailableQuantity} ${t('available')}` : ''}</p>}
         {product.foodSellingUnit && product.sellerId && <p className="product-price-caption">{t('Nearby food delivery only · within 5 km of the shop')}</p>}
         {product.variants.length > 0 && <fieldset className="variant-picker"><legend>{t(product.variants[0].label)}</legend><div className="variant-options">{product.variants.map((variant) => { const variantUnavailable = variant.availabilityStatus === 'out-of-stock'; return <button type="button" key={variant.id} className={`variant-option${variantId === variant.id ? ' is-selected' : ''}`} aria-pressed={variantId === variant.id} aria-disabled={variantUnavailable} onClick={() => { setVariantId(variant.id); setVariantImageActivated(true); setImageIndex(0); setImageFailed(false); setQuantity(Math.max(1, Math.min(quantity, getCartLineMaxQuantity(product, { productId: product.id, variantId: variant.id, quantity })))) }}><span>{t(variant.value)}{variant.price !== undefined ? ` · ${formatPKR(variant.price)}` : ` · ${t('Price unavailable')}`}</span>{variantId === variant.id && <Check size={14} />}{variantUnavailable && <small>{t(foodCategory ? 'Currently Unavailable' : 'Out of stock')}</small>}</button> })}</div></fieldset>}
+        {activeFoodGroups.map((group) => { const options = Array.isArray(group.options) ? group.options as Array<Record<string, any>> : []; const selectedIds = foodSelections[String(group.id)] ?? []; const multiple = group.selection_type === 'multiple'; return <fieldset key={String(group.id)} className="variant-picker"><legend>{t(String(group.name ?? 'Options'))}{group.required ? ' *' : ''}</legend><div className="variant-options">{options.filter((option) => option.enabled !== false).map((option) => { const id = String(option.id); const selected = selectedIds.includes(id); return <button type="button" key={id} className={`variant-option${selected ? ' is-selected' : ''}`} aria-pressed={selected} onClick={() => setFoodSelections((current) => { const existing = current[String(group.id)] ?? []; const next = selected ? existing.filter((value) => value !== id) : multiple ? [...existing, id].slice(0, Number(group.max_selections ?? options.length)) : [id]; return { ...current, [String(group.id)]: next } })}><span>{t(String(option.name ?? 'Option'))}{Number(option.price) > 0 ? ` · +${formatPKR(Number(option.price))}` : ''}</span>{selected && <Check size={14} />}</button> })}</div><small>{group.required ? t('Required') : t('Optional')} · {multiple ? t('Choose up to') + ` ${Number(group.max_selections ?? options.length)}` : t('Choose one')}</small></fieldset> })}
+        {foodGroups.length > 0 && <label className="product-price-caption">{t('Special instructions')}<textarea maxLength={500} value={foodInstructions} onChange={(event) => setFoodInstructions(event.target.value)} placeholder={t('Optional preparation notes')} /></label>}
+        {foodExtra > 0 && <p className="product-price-caption">{t('Selected extras')}: <strong>+ {formatPKR(foodExtra)}</strong> {t('per item')}</p>}
         <div className="detail-purchase-row"><span className="eyebrow">{t('Quantity')}</span><QuantitySelector value={quantity} min={product.foodMinimumQuantity ?? 1} displayValue={product.foodSellingUnit ? getFoodQuantityLabel(product, quantity) : undefined} max={getCartLineMaxQuantity(product, { productId: product.id, quantity, variantId: variantId || undefined })} onChange={setQuantity} disabled={alreadyInCart} label={`${t('Quantity for')} ${productName}`} /></div>
         {product.foodSellingUnit && <p className="product-price-caption">{t('Estimated price for selected quantity')}: <strong>{formatPKR(Number(((product.foodUnitPrice ?? 0) * (product.foodQuantityIncrement ?? 1) * quantity / (product.foodSellingUnit === 'kg' || product.foodSellingUnit === 'l' ? 1000 : 1)).toFixed(2)))}</strong></p>}
-        <button type="button" className="button button--dark button--full" disabled={!canAdd || alreadyInCart} onClick={handleAdd}>{alreadyInCart ? <><Check size={17} /> {t('Added to cart')}</> : <>{t('Add to cart')} <ArrowRight size={17} /></>}</button>
+        <button type="button" className="button button--dark button--full" disabled={!canAdd || (alreadyInCart && activeFoodGroups.length === 0)} onClick={handleAdd}>{alreadyInCart && activeFoodGroups.length===0 ? <><Check size={17} /> {t('Added to cart')}</> : <>{alreadyInCart ? t('Update selected choices') : t('Add to cart')} <ArrowRight size={17} /></>}</button>
         <p className="product-detail__reassurance"><ShieldCheck size={15} /> {t(settings.codEnabled ? 'Cash on delivery. Prices and stock are validated when the order is placed.' : 'Prices and stock are validated when an order is placed.')}</p>
         {product.sellerSlug && <Link className="product-seller-card" to={`/shops/${product.sellerSlug}`}>
           <span className="product-seller-card__logo">{sellerShop?.shopImageUrl ? <img src={sellerShop.shopImageUrl} alt="" loading="lazy" /> : <Store size={25} aria-hidden="true" />}</span>
@@ -284,7 +308,7 @@ export function ProductPage() {
           <ArrowRight className="product-seller-card__arrow" size={17} aria-hidden="true" />
         </Link>}
         <ReviewComposer kind="product" targetId={product.id} />
-        <div className="detail-accordions"><details><summary><span><BookOpen size={16} /> {t('Product details')}</span><span>+</span></summary><div className="product-detail-accordion-content">{product.description?.trim() && <p>{t(product.description)}</p>}{product.foodProductType && <p><strong>{t('Food type')}:</strong> {t(product.foodProductType)}</p>}{product.ingredients && product.ingredients.length > 0 && <p><strong>{t('Ingredients')}:</strong> {product.ingredients.map(t).join(', ')}</p>}{product.specifications.length > 0 && <ul>{product.specifications.map((spec) => <li key={spec.label}><span>{t(spec.label)}</span><span>{t(spec.value)}</span></li>)}</ul>}{product.specifications.length === 0 && !product.description?.trim() && !product.foodProductType && !product.ingredients?.length && <p>{t(product.shortDescription || 'Product information has not been added yet.')}</p>}</div></details><details><summary><span><PackageCheck size={16} /> {t('Shipping & returns')}</span><span>+</span></summary><p>{t('Delivery fee')}: {formatPKR(settings.deliveryFee)}. {t('Returns are accepted within')} {settings.returnWindowDays} {t('days of delivery through your account.')}</p><Link to="/returns">{t('Read the returns policy')}</Link></details></div>
+        <div className="detail-accordions"><details><summary><span><BookOpen size={16} /> {t('Product details')}</span><span>+</span></summary><div className="product-detail-accordion-content">{product.description?.trim() && <p>{t(product.description)}</p>}{product.foodProductType && <p><strong>{t('Food type')}:</strong> {t(product.foodProductType)}</p>}{product.foodMetadata?.vegetarian_status&&product.foodMetadata.vegetarian_status!=='unknown'&&<p><strong>{t('Dietary classification')}:</strong> {t(String(product.foodMetadata.vegetarian_status).replaceAll('_',' '))}</p>}{Array.isArray(product.foodMetadata?.dietary_labels)&&product.foodMetadata!.dietary_labels.length>0&&<p><strong>{t('Dietary labels')}:</strong> {(product.foodMetadata!.dietary_labels as string[]).map(t).join(', ')}</p>}{Array.isArray(product.foodMetadata?.allergens)&&(product.foodMetadata!.allergens as string[]).length>0&&<p><strong>{t('Vendor-declared allergens')}:</strong> {(product.foodMetadata!.allergens as string[]).map(t).join(', ')}. {t('Please contact the shop if you need allergen details.')}</p>}{product.foodMetadata?.spice_level&&<p><strong>{t('Spice level')}:</strong> {t(String(product.foodMetadata.spice_level))}</p>}{product.foodMetadata?.preparation_minutes&&<p><strong>{t('Preparation estimate')}:</strong> {product.foodMetadata.preparation_minutes} {t('minutes')}</p>}{product.ingredients && product.ingredients.length > 0 && <p><strong>{t('Ingredients')}:</strong> {product.ingredients.map(t).join(', ')}</p>}{product.specifications.length > 0 && <ul>{product.specifications.map((spec) => <li key={spec.label}><span>{t(spec.label)}</span><span>{t(spec.value)}</span></li>)}</ul>}{product.specifications.length === 0 && !product.description?.trim() && !product.foodProductType && !product.ingredients?.length && <p>{t(product.shortDescription || 'Product information has not been added yet.')}</p>}</div></details><details><summary><span><PackageCheck size={16} /> {t('Shipping & returns')}</span><span>+</span></summary><p>{t('Delivery fee')}: {formatPKR(settings.deliveryFee)}. {t('Returns are accepted within')} {settings.returnWindowDays} {t('days of delivery through your account.')}</p><Link to="/returns">{t('Read the returns policy')}</Link></details></div>
         <a className="product-inquiry-link" href={support} target={support.startsWith('https://') ? '_blank' : undefined} rel={support.startsWith('https://') ? 'noopener noreferrer' : undefined}><MessageCircle size={16} /> {t('Ask a question about this listing')}</a>
       </div>
     </div>

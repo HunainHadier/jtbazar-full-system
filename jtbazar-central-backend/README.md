@@ -30,6 +30,8 @@ npm run build
 npm run dev
 ```
 
+npm run outbox:worker
+
 Swagger UI: `http://localhost:4000/api/v1/docs`  
 OpenAPI JSON: `http://localhost:4000/api/v1/openapi.json`  
 Health: `http://localhost:4000/api/v1/health`

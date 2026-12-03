@@ -23,6 +23,7 @@ import { resolveDeliveryPricing, verifyDeliveryQuote } from './deliveryQuote';
 import { enqueueRealtimeEvent } from '../realtime/events';
 import { apiMoney, decimal, money, percent, sumMoney, type Money } from './money';
 import { availableQuantity, reserveInventory } from '../inventory/inventory.service';
+import { normalizeFoodConfiguration } from '../customer/customerLists.service';
 
 type CheckoutClient = Prisma.TransactionClient;
 
@@ -30,6 +31,7 @@ export interface CheckoutItemInput {
   product_id: string;
   variant_id?: string | null;
   quantity: number;
+  food_configuration?: { selections: Array<{ group_id: string; option_ids: string[] }>; special_instructions?: string };
 }
 
 export interface CheckoutExpectedLine extends CheckoutItemInput {
@@ -191,6 +193,36 @@ function parseJson(value: unknown): unknown {
   }
 }
 
+function foodConfigurationKey(value: CheckoutItemInput['food_configuration']): string {
+  const selections = (value?.selections ?? []).map((row) => ({ group_id: row.group_id, option_ids: [...row.option_ids].sort() })).sort((a, b) => a.group_id.localeCompare(b.group_id));
+  return JSON.stringify({ selections, special_instructions: value?.special_instructions?.trim() ?? '' });
+}
+
+function sellerOpenAt(shopIsOpen: boolean, hoursRaw: unknown, at: Date): boolean {
+  if (!shopIsOpen) return false;
+  const hours = hoursRaw && typeof hoursRaw === 'object' && !Array.isArray(hoursRaw) ? hoursRaw as Record<string, unknown> : {};
+  const days = Object.keys(hours);
+  if (!days.length) return true; // Preserve legacy shops that have no configured schedule.
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Karachi', weekday: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+  const todayIndex = dayNames.indexOf(String(values.weekday).toLowerCase());
+  const minuteNow = Number(values.hour) * 60 + Number(values.minute);
+  const range = (dayIndex: number) => {
+    const entry = hours[dayNames[(dayIndex + 7) % 7]];
+    if (!entry || typeof entry !== 'object') return null;
+    const row = entry as Record<string, unknown>;
+    if (row.enabled === false || typeof row.open !== 'string' || typeof row.close !== 'string') return null;
+    const parse = (time: string) => { const match = /^(\d{2}):(\d{2})$/.exec(time); return match ? Number(match[1]) * 60 + Number(match[2]) : NaN; };
+    const open = parse(row.open), close = parse(row.close);
+    return Number.isFinite(open) && Number.isFinite(close) && open !== close ? { open, close } : null;
+  };
+  const today = range(todayIndex);
+  if (today && (today.open < today.close ? minuteNow >= today.open && minuteNow < today.close : minuteNow >= today.open)) return true;
+  const previous = range(todayIndex - 1);
+  return Boolean(previous && previous.open > previous.close && minuteNow < previous.close);
+}
+
 export function isIdempotencyUniqueError(error: unknown): boolean {
   return Boolean(
     error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -306,13 +338,14 @@ export async function priceLines(
   options: { validateStock?: boolean; couponPercent?: Prisma.Decimal; couponSellerId?: string | null; couponPlatformWide?: boolean } = {},
 ): Promise<PricedLine[]> {
   const productIds = [...new Set(items.map((item) => item.product_id))];
+  const variantIds = [...new Set(items.map((item) => item.variant_id).filter((id): id is string => Boolean(id)))];
   const now = new Date();
   const today = new Date(now.toISOString().slice(0, 10));
 
   const [products, variants, inventories, campaigns, ownSeller, commissionSetting] = await Promise.all([
     client.product.findMany({
       where: { id: { in: productIds } },
-      include: { seller: { select: { id: true, status: true, vendorLocked: true, shopIsOpen: true, shopName: true } } },
+      include: { seller: { select: { id: true, status: true, vendorLocked: true, shopIsOpen: true, shopHours: true, shopName: true, minimumOrderValue: true, businessType: true } } },
     }),
     client.productVariant.findMany({ where: { productId: { in: productIds }, isActive: true } }),
     client.inventory.findMany({
@@ -346,9 +379,10 @@ export async function priceLines(
     const key = `${item.product_id}|${item.variant_id ?? ''}`;
     demandByKey.set(key, (demandByKey.get(key) ?? 0) + item.quantity);
   }
-  const expectedByKey = new Map((expectedLines ?? []).map((line) => [`${line.product_id}|${line.variant_id ?? ''}`, line]));
+  const expectedByKey = new Map((expectedLines ?? []).map((line) => [`${line.product_id}|${line.variant_id ?? ''}|${foodConfigurationKey(line.food_configuration)}`, line]));
   const globalCommission = percent(commissionSetting?.value ?? 10);
   const changes: Array<Record<string, unknown>> = [];
+  const sellerAmounts = new Map<string, { amount: Money; minimum: Money; foodBusiness: boolean }>();
 
   const priced: PricedLine[] = [];
   for (const item of items) {
@@ -374,7 +408,7 @@ export async function priceLines(
       if (
         product.seller.status !== SellerStatus.APPROVED ||
         product.seller.vendorLocked ||
-        !product.seller.shopIsOpen
+        !sellerOpenAt(product.seller.shopIsOpen, product.seller.shopHours, now)
       ) {
         throw new ApiError(400, 'PRODUCT_UNAVAILABLE', 'A vendor is currently unavailable.', {
           product_id: product.id,
@@ -459,16 +493,18 @@ export async function priceLines(
         reason: 'invalid_product_price',
       });
     }
-    const grossLineTotal = baseUnit.mul(item.quantity);
+    const foodConfig = normalizeFoodConfiguration(item.food_configuration, product.foodMetadata);
+    const extraUnit = money(foodConfig.extra);
+    const grossLineTotal = baseUnit.add(extraUnit).mul(item.quantity);
     const productDiscount = percent(product.discountPercent);
     const discountedLine = (rate: Money) => money(
       baseUnit.mul(new Prisma.Decimal(1).minus(rate.div(100))).mul(item.quantity),
     );
-    let bestLineTotal = discountedLine(productDiscount);
+    let bestBaseLineTotal = discountedLine(productDiscount);
 
     for (const campaign of campaigns) {
       if (!campaign.items.some((entry) => entry.productId === product.id)) continue;
-      let candidate = bestLineTotal;
+      let candidate = bestBaseLineTotal;
       const campaignDiscount = percent(campaign.discountPercent);
       if (campaign.campaignType === 'FLASH_SALE' || campaign.campaignType === 'SEASONAL' || campaign.campaignType === 'CUSTOM') {
         candidate = discountedLine(campaignDiscount);
@@ -481,15 +517,21 @@ export async function priceLines(
         const remainder = item.quantity - sets * campaign.buyQuantity;
         candidate = money(decimal(campaign.bundlePrice).mul(sets).plus(baseUnit.mul(remainder)));
       }
-      if (candidate.lessThan(bestLineTotal)) bestLineTotal = candidate;
+      if (candidate.lessThan(bestBaseLineTotal)) bestBaseLineTotal = candidate;
     }
 
     if (options.couponPercent && (options.couponPlatformWide || (options.couponSellerId != null && product.sellerId === options.couponSellerId))) {
       const couponDiscount = percent(options.couponPercent);
       const couponCandidate = discountedLine(couponDiscount);
-      if (couponCandidate.lessThan(bestLineTotal)) bestLineTotal = couponCandidate;
+      if (couponCandidate.lessThan(bestBaseLineTotal)) bestBaseLineTotal = couponCandidate;
     }
 
+    const bestLineTotal = money(bestBaseLineTotal.add(extraUnit.mul(item.quantity)));
+    if (product.sellerId && product.seller) {
+      const prior = sellerAmounts.get(product.sellerId) ?? { amount: new Prisma.Decimal(0), minimum: money(product.seller.minimumOrderValue), foodBusiness: ['restaurant', 'grocery_store', 'bakery', 'cafe'].includes(product.seller.businessType) };
+      prior.amount = money(prior.amount.add(bestLineTotal));
+      sellerAmounts.set(product.sellerId, prior);
+    }
     const unitPrice = money(bestLineTotal.div(item.quantity));
     const ownerKey = product.sellerId ?? 'PLATFORM';
     const commissionPercent = product.sellerId === null
@@ -505,7 +547,7 @@ export async function priceLines(
     const commissionAmount = product.sellerId
       ? money(grossLineTotal.mul(commissionPercent.div(100)))
       : new Prisma.Decimal(0);
-    const expected = expectedByKey.get(stockKey);
+    const expected = expectedByKey.get(`${stockKey}|${foodConfigurationKey(item.food_configuration)}`);
     const expectedUnitPrice = expected?.unit_price == null ? null : money(expected.unit_price);
     // A lower server price benefits the customer; only a higher payable price
     // or a changed quantity requires explicit review.
@@ -536,6 +578,16 @@ export async function priceLines(
         price: apiMoney(baseUnit),
         discountPercent: apiMoney(productDiscount),
         sellerName: product.seller?.shopName ?? null,
+        food_configuration: {
+          selections: foodConfig.configuration.selections.map((selection) => {
+            const metadata = product.foodMetadata && typeof product.foodMetadata === 'object' && !Array.isArray(product.foodMetadata) ? product.foodMetadata as Record<string, any> : {};
+            const groups = Array.isArray(metadata.customization_groups) ? metadata.customization_groups : [];
+            const group = groups.find((row: any) => row?.id === selection.group_id);
+            return { group_id: selection.group_id, group_name: group?.name ?? '', options: selection.option_ids.map((id) => { const option = Array.isArray(group?.options) ? group.options.find((row: any) => row?.id === id) : null; return { option_id: id, name: option?.name ?? '', price: num(option?.price) }; }) };
+          }),
+          special_instructions: foodConfig.configuration.special_instructions ?? '',
+          additional_unit_price: apiMoney(extraUnit),
+        },
       },
       quantity: item.quantity,
       unitPrice,
@@ -547,6 +599,12 @@ export async function priceLines(
       commissionAmount,
       suborderNumber: suborderNumbers.get(ownerKey) ?? '',
     });
+  }
+
+  for (const [sellerId, amount] of sellerAmounts) {
+    if (amount.foodBusiness && amount.minimum.greaterThan(0) && amount.amount.lessThan(amount.minimum)) {
+      throw new ApiError(400, 'MINIMUM_FOOD_ORDER', 'A food shop minimum order amount has not been met.', { seller_id: sellerId, minimum_order_value: apiMoney(amount.minimum), current_amount: apiMoney(amount.amount) });
+    }
   }
 
   if (changes.length) {
@@ -922,6 +980,23 @@ export async function executeCheckout(
       linkUrl: `/order-confirmation/${created.orderNumber}`,
     },
   });
+  const admins = await client.user.findMany({
+    where: { roles: { some: { role: 'ADMIN' } } },
+    select: { id: true },
+  });
+  if (admins.length) {
+    await client.notification.createMany({
+      data: admins.map(({ id }) => ({
+        userId: id,
+        kind: NotificationKind.ORDER,
+        title: 'New order received',
+        body: `Order ${created.orderNumber} is awaiting confirmation.`,
+        relatedOrderId: createdOrderId,
+        audience: NotificationAudience.ADMIN,
+        linkUrl: '/admin/orders',
+      })),
+    });
+  }
   await enqueueRealtimeEvent(client, {
     name: 'order.created',
     dedupeKey: `realtime:order.created:${createdOrderId}`,

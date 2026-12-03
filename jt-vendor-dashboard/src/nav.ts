@@ -4,6 +4,7 @@ import {
   Boxes,
   LayoutDashboard,
   LifeBuoy,
+  Megaphone,
   ReceiptText,
   Settings,
   Star,
@@ -38,6 +39,7 @@ export const navSections: NavSection[] = [
     label: 'Grow',
     items: [
       { label: 'Promotions', to: '/promotions', icon: BadgePercent },
+      { label: 'Homepage banner requests', to: '/banner-requests', icon: Megaphone },
       { label: 'Reviews', to: '/reviews', icon: Star },
     ],
   },
@@ -66,6 +68,7 @@ export const pageTitles: Record<string, string> = {
   '/products': 'Products',
   '/menu': 'Food Menu',
   '/promotions': 'Promotions',
+  '/banner-requests': 'Homepage banner requests',
   '/reviews': 'Reviews',
   '/inventory': 'Inventory',
   '/guide': 'Vendor Guide',
