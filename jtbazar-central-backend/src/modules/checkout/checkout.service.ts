@@ -24,6 +24,7 @@ import { enqueueRealtimeEvent } from '../realtime/events';
 import { apiMoney, decimal, money, percent, sumMoney, type Money } from './money';
 import { availableQuantity, reserveInventory } from '../inventory/inventory.service';
 import { normalizeFoodConfiguration } from '../customer/customerLists.service';
+import { foodScheduleAllowsOrdering } from '../customer/foodSchedule';
 
 type CheckoutClient = Prisma.TransactionClient;
 
@@ -455,12 +456,12 @@ export async function priceLines(
       });
     }
 
-    const dailyUnavailable = product.isDailyItem && (
+    const dailyUnavailable = (product.isDailyItem && (
       product.dailyStatus !== DailyStatus.AVAILABLE ||
       product.dailyAvailableQuantity <= 0 ||
       (product.dailyAvailableOn !== null && product.dailyAvailableOn.getTime() !== today.getTime()) ||
       num(product.dailyAvailableQuantity) <= 0
-    );
+    )) || foodScheduleAllowsOrdering(product.foodMetadata) === false;
     const stockKey = `${product.id}|${item.variant_id ?? ''}`;
     const available = inventoryByKey.get(stockKey);
     const demand = demandByKey.get(stockKey) ?? item.quantity;

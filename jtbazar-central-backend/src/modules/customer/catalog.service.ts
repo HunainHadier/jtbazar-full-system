@@ -13,6 +13,7 @@ import {
 import { prisma } from '../../config/database';
 import { ApiError } from '../../middleware/errorHandler';
 import { availableQuantity } from '../inventory/inventory.service';
+import { foodScheduleAllowsOrdering } from './foodSchedule';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -297,15 +298,15 @@ async function mapProducts(rows: Array<{
     const discountPercent = num(row.discountPercent);
     const originalPrice = num(row.price);
     const originalFoodUnitPrice = row.foodUnitPrice === null ? null : num(row.foodUnitPrice);
-    const dailyUnavailable =
-      row.isDailyItem &&
-      (row.dailyStatus !== DailyStatus.AVAILABLE || row.dailyAvailableQuantity <= 0);
-    const paused = row.stockVerificationStatus === StockVerificationStatus.PAUSED;
-    const specificationRows = jsonRecords(parseJson(row.specifications));
     const metadata = parseJson(row.foodMetadata);
     const foodMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? metadata as Record<string, unknown>
       : {};
+    const dailyUnavailable =
+      (row.isDailyItem && (row.dailyStatus !== DailyStatus.AVAILABLE || row.dailyAvailableQuantity <= 0)) ||
+      foodScheduleAllowsOrdering(foodMetadata) === false;
+    const paused = row.stockVerificationStatus === StockVerificationStatus.PAUSED;
+    const specificationRows = jsonRecords(parseJson(row.specifications));
     const ingredients = Array.isArray(foodMetadata.ingredients)
       ? foodMetadata.ingredients.filter((item): item is string => typeof item === 'string')
       : [];

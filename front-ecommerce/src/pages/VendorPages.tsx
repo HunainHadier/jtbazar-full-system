@@ -176,7 +176,7 @@ async function resolveShopPoint(address: string, profile: SellerProfile | null) 
   return FALLBACK_SHOP_POINT
 }
 
-function ShopForm({ profile, onSaved }: { profile: SellerProfile | null; onSaved: (profile: SellerProfile) => void }) {
+function ShopForm({ profile, onSaved, selectedVendorType }: { profile: SellerProfile | null; onSaved: (profile: SellerProfile) => void; selectedVendorType: 'ecommerce' | 'home_food' }) {
   const { t } = useI18n()
   const { user } = useAuth()
   const { push } = useToast()
@@ -229,7 +229,7 @@ function ShopForm({ profile, onSaved }: { profile: SellerProfile | null; onSaved
 
     const description = descriptionInput || `Products and orders from ${shopName} on JTBazar.`
     const slug = profile?.slug || `${shopName.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'jtbazar-shop'}-${crypto.randomUUID().replace(/-/g, '').slice(0, 6)}`
-    const vendorType = profile?.vendor_type ?? 'individual_seller'
+    const vendorType = selectedVendorType
 
     setSaving(true)
     let uploadedCnicFront: string | null = null
@@ -317,7 +317,7 @@ function ShopForm({ profile, onSaved }: { profile: SellerProfile | null; onSaved
     <section className="vendor-form__section" aria-labelledby="shop-details-heading">
       <h3 className="vendor-settings-section-title" id="shop-details-heading">{t('Shop details')}</h3>
       <div className="form-field"><label htmlFor="shop_name">{t('Shop name')} <span>*</span></label><input id="shop_name" name="shop_name" required minLength={2} maxLength={160} defaultValue={profile?.shop_name ?? ''} placeholder={t('e.g. Al Madina Traders')} /><p className="form-help">{t('Use the name customers know your shop by. A public shop link is created automatically.')}</p></div>
-      <div className="form-field"><label htmlFor="business-type">{t('Shop category')} <span>*</span></label><select id="business-type" name="business_type" required defaultValue={profile?.business_type ?? ''}><option value="" disabled>{t('Select what you sell')}</option><option value="individual_seller">{t('Online / home-based seller')}</option><option value="retail_store">{t('Retail store')}</option><option value="restaurant">{t('Restaurant / food')}</option><option value="grocery_store">{t('Grocery store')}</option><option value="bakery">{t('Bakery')}</option><option value="cafe">{t('Cafe')}</option></select><p className="form-help">{t('Choose what you sell, not whether your business is legally registered.')}</p></div>
+      <input type="hidden" name="business_type" value={selectedVendorType === 'home_food' ? 'restaurant' : 'individual_seller'} />
       <div className="form-field form-field--wide"><label htmlFor="description">{t('Shop description')} <span className="vendor-optional">{t('Optional')}</span></label><textarea id="description" name="description" rows={3} maxLength={2000} defaultValue={profile?.description ?? ''} placeholder={t('A short note about your products and how you prepare orders.')} /><p className="form-help">{t('You can leave this blank. A simple description will be created for you.')}</p></div>
     </section>
 
@@ -384,14 +384,22 @@ export function VendorApplicationPage() {
   const { user, loading: authLoading } = useAuth()
   const { profile, suspensionReason: accountSuspensionReason, loading, profileError, refresh } = useFreshSellerAccount(user ?? null)
   const [editing, setEditing] = useState(false)
+  const [selectedVendorType, setSelectedVendorType] = useState<'ecommerce' | 'home_food' | null>(null)
   const editInitializedForUser = useRef<string | null>(null)
   usePageMeta(t('Seller application'), t('Apply to sell on JTBazar.'))
 
   useEffect(() => {
     if (authLoading || !user || loading || profileError || editInitializedForUser.current === user.id) return
     editInitializedForUser.current = user.id
-    setEditing(!profile)
+    setEditing(Boolean(profile))
   }, [authLoading, user?.id, profile, loading, profileError])
+
+  useEffect(() => {
+    if (profile && selectedVendorType === null) {
+      const isFood = profile.vendor_type === 'home_food' || ['restaurant', 'bakery', 'cafe', 'grocery_store'].includes(profile.business_type)
+      setSelectedVendorType(isFood ? 'home_food' : 'ecommerce')
+    }
+  }, [profile, selectedVendorType])
 
   if (authLoading) return <LoadingState label="Checking your account…" />
   if (!user) return <SignInForVendor />
@@ -404,10 +412,24 @@ export function VendorApplicationPage() {
     return <VendorGate><VendorStatusCard profile={profile} onEdit={() => setEditing(true)} /></VendorGate>
   }
 
+  if (!profile && !selectedVendorType) return <VendorGate><section className="page-shell info-page vendor-type-page">
+    <header className="info-page__heading"><span className="eyebrow">JTBazar Partner Network</span><h1>{t('Choose your')} <em>{t('business type.')}</em></h1><p>{t('Select the kind of shop you want to open. We will tailor your seller application to your business.')}</p></header>
+    <div className="vendor-type-grid">
+      <button type="button" className="vendor-type-card vendor-type-card--food" onClick={() => { setSelectedVendorType('home_food'); setEditing(true) }}>
+        <img src="https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=1000&q=85" alt="Freshly prepared restaurant food" />
+        <span className="vendor-type-card__overlay"><small>FOOD & HOSPITALITY</small><strong>{t('Food / Restaurant')}</strong><span>{t('List meals, snacks, bakery items and freshly prepared food.')}</span><b>{t('Continue with food')} <ArrowRight size={17}/></b></span>
+      </button>
+      <button type="button" className="vendor-type-card vendor-type-card--ecommerce" onClick={() => { setSelectedVendorType('ecommerce'); setEditing(true) }}>
+        <img src="https://images.unsplash.com/photo-1472851294608-062f824d29cc?auto=format&fit=crop&w=1000&q=85" alt="Modern retail shopping store" />
+        <span className="vendor-type-card__overlay"><small>ONLINE MARKETPLACE</small><strong>{t('E-commerce')}</strong><span>{t('Sell fashion, beauty, electronics, home and everyday products.')}</span><b>{t('Continue with e-commerce')} <ArrowRight size={17}/></b></span>
+      </button>
+    </div>
+  </section></VendorGate>
+
   return <VendorGate><section className="page-shell info-page">
     {!profile && <header className="info-page__heading"><span className="eyebrow">JTBazar</span><h1>{t('Apply to open a')} <em>{t('shop.')}</em></h1><p>{t('Submit your shop details for review. Approval is required before listings and order tools are enabled.')}</p></header>}
     {profile && <header className="info-page__heading"><span className="eyebrow">{t('Seller application')}</span><h1>{t('Update your')} <em>{t('application.')}</em></h1><p>{t('Keep your shop, owner and CNIC details current. A rejected application is sent back for review when you save.')}</p></header>}
-    <ShopForm profile={profile} onSaved={() => { setEditing(false); void refresh() }} />
+    <ShopForm profile={profile} selectedVendorType={selectedVendorType ?? 'ecommerce'} onSaved={() => { setEditing(false); void refresh() }} />
     {profile && <button type="button" className="text-button vendor-cancel-edit" onClick={() => setEditing(false)}><X size={14} /> {t('Cancel')}</button>}
   </section></VendorGate>
 }

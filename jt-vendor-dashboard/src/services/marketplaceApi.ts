@@ -321,7 +321,7 @@ export async function listVendorProducts(): Promise<VendorProduct[]> {
   }))
 }
 
-export type VendorCsvRow = { row: number; name: string; sku: string; category?: string; description?: string; short_description?: string; price: number; weight_grams?: number; stock_quantity?: number; provided_fields: Array<'category'|'description'|'short_description'|'weight_grams'|'stock_quantity'> }
+export type VendorCsvRow = { row: number; name: string; sku: string; category?: string; description?: string; short_description?: string; price: number; weight_grams?: number; stock_quantity?: number; food_metadata_json?: string; variants_json?: string; provided_fields: Array<'category'|'description'|'short_description'|'weight_grams'|'stock_quantity'|'food_metadata_json'|'variants_json'> }
 export async function importVendorProductsCsv(rows: VendorCsvRow[]): Promise<Array<{ row: number; ok: boolean; action?: string; message?: string }>> {
   const response = await apiPost<{ results: Array<{ row: number; ok: boolean; action?: string; message?: string }> }>('/vendor/products/csv-import', { rows })
   return response.results
@@ -920,7 +920,7 @@ export async function setVendorDailyAvailability(input: { productId: string; isD
   return response.product
 }
 
-export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number; foodProductType?: string | null; ingredients?: string[]; allergens?: string[]; dietaryLabels?: string[]; vegetarianStatus?: 'unknown' | 'vegetarian' | 'non_vegetarian' | 'vegan'; spiceLevel?: string | null; preparationMinutes?: number | null; customizationGroups?: unknown[] }) {
+export async function setVendorFoodProductDetails(input: { productId: string; sellingUnit: string; unitPrice: number; quantityIncrement: number; minimumQuantity: number; isDailyItem: boolean; dailyStatus: 'available' | 'not_today' | 'coming_soon'; dailyAvailableQuantity: number; foodProductType?: string | null; ingredients?: string[]; allergens?: string[]; dietaryLabels?: string[]; vegetarianStatus?: 'unknown' | 'vegetarian' | 'non_vegetarian' | 'vegan'; spiceLevel?: string | null; preparationMinutes?: number | null; customizationGroups?: unknown[]; availabilitySchedule?: { timezone: string; weekly: Record<string, Array<{ start: string; end: string }>>; date_overrides: Array<{ date: string; status: 'available' | 'unavailable'; slots: Array<{ start: string; end: string }> }> } }) {
   const response = await apiPatch<{ product: VendorProduct }>(`/vendor/products/${encodeURIComponent(input.productId)}/food-details`, {
     selling_unit: input.sellingUnit,
     unit_price: input.unitPrice,
@@ -937,6 +937,7 @@ export async function setVendorFoodProductDetails(input: { productId: string; se
     spice_level: input.spiceLevel ?? null,
     preparation_minutes: input.preparationMinutes ?? null,
     customization_groups: input.customizationGroups ?? [],
+    availability_schedule: input.availabilitySchedule,
   })
   if (!response.product) throw new Error('Food product details were not saved.')
   return response.product

@@ -12,7 +12,7 @@ import { SiteHeader } from '../components/layout/SiteHeader'
 import { SiteFooter } from '../components/layout/SiteFooter'
 import { MobileBottomNavigation } from '../components/navigation/MobileBottomNavigation'
 import { HomePage } from '../pages/HomePage'
-import { ShopPage, CategoriesPage, CategoryPage, SearchPage } from '../pages/ShopPages'
+import { ShopPage, CategoriesPage, CategoryPage, SearchPage, FoodPage } from '../pages/ShopPages'
 import { DiscoverPage } from '../pages/DiscoverPage'
 import { BudgetPage } from '../pages/BudgetPage'
 import { PublicShopPage } from '../pages/PublicShopPage'
@@ -124,6 +124,7 @@ function Storefront() {
         <Route path="/shops/:slug" element={<PublicShopPage />} />
         <Route path="/sellers" element={<SellersPage />} />
         <Route path="/shop" element={<ShopPage />} />
+        <Route path="/food" element={<FoodPage />} />
         <Route path="/categories" element={<CategoriesPage />} />
         <Route path="/categories/:slug" element={<CategoryPage />} />
         <Route path="/products/:slug" element={<ProductPage />} />

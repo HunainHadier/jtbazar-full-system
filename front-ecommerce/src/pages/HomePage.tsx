@@ -17,6 +17,7 @@ import { MarketplaceHero } from '../components/home/MarketplaceHero'
 import { fetchActivePromotions, type PromotionItem } from '../services/marketplace/promotionsService'
 import { loadPublicProductsByIds } from '../services/products/catalogService'
 import { fetchActiveProductCampaigns, type ProductCampaign } from '../services/marketplace/productCampaignService'
+import { isFoodAvailabilityCategory } from '../utils/foodAvailability'
 
 const faqs = [
   { question: 'Is JTBazar a live marketplace?', answer: 'Yes. JTBazar features live products from verified sellers, accurate stock status, and structured order delivery.' },
@@ -83,14 +84,16 @@ export function HomePage() {
   }, [shops.length])
 
   const orderedProducts = products.filter((product) => product.isPublished)
-  const featured = orderedProducts.filter((product) => product.isFeatured)
+  const foodProducts = [...new Map([...orderedProducts, ...newestProducts.products].filter((product) => product.isPublished && (categories.find((category) => category.id === product.categoryId)?.isFoodCategory || isFoodAvailabilityCategory(product.categoryId, categories))).map((product) => [product.id, product])).values()].slice(0, 8)
+  const marketplaceProducts = orderedProducts.filter((product) => !foodProducts.some((food) => food.id === product.id))
+  const featured = marketplaceProducts.filter((product) => product.isFeatured)
   // Reserve the hero spotlight product so it is never repeated in the Featured grid.
   const heroProduct = featured.find((product) => product.images[0])
   const featuredProducts = featured.filter((product) => product.id !== heroProduct?.id).slice(0, 5)
   const heroShop = shops.find((shop) => shop.shopImageUrl)
   // New Arrivals must contain products that are not already promoted above.
   const promotedProductIds = new Set([heroProduct?.id, ...featured.map((product) => product.id)].filter((id): id is string => Boolean(id)))
-  const newArrivals = newestProducts.products.filter((product) => product.isPublished && !promotedProductIds.has(product.id)).slice(0, 5)
+  const newArrivals = newestProducts.products.filter((product) => product.isPublished && !foodProducts.some((food) => food.id === product.id) && !promotedProductIds.has(product.id)).slice(0, 5)
   const renderCampaignBanners = (position: string) => <PromotionPlacement campaigns={homepageBanners.filter((item) => item.display_position === position)} />
   const knownBannerPositions = ['top_promo', 'hero_banner', 'category_feature', 'before_popular_products', 'product_strip', 'offer_section', 'seller_banner', 'app_download_banner']
   const unplacedBanners = homepageBanners.filter((item) => !knownBannerPositions.includes(item.display_position || ''))
@@ -136,6 +139,10 @@ export function HomePage() {
           {status === 'ready' && categories.length === 0 && <p className="home-empty-note">{t('No active categories available at the moment.')}</p>}
         </div>
       </section>
+      {foodProducts.length > 0 && <section className="home-section jtb-home-food-section" aria-labelledby="home-food-title">
+        <div className="home-section__heading"><div><span className="home-eyebrow">{t('Freshly prepared')}</span><h2 id="home-food-title">{t('Food & Restaurants')}</h2><p>{t('Discover meals, snacks and delicious favourites from nearby food vendors.')}</p></div><Link className="home-text-link" to="/food">{t('Explore food')} <ArrowRight size={16} aria-hidden="true" /></Link></div>
+        <div className="home-product-grid">{foodProducts.slice(0, 8).map((product) => <HomeProductCard key={product.id} product={product} />)}</div>
+      </section>}
       {renderCampaignBanners('category_feature')}
       {renderCampaignBanners('before_popular_products')}
 
@@ -170,7 +177,7 @@ export function HomePage() {
             <div className="home-shop-showcase__group">
               {shops.slice(0, 8).map((shop) => <Link className="jtb-shop-card" to={`/shops/${shop.slug}`} key={shop.id}>
                 <span className="jtb-shop-card__logo">{shop.shopImageUrl ? <img src={shop.shopImageUrl} alt="" loading="lazy" /> : <Store size={26} aria-hidden="true" />}</span>
-                <span className="jtb-shop-card__info"><span className="jtb-shop-card__verified"><Check size={13} aria-hidden="true" /> {t('Verified shop')}</span><strong>{t(shop.shopName)}</strong><small>{shop.shopLocationLabel || t('Online shop')}</small><small>{shop.productCount} {t('products')}</small></span>
+                <span className="jtb-shop-card__info"><span className="jtb-shop-card__verified"><Check size={13} aria-hidden="true" /> {t('Verified shop')}</span><strong>{t(shop.shopName)}</strong><small>{shop.productCount} {t('products')}</small></span>
               </Link>)}
             </div>
           </div>
